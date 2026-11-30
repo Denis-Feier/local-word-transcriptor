@@ -1,0 +1,107 @@
+# Speech models and runtimes
+
+Every Romanian-capable speech model the project has run, measured, added, dropped or ruled out, with the reasons,
+and what we learned about the runtimes behind them. Written on 2026-11-30 as a handover. The live table for users is
+in the README (*Models*); this file keeps the reasoning and the dead ends.
+
+All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwise. WER is on FLEURS Romanian (see
+[datasets.md](datasets.md)), "with / without diacritics".
+
+## Where things stand
+
+- **Default: NVIDIA Canary 1B v2** (`handy-computer/canary-1b-v2-gguf`, Q8_0, 1.1 GB, CC-BY-4.0) on transcribe.cpp,
+  GPU first. 6.0 / 5.6 % on the 100-clip suite, 6.8 / 6.6 % on all 883 clips (NVIDIA publishes 6.6 %), 55× real time,
+  ~175 ms a sentence, nothing invented on silence. It is the default since the first commit and nothing measured since
+  has beaten it on Romanian. The installers carry it, so the desktop app works offline from the first start.
+- **Recommended second: Parakeet Ultra 0.6B** (10.0 / 9.7 %, 72–98×, 740 MB, CC-BY-4.0).
+- **Everything else is under *Other models*** with a one-line reason, ranked by the #28 rules: within ~1.5 WER points
+  of the best local model, steady live text with the default setting, fast enough for a live guess every ~0.5 s, and
+  a licence that allows the use.
+- **One cloud option:** ElevenLabs Scribe v2 Realtime, only with the user's own API key, never the default, never in the
+  benchmark (it bills and sends the audio away).
+
+## The measured ranking (one-hour suite, 2026-11-02 and 2026-11-08)
+
+| Model | Runtime | WER (with / without diacritics) | Speed | Live erasure, steady | WER at 10 dB SNR | Invents on silence | Verdict |
+|---|---|---|---|---|---|---|---|
+| Canary 1B v2 | transcribe.cpp, GPU | 5.98 / 5.57 % | 55× | 0.28 | 20.1 % | 0 / 4 | **Default** |
+| Parakeet Ultra 0.6B | transcribe.cpp, GPU | 10.00 / 9.68 % | 72× | 0.39 | 27.2 % | 0 / 4 | **Recommended** |
+| Jackrabbit 110M Romanian (Surogate) | NeMo (Python), MPS | 7.77 / 7.58 % | 25× | 0.09 | 12.2 % | 0 / 4 | Other: steadiest live text and best in noise, but non-commercial and needs Python |
+| Whisper large-v3 | whisper.cpp, GPU | 9.05 / 8.54 % | 7× | 0.13 | 24.2 % | 0 / 4 | Other: a live refresh only every ~3 s |
+| Orukeet 0.6B | transcribe.cpp, GPU | 10.19 / 9.87 % | 76× | 0.28 | 31.0 % | 0 / 4 | Other: as good as Parakeet Ultra, CC-BY-SA |
+| Nemotron unified 0.6B (#60) | NeMo (Python), MPS | 10.19 / 9.91 % | 48× | 0.35 | 27.6 % | 0 / 4 | Other: steadiest coverage (88 %), but Python and ~11 s to load |
+| FastConformer Romanian 114M (UPB NLP) | NeMo (Python), MPS | 11.28 / 10.96 % | 93× | 0.30 | 20.6 % | 0 / 4 | Other: lowercase, no punctuation, **no licence** on Hugging Face |
+| Parakeet Redux (#60) | sherpa-onnx, CPU | 11.42 / 10.96 % | 37× | 0.40 | 22.6 % | 0 / 4 | Other: CPU only, 2.7 GB of memory |
+| Whisper large-v3 Romanian (BuzzASR) | whisper.cpp, GPU | 11.68 / 11.41 % | 4× | 0.05 | 21.7 % | 1 / 4 | Other: slowest |
+| Whisper large-v3 turbo | whisper.cpp, GPU | 11.92 / 9.18 % | 17× | 0.29 | 29.4 % | 1 / 4 | Other: drops diacritics |
+| Parakeet TDT 0.6B v3 | transcribe.cpp, GPU | 12.06 / 11.69 % | 86× | 0.41 | 33.3 % | 0 / 4 | Other: Parakeet Ultra is its better retrain |
+| Parakeet Romanian 110M (Politehnica) | transcribe.cpp, GPU | 12.56 / 11.92 % | 216× | 0.31 | 17.9 % | 0 / 4 | Other: fastest, lowercase, no punctuation |
+| Apple on-device dictation (macOS 26) | Swift helper, Speech framework | 16.72 / 16.40 % | 62× | 0.04 | 52.9 % | 1 / 4 | Other: collapses in noise, no punctuation |
+| Whisper small Romanian (readerbench) | whisper.cpp, GPU | 19.37 / 19.05 % | 26× | 0.31 | 49.6 % | 4 / 4 | Other: invents text on silence, fails on long sentences |
+
+Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md` and `benchmarks/runs/2026-11-08_17-28_mac-m5/report.md`.
+
+## Models tried and not added
+
+| Model | What we did | Result | Why not |
+|---|---|---|---|
+| **Meta Omnilingual ASR** CTC 1B, CTC 3B, LLM 1B (2026-11-01) | ran on FLEURS with fairseq2 on MPS, bf16, outside the app | CTC 1B 12.2 / 12.1 % (188 ms a sentence); CTC 3B 9.4 / 9.3 % (552 ms, 12.5 GB of GPU memory, 506 s to load); LLM 1B 8.2 / 8.0 % on the first 200 clips (Canary 6.3 % on the same 200) at **7.1 s a sentence** | none beats Canary; the CTC models spell by sound ("deschii", "1mi0" for "o mie"), write lowercase without punctuation and need a new Python engine; the LLM model is far too slow for live; the 7B does not fit 24 GB. Per-clip results kept in `benchmarks/results/fleurs-ro/omniasr-*.json` |
+| **Alibaba Fun-ASR-MLT-Nano-2512** (#60, 2026-11-08) | added on transcribe.cpp (GGUF Q8_0, 891 MB), benchmarked | **67 / 65 % WER**: Romanian-sounding gibberish ("Bunazīvā, monumesskai…" for "Bună ziua! Mă numesc…") with or without the `ro` hint; 3 of 6 stages failed and its decoder began repeating itself | useless on Romanian; licence also unclear (Apache-2.0 on the base card, FunASR Model License v1.1 on the GGUF) |
+| **Parakeet TDT 0.6B v3 on sherpa-onnx, int8, CPU** (the original entry) | was the menu entry until #38 | 18.9 / 18.2 % on 175 clips, 307 ms a sentence | replaced by the transcribe.cpp GGUF on the GPU (12.1 %, 111 ms). The int8 export costs a lot of accuracy |
+| **Parakeet Redux int8 export** | read its card | 13.86 % vs 7.62 % English for fp32 | the app uses the fp32 export (2.5 GB on disk because the 1.58-bit weights are stored unpacked) |
+| ro-fast-conformer CTC head | measured beside its RNNT head | 13.7 % vs 11.6 % | the RNNT decoder is used |
+
+## Models ruled out without running them
+
+| Model | Why |
+|---|---|
+| **Microsoft VibeVoice-ASR** (evaluated 2026-11-07) | 9B parameters, and its live (realtime) version has no Romanian |
+| NVIDIA Nemotron 3.5 Transcribe 30B-A4B | 6.0 % on FLEURS Romanian, a tie with Canary, but 34B parameters and offline only. mlx-audio does run it on Apple silicon (so "data-center GPUs only" is not quite right), but its 4-bit export is 19.3 GB, too big for the 24 GB M5. NVIDIA lists Romanian code-switching as production-ready for it, so it is the model to try on a Mac with 32 GB or more if mixing English inside sentences turns out to matter (#73) |
+| NVIDIA Nemotron 3.5 streaming 0.6B | 26–32 % on Romanian |
+| Qwen3-ASR (and Qwen3.5-Omni) | 20–44 % on Romanian |
+| Meta Seamless M4T v2 / MMS | 8.9 % but PyTorch only (~9 GB), non-commercial licence, less accurate than Canary |
+| Voxtral (and Voxtral Realtime), Phi-4-multimodal, Granite Speech, Canary-Qwen, Kyutai, Moonshine, Cohere Transcribe | no Romanian |
+| TransferRapid whisper-large-v3-turbo_ro | 4.7 % on its own Common Voice test, no FLEURS number, non-commercial licence |
+| Phonon-2.5 | a compressed Parakeet TDT v3 with no Romanian figures; at most a benchmark entry |
+| Open ASR Leaderboard category winners (Nov 2025 post) | none useful: the winners are English-only or already in the app |
+
+## The runtimes
+
+| Runtime | Models | How it runs | Lessons |
+|---|---|---|---|
+| **transcribe.cpp** (`transcribe-cpp` npm, 0.4.1) | Canary, Parakeet Ultra / v3 / Romanian 110M, Orukeet | in the Node process, GGUF Q8_0; picks the GPU itself (Metal on a Mac, Vulkan on Windows, so NVIDIA cards back to the GTX 600 series) | The best runtime we have: one engine, Mac and Windows, no Python, GPU by default. It also has language ID (VoxLingua107), diarization (Sortformer) and Canary translation, which the open issues #72–#74 build on. It throws `OutputRepetition` / `OutputTruncated` when a decode runs away; those are **not** GPU faults (see GPU below) |
+| **whisper.cpp** (`whisper-server`) | the four Whisper models | a separate process, GPU by default, `--no-gpu` as the fallback | Fine-tunes on Hugging Face have no whisper.cpp files, so the app converts them itself (`lib/convert-whisper.ts`, a JavaScript port of the converter, no Python) and quantizes to q8_0. The readerbench model needed the previous-text context turned off, which then made it invent words on silence. Known silence hallucinations ("Mulțumim pentru vizionare!") are filtered in `lib/text.ts` |
+| **NeMo in Python** (`python/nemo_server.py`, its own `python/.venv`, ~1.4 GB) | Jackrabbit, ro-fast-conformer, Nemotron unified | a small local HTTP server; `--device auto` (MPS on a Mac, `PYTORCH_ENABLE_MPS_FALLBACK=1`), `--lang` for Nemotron | MPS works for all three and the text is the same as on the CPU. Jackrabbit's 4-gram language-model search stays on the CPU. Pure RNNT models must not get `change_decoding_strategy(decoder_type=…)` (hybrid RNNT/CTC only), or they fail to load. Python models cannot ship in the installers, so the desktop app does not offer them. Loading takes 7–12 s |
+| **sherpa-onnx** (`sherpa-onnx-node`) | the Silero voice detector; Parakeet Redux | in process, CPU | The only engine without a GPU path. Its `Vad` has no `free()`, only `reset()`, and each detector holds ~3 MB of native memory V8 cannot see, so detectors are pooled and reused (#4). Its macOS build has the CoreML provider, never tried |
+| **Apple Speech** (`native/apple-speech/`, Swift) | Apple on-device dictation (`DictationTranscriber`, macOS 26) | compiled on demand with the Xcode command-line tools (~11 s); macOS keeps the model and picks the chip | Apple's newer `SpeechTranscriber` has no Romanian. Source setup only, not in the desktop app |
+| **ElevenLabs SDK** | Scribe v2 Realtime | one realtime WebSocket per sentence, opened when speech starts; the final asked for at the pause (~150 ms plus the network) | Importing the SDK at startup cost ~150 MB and up to 0.8 s for every user; it is now imported only when the cloud model is chosen. $0.39 per audio hour (Nov 2026), only speech is sent (the app's own voice detector gates it) |
+
+## GPU first, CPU as the fallback (#24, #25, #38, #39, #66)
+
+Decided on 2026-11-02: every model that can use the GPU does, and the CPU is only a fallback.
+
+- If a model cannot load or run on the GPU, it is loaded again on the CPU and keeps working, slower. The page's status
+  says where it runs ("Canary 1B v2 · ready on GPU", hover for the device and why not the GPU).
+- A model that fails on the GPU mid-meeting moves to the CPU: the NeMo server on any GPU error, a transcribe.cpp model
+  when the CPU can transcribe the sentence the GPU could not.
+- Two things stay on the CPU on purpose: the Silero detector (a 2 MB model every 32 ms, where handing work to the GPU
+  costs more than it saves) and Apple dictation, where macOS decides.
+- **Lesson from the stress run of 2026-11-09 (#66):** one sentence whose decode began repeating
+  (`OutputRepetition`) was taken for a GPU fault, the CPU decoded it slightly differently without repeating, and Canary
+  moved to the CPU for the rest of a 2-hour soak: memory 195 → 1,667 MB and solo lines 2.2–3.0 s late instead of
+  1.2–1.8 s. Now a stopped-early sentence returns its text so far on the device it ran on, and only other errors try the
+  CPU (`UNIT-GPU-08`).
+- Docker on a Mac cannot reach the Apple GPU, so everything runs on the CPU there: Canary 0.2–0.6 s a sentence (fine),
+  Whisper large ~6.5 s (not live; marked "slow in Docker"). Transcripts are identical either way.
+
+## How a model gets added (the routine that worked)
+
+1. Read the card: licence first (ro-fast-conformer has none; Fun-ASR's two cards disagree), Romanian numbers and on
+   which test set, runtime, size.
+2. Prefer a runtime the app already has, in this order: transcribe.cpp GGUF, whisper.cpp, sherpa-onnx, NeMo/Python.
+   Python models never reach the desktop app.
+3. Add it to `lib/models.ts` as *Other*, never the default, and `npm run setup -- <id>`.
+4. Run `npm run benchmark:suite -- --models canary-1b-v2,parakeet-ultra,<id>` and compare with the earlier runs
+   (Canary and Parakeet Ultra re-scored identically on 11-02 and 11-08, so runs are comparable).
+5. Place it by the #28 rules or drop it, update the README table and its *Not included* list, and follow
+   `TESTING.md` (`npm run test:full` for an engine change).
