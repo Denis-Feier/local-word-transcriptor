@@ -7,7 +7,7 @@ __pycache__/
 benchmarks/data/
 benchmarks/denoise/*/audio/
 dist/
-models/
+/models/
 node_modules/
 python/.venv/
 transcripts/
