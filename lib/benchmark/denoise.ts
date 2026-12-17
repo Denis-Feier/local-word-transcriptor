@@ -75,7 +75,9 @@ export function pickVoices(targets: Clip[], pool: Clip[], pitch: (clip: Clip) =>
 /**
  * Writes the inputs into <dir>/audio/input/<condition>/ as 16 kHz WAVs, and <dir>/inputs.json: the 100 clean clips of
  * the suite's accuracy stage, and its 25 robustness clips under each condition. Files already there are kept (a run
- * resumes), so the same clips give the same files. load(clip) gives a clip's samples, pitch(clip) its voice's pitch.
+ * resumes), so the same clips give the same files; each is written under a temporary name and renamed when whole, so a
+ * stopped export leaves no half file. load(clip) gives a clip's samples, pitch(clip) its voice's pitch. The other
+ * voices come from the clips outside the robustness selection (with every clip selected there is none: an error).
  */
 export function exportInputs({ clips, load, dir, sizes = {}, pitch, dataset = 'FLEURS Romanian test (google/fleurs ro_ro, CC-BY-4.0)', log = () => {} }: {
   clips: Clip[]; load: (clip: Clip) => Float32Array; dir: string; sizes?: { accuracy?: number; robustness?: number };
@@ -84,12 +86,15 @@ export function exportInputs({ clips, load, dir, sizes = {}, pitch, dataset = 'F
   const accuracy = selectClips(clips, sizes.accuracy ?? STAGES.accuracy.full);
   const robust = selectClips(accuracy, sizes.robustness ?? STAGES.robustness.full);
   const chosen = new Set(accuracy.map((c) => c.file));
+  const conditioned = new Set(robust.map((c) => c.file));
   const pitches = new Map<string, number | null>();
   const pitchOf = pitch ?? ((c: Clip) => {
     if (!pitches.has(c.file)) pitches.set(c.file, medianPitch(load(c)));
     return pitches.get(c.file) as number | null;
   });
-  const voices = pickVoices(robust, clips.filter((c) => !chosen.has(c.file)), pitchOf);
+  const voices = pickVoices(robust, clips.filter((c) => !conditioned.has(c.file)), pitchOf);
+  const voiceless = robust.filter((_, i) => !voices[i].length);
+  if (voiceless.length) throw new Error(`No other voice for ${voiceless.map((c) => c.file).join(', ')}: no clip outside the ${robust.length} robustness clips reads another sentence`);
   const make: Record<string, (clip: Clip, i: number) => Float32Array> = {
     clean: (c) => load(c),
     ...Object.fromEntries(CONDITIONS.map((cond) => [cond.id, (c: Clip) => cond.apply(load(c))])),
@@ -104,7 +109,8 @@ export function exportInputs({ clips, load, dir, sizes = {}, pitch, dataset = 'F
     set.forEach((clip, i) => {
       const file = path.join(folder, clip.file);
       if (fs.existsSync(file)) return;
-      fs.writeFileSync(file, encodeWav(make[cond.id](clip, i)));
+      fs.writeFileSync(`${file}.part`, encodeWav(make[cond.id](clip, i)));
+      fs.renameSync(`${file}.part`, file); // whole, or not there
       written++;
     });
     inputs.conditions.push({
@@ -160,7 +166,7 @@ export async function ensureDeepFilter(dir: string, { platform = process.platfor
 /** deep-filter's command line: the delay compensated (the output lines up with the input), its timings logged (-v). */
 export const deepFilterArgs = (variant: Variant, outDir: string, files: string[]) => ['--compensate-delay', '-v', ...variant.args, '-o', outDir, ...files];
 
-/** Runs a program, resolving with everything it printed; rejects with the end of it if it fails. */
+/** Runs a program, resolving with everything it printed once its output is closed (not at exit, which can come before the last lines); rejects with the end of it if it fails. */
 export function runProgram(bin: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -168,7 +174,7 @@ export function runProgram(bin: string, args: string[]): Promise<string> {
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
     child.on('error', reject);
-    child.on('exit', (code, signal) => (code === 0 ? resolve(out) : reject(new Error(`${path.basename(bin)} exited with ${code ?? signal}:\n${out.slice(-1500)}`))));
+    child.on('close', (code, signal) => (code === 0 ? resolve(out) : reject(new Error(`${path.basename(bin)} exited with ${code ?? signal}:\n${out.slice(-1500)}`))));
   });
 }
 
@@ -177,17 +183,38 @@ export function parseTimings(log: string) {
   return [...log.matchAll(/Enhanced audio file (.+?) in ([\d.]+) \(RTF: ([\d.eE+-]+)\)/g)].map(([, file, sec, rtf]) => ({ file, seconds: Number(sec), audioSec: Number(sec) / Number(rtf) }));
 }
 
+/**
+ * The files of one condition in groups whose paths fit on one command line: at most maxChars characters of paths each
+ * (Windows allows 32,767 for the whole line), every file once, in order, at least one per group.
+ */
+export function batches(files: string[], maxChars = 8000): string[][] {
+  const out: string[][] = [];
+  let size = Infinity;
+  for (const f of files) {
+    if (size + f.length + 1 > maxChars) {
+      out.push([]);
+      size = 0;
+    }
+    (out.at(-1) as string[]).push(f);
+    size += f.length + 1;
+  }
+  return out;
+}
+
 /** A variant's cleaning: files, the audio they hold and the time deep-filter spent on them (its model load left out). */
 export type CleanStat = { files: number; audioSec: number; computeSec: number };
 export type CleanStats = Record<string, CleanStat>;
 
 /**
  * Cleans every input with each variant into <dir>/audio/<variant>/<condition>/, `jobs` deep-filter processes at a time
- * (one per variant and condition, so each loads its model once). Files already cleaned are kept; the timings add up
- * in <dir>/clean.json. run(bin, args) runs the program (a test stands one in).
+ * (one per variant, condition and batch of paths, so each loads its model once). deep-filter writes into a temporary
+ * folder, and a file moves into place only after the process ended well, so a stopped run leaves no half file to be
+ * taken as cleaned; a temporary folder left by one is removed. Files already cleaned are kept; the timings add up in
+ * <dir>/clean.json. run(bin, args) runs the program (a test stands one in); maxChars bounds a batch's paths.
  */
-export async function cleanInputs({ dir, inputs, bin, variants = VARIANTS, jobs = 2, run = runProgram, log = () => {} }: {
-  dir: string; inputs: Inputs; bin: string; variants?: Variant[]; jobs?: number; run?: (bin: string, args: string[]) => Promise<string>; log?: (line: string) => void;
+export async function cleanInputs({ dir, inputs, bin, variants = VARIANTS, jobs = 2, run = runProgram, maxChars = 8000, log = () => {} }: {
+  dir: string; inputs: Inputs; bin: string; variants?: Variant[]; jobs?: number; run?: (bin: string, args: string[]) => Promise<string>; maxChars?: number;
+  log?: (line: string) => void;
 }): Promise<CleanStats> {
   const statsFile = path.join(dir, 'clean.json');
   const stats: CleanStats = fs.existsSync(statsFile) ? JSON.parse(fs.readFileSync(statsFile, 'utf8')) : {};
@@ -195,22 +222,27 @@ export async function cleanInputs({ dir, inputs, bin, variants = VARIANTS, jobs 
   for (const variant of variants) {
     for (const cond of inputs.conditions) {
       const outDir = audioDir(dir, variant.id, cond.id);
-      const todo = cond.clips.filter((c) => !fs.existsSync(path.join(outDir, c.file)));
-      if (!todo.length) continue;
-      tasks.push(async () => {
-        fs.mkdirSync(outDir, { recursive: true });
+      fs.mkdirSync(outDir, { recursive: true });
+      for (const stale of fs.readdirSync(outDir).filter((f) => f.startsWith('.part-'))) fs.rmSync(path.join(outDir, stale), { recursive: true, force: true });
+      const files = cond.clips.filter((c) => !fs.existsSync(path.join(outDir, c.file))).map((c) => path.join(audioDir(dir, 'input', cond.id), c.file));
+      batches(files, maxChars).forEach((batch, b) => tasks.push(async () => {
+        const todo = batch.map((f) => path.basename(f));
+        const tmp = path.join(outDir, `.part-${process.pid}-${b}`);
+        fs.mkdirSync(tmp, { recursive: true });
         const t0 = Date.now();
-        const output = await run(bin, deepFilterArgs(variant, outDir, todo.map((c) => path.join(audioDir(dir, 'input', cond.id), c.file))));
-        const missing = todo.filter((c) => !fs.existsSync(path.join(outDir, c.file)));
+        const output = await run(bin, deepFilterArgs(variant, tmp, batch));
+        const missing = todo.filter((f) => !fs.existsSync(path.join(tmp, f)));
         if (missing.length) throw new Error(`deep-filter wrote ${todo.length - missing.length} of ${todo.length} files for ${variant.id}/${cond.id}:\n${output.slice(-1500)}`);
+        for (const f of todo) fs.renameSync(path.join(tmp, f), path.join(outDir, f));
+        fs.rmSync(tmp, { recursive: true, force: true });
         const timings = parseTimings(output);
         const s = (stats[variant.id] ??= { files: 0, audioSec: 0, computeSec: 0 });
         s.files += todo.length;
-        s.audioSec += timings.length ? timings.reduce((n, t) => n + t.audioSec, 0) : audioSeconds(todo);
+        s.audioSec += timings.length ? timings.reduce((n, t) => n + t.audioSec, 0) : audioSeconds(cond.clips.filter((c) => todo.includes(c.file)));
         s.computeSec += timings.length ? timings.reduce((n, t) => n + t.seconds, 0) : (Date.now() - t0) / 1000;
         writeJson(statsFile, stats);
         log(`  ${variant.id}/${cond.id}: ${todo.length} files in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-      });
+      }));
     }
   }
   const queue = [...tasks];
@@ -222,13 +254,16 @@ export async function cleanInputs({ dir, inputs, bin, variants = VARIANTS, jobs 
 
 // ---------- transcribing and scoring ----------
 
-export type Hyp = { hyp: string; ms: number };
+/** What a model wrote for one file, and which audio it heard: the file's SHA-256 (first 16 hex digits). */
+export type Hyp = { hyp: string; ms: number; audio?: string };
+export const audioHash = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
 /** A model's transcripts: version → condition → file → what it wrote. */
 export type Transcripts = Record<string, Record<string, Record<string, Hyp>>>;
 
 /**
- * Transcribes every file of every version, skipping those in `done` (a run resumes), and calls save(done) every 25 files
- * and at the end. transcribe(samples) is the model, one sentence at a time with no prompt.
+ * Transcribes every file of every version, skipping those `done` has a transcript of for the same audio (a run resumes;
+ * a file made again is transcribed again), and calls save(done) every 25 files and at the end. transcribe(samples) is
+ * the model, one sentence at a time with no prompt.
  */
 export async function transcribeAll({ dir, inputs, transcribe, variants = VARIANTS, done = {}, save = () => {}, log = () => {} }: {
   dir: string; inputs: Inputs; transcribe: (samples: Float32Array) => Promise<Hyp>; variants?: Variant[]; done?: Transcripts;
@@ -238,14 +273,18 @@ export async function transcribeAll({ dir, inputs, transcribe, variants = VARIAN
   for (const version of versions(variants)) {
     for (const cond of inputs.conditions) {
       const into = ((done[version] ??= {})[cond.id] ??= {});
-      const todo = cond.clips.filter((c) => !(c.file in into));
-      for (const clip of todo) {
+      let redone = 0;
+      for (const clip of cond.clips) {
         const file = path.join(audioDir(dir, version, cond.id), clip.file);
         if (!fs.existsSync(file)) throw new Error(`${path.relative(dir, file)} is missing: run the clean step first`);
-        into[clip.file] = await transcribe(decodeWav(fs.readFileSync(file)).samples);
+        const buf = fs.readFileSync(file);
+        const audio = audioHash(buf);
+        if (into[clip.file]?.audio === audio) continue;
+        into[clip.file] = { ...await transcribe(decodeWav(buf).samples), audio };
+        redone++;
         if (++count % 25 === 0) save(done);
       }
-      if (todo.length) log(`  ${version}/${cond.id}: ${todo.length} clips`);
+      if (redone) log(`  ${version}/${cond.id}: ${redone} clips`);
     }
   }
   save(done);

@@ -5,12 +5,13 @@
 //   npm run benchmark:denoise                                Canary and Parakeet Ultra, every step (~10 min on an M5)
 //   npm run benchmark:denoise -- --label mac-m5              name this computer in the results
 //   npm run benchmark:denoise -- --models canary-1b-v2       one model
-//   npm run benchmark:denoise -- --name 2026-12-17_14-00_mac-m5   resume a run: files and transcripts already made are kept
+//   npm run benchmark:denoise -- --name 2026-12-17_14-00_mac-m5   resume a run: its clips, files and transcripts are kept
 //   npm run benchmark:denoise -- --steps export,clean        only make and clean the audio, no model
 //   npm run benchmark:denoise -- --deep-filter ~/bin/deep-filter   a DeepFilterNet build of your own
 //   npm run benchmark:denoise -- --report benchmarks/denoise/<name>   rewrite report.md from results.json
 //
-// Options: --clips N / --robust N (100 / 25 clips, the benchmark suite's), --jobs N (deep-filter processes at a time).
+// Options: --clips N / --robust N (100 / 25 clips, the benchmark suite's; a resumed run keeps its own), --jobs N
+// (deep-filter processes at a time).
 // DeepFilterNet's own build (deep-filter 0.5.6, ~30 MB) is downloaded into models/ the first time and checked against
 // its SHA-256. Results: benchmarks/denoise/<name>/report.md, results.json, inputs.json, clean.json and models/<id>.json
 // (the transcripts); the audio stays in its audio/ folder, which git ignores. Nothing in it is private: FLEURS is open.
@@ -36,7 +37,7 @@ export type Step = (typeof STEPS)[number];
 /** The command line as the measurement understands it (parseArgs). */
 export type Opts = {
   models: string[]; steps: Step[]; name: string | undefined; label: string | undefined; deepFilter: string | undefined;
-  jobs: number; report: string | undefined; sizes: { accuracy: number; robustness: number };
+  jobs: number; report: string | undefined; sizes: { accuracy: number; robustness: number }; sizesGiven: ('accuracy' | 'robustness')[];
 };
 
 /** The two models gate G75 is judged on: the default and the recommended second (docs/models.md). */
@@ -69,7 +70,25 @@ export function parseArgs(argv: string[]): Opts {
     jobs: int('--jobs', Math.max(1, Math.min(4, os.availableParallelism() - 1)), 1, 16),
     report: option('--report'),
     sizes: { accuracy: int('--clips', STAGES.accuracy.full, 5, 883), robustness: int('--robust', STAGES.robustness.full, 3, 883) },
+    sizesGiven: [...(option('--clips') !== undefined ? ['accuracy' as const] : []), ...(option('--robust') !== undefined ? ['robustness' as const] : [])],
   };
+}
+
+/**
+ * The clip counts of a run: a new run's are the ones asked for; a run resumed (its inputs.json exists) keeps its own,
+ * since its audio and every model's transcripts are of those clips, and asking it for others is an error.
+ */
+export function runSizes(existing: Inputs | null, opts: Pick<Opts, 'sizes' | 'sizesGiven'>): Opts['sizes'] {
+  if (!existing) return opts.sizes;
+  const had = {
+    accuracy: existing.conditions.find((c) => c.id === 'clean')?.clips.length ?? 0,
+    robustness: existing.conditions.find((c) => c.id !== 'clean')?.clips.length ?? 0,
+  };
+  const differ = opts.sizesGiven.filter((k) => opts.sizes[k] !== had[k]);
+  if (differ.length) {
+    throw new Error(`This run was made with --clips ${had.accuracy} --robust ${had.robustness}; for other sizes start a new run (leave out --name)`);
+  }
+  return had;
 }
 
 const stamp = () => new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
@@ -120,8 +139,9 @@ async function main() {
   const startedAt = readJson<DenoiseResult | null>(path.join(out, 'results.json'), null)?.startedAt ?? new Date().toISOString();
   console.log(`Noise-removal measurement ${name}: ${opts.steps.join(', ')}${models.length ? ` with ${models.map((m) => m.label).join(', ')}` : ''}`);
   let inputs = readJson<Inputs | null>(path.join(out, 'inputs.json'), null);
+  const sizes = runSizes(inputs, opts);
   if (opts.steps.includes('export') || !inputs) {
-    inputs = exportInputs({ clips, load: (c) => clipSamples(c, FLEURS_DIR), dir: out, sizes: opts.sizes, log: (l) => console.log(l) });
+    inputs = exportInputs({ clips, load: (c) => clipSamples(c, FLEURS_DIR), dir: out, sizes, log: (l) => console.log(l) });
   }
 
   // 3. Clean them with DeepFilterNet 3.
