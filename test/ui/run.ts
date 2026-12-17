@@ -349,7 +349,7 @@ app.whenReady().then(async () => {
           keys: [...v.querySelectorAll('.cal-actions button')].map((b) => b.getAttribute('aria-keyshortcuts') ?? ''),
           mics: [...(q('[data-ref="micField"]')?.options ?? [])].map((o) => o.value), mic: q('[data-ref="micField"]')?.value ?? null,
           focus: v.contains(active) ? active.dataset.act ?? active.dataset.lang ?? active.dataset.ref ?? active.tagName : '',
-          command: q('[data-ref="command"]')?.textContent ?? '',
+          command: q('[data-ref="command"]')?.textContent ?? '', name: q('[data-ref="nameField"]')?.value ?? null,
         };
       })()`);
       const calWait = async (cond: (v: any) => boolean, ms = 8000) => {
@@ -361,7 +361,8 @@ app.whenReady().then(async () => {
         }
       };
       const act = (a: string) => k(`document.querySelector('#calibrate [data-act="${a}"]').click()`);
-      const calKey = (key: string) => k(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true }))`);
+      /** A key pressed; with repeat, one of the keydowns a key held down sends after the first. */
+      const calKey = (key: string, repeat = false) => k(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, repeat: ${repeat}, bubbles: true }))`);
       const say = (sec: number) => k(`window.__say(${sec})`);
       /** Reads the sentence on screen (a tone of `sec`), then Space a moment after it: on to the next one. */
       const read = async (sec = 0.6) => {
@@ -382,15 +383,19 @@ app.whenReady().then(async () => {
         el.dispatchEvent(new Event(el.tagName === 'INPUT' && el.type === 'text' ? 'input' : 'change', { bubbles: true }));
       })()`);
 
-      await kw.loadURL(`${desk.url}?calibrate`);
-      await k(`localStorage.clear(); sessionStorage.clear(); (() => {
-        const f = window.__fake;
-        f.devices.push({ deviceId: 'mic-cue', label: 'Reading mic', groupId: 'g-q', audio: 'cue' });
-        f.present.push('mic-cue');
-        f.persist();
-        localStorage.setItem('mics', JSON.stringify([{ id: 'mic-cue', label: 'Reading mic' }])); // the main page's Mic 1
-      })()`);
-      await kw.loadURL(`${desk.url}?calibrate`);
+      /** The reading screens of a stand-in, fresh, with the cue mic plugged in and chosen as the main page's Mic 1. */
+      const openCalibration = async (stand: FakeServer) => {
+        await kw.loadURL(`${stand.url}?calibrate`);
+        await k(`localStorage.clear(); sessionStorage.clear(); (() => {
+          const f = window.__fake;
+          f.devices.push({ deviceId: 'mic-cue', label: 'Reading mic', groupId: 'g-q', audio: 'cue' });
+          f.present.push('mic-cue');
+          f.persist();
+          localStorage.setItem('mics', JSON.stringify([{ id: 'mic-cue', label: 'Reading mic' }])); // the main page's Mic 1
+        })()`);
+        await kw.loadURL(`${stand.url}?calibrate`);
+      };
+      await openCalibration(desk);
       let v = await calWait((x) => x.mics.includes('mic-cue') && x.acts.includes('start:off'));
       const first = v;
       await k(`document.querySelector('#calibrate [data-lang="en"]').click()`);
@@ -401,19 +406,33 @@ app.whenReady().then(async () => {
       await k(`window.__fake.silent = ['mic-b']`);
       await setField('micField', 'mic-b');
       const silent = await calWait((x) => x.check.startsWith('Niciun sunet'), 6000);
-      await setField('micField', 'mic-cue');
+      // Two picks in a row, the second while the first mic still opens: the mic shown is the one recorded.
+      await k(`(() => {
+        const el = document.querySelector('#calibrate [data-ref="micField"]');
+        for (const id of ['mic-a', 'mic-cue']) {
+          el.value = id;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      })()`);
+      const lastOpened = async () => (await k('window.__mics.map((m) => m.id)') as string[]).slice(-2).join(' ');
+      for (let i = 0; i < 30 && (await lastOpened()) !== 'mic-a mic-cue'; i++) await sleep(100);
+      const picked = await lastOpened();
       await calWait((x) => x.mic === 'mic-cue' && !x.check.startsWith('Niciun'), 3000);
+      await say(0.8);
+      const pickedHeard = await calWait((x) => x.check.startsWith('Se aude clar'), 4000);
       await setField('nameField', 'Ana');
       await setField('mixedField', true);
       v = await calWait((x) => x.acts.includes('start') && x.intro.includes('4 minute'), 3000);
       await shot('cal-intro', kw);
-      t.check('UI-PREP-02', 'Before you start (/?calibrate): the view instead of the transcript, in Romanian with lang="ro"; English changes every string and the lang; the mic menu lists the page\'s mics with the main page\'s Mic 1 chosen; the mic check says Heard clearly after a voice and No sound for a silent mic; Start disabled until a name is typed; mixed adds about a minute',
+      t.check('UI-PREP-02', 'Before you start (/?calibrate): the view instead of the transcript, in Romanian with lang="ro"; English changes every string and the lang; the mic menu lists the page\'s mics with the main page\'s Mic 1 chosen; the mic check says Heard clearly after a voice and No sound for a silent mic; a mic picked while another still opens is the one recorded; Start disabled until a name is typed; mixed adds about a minute',
         !first.hidden && !first.mainShown && first.lang === 'ro' && first.title === 'Calibrarea unei persoane' && first.mic === 'mic-cue'
           && ['', 'mic-a', 'mic-b', 'mic-c', 'mic-cue'].every((id) => first.mics.includes(id)) && first.acts.includes('start:off')
           && english.lang === 'en' && english.title === 'Calibrate a speaker' && english.acts.includes('start:off')
           && heard.check === 'Se aude clar la acest microfon.' && silent.check.startsWith('Niciun sunet de la acest microfon')
+          && picked === 'mic-a mic-cue' && pickedHeard.mic === 'mic-cue' && pickedHeard.check === 'Se aude clar la acest microfon.'
           && v.lang === 'ro' && v.acts.includes('start') && v.intro === 'Calibrare · cam 4 minute',
-        `${first.title} / ${english.title}; mics ${first.mics.join(' ')} (${first.mic}); check: "${heard.check}", silent mic: "${silent.check.slice(0, 40)}…"; start ${first.acts.find((a) => a.startsWith('start'))} → ${v.acts.find((a) => a.startsWith('start'))}`);
+        `${first.title} / ${english.title}; mics ${first.mics.join(' ')} (${first.mic}); check: "${heard.check}", silent mic: "${silent.check.slice(0, 40)}…"; `
+          + `mic-a then mic-cue at once: opened ${picked}, menu ${pickedHeard.mic}, "${pickedHeard.check}"; start ${first.acts.find((a) => a.startsWith('start'))} → ${v.acts.find((a) => a.startsWith('start'))}`);
 
       // The quiet part: someone speaks once (it starts again), then again (it runs out and is called noisy).
       await act('start');
@@ -467,6 +486,8 @@ app.whenReady().then(async () => {
 
       // Skip, nothing heard, much too long.
       const r5 = await calWait((x) => x.id === 'R5', 2000);
+      await say(0.6); // read, then skipped: its voice leaves the recording with its mark (UI-PREP-12)
+      await sleep(900);
       await skip();
       const r6At = Date.now();
       const none = await calWait((x) => Boolean(x.banner), 12500);
@@ -474,6 +495,7 @@ app.whenReady().then(async () => {
       await sleep(1500);
       const stillR6 = await calView();
       await skip();
+      await sleep(6000); // R7 waits 6 s before it is read: only the last 3 s of that quiet are kept (UI-PREP-12)
       for (let i = 0; i < 3; i++) await read(0.5); // R7, R8, R9
       const r10 = await calWait((x) => x.id === 'R10', 2000);
       await say(5.5);
@@ -481,7 +503,11 @@ app.whenReady().then(async () => {
       await shot('cal-too-long', kw);
       await act('fine');
       const r11 = await calWait((x) => x.id === 'R11', 2000);
-      t.check('UI-PREP-07', 'Skip (S) moves on without a mark; 10 s without a voice shows "I didn\'t hear this one" once and stays; a short reply read for 5.5 s asks, It was fine keeps it',
+      // A key held down: the keydowns after the first (repeat) do nothing, so R11 stays, not skipped or taken back to R10.
+      for (const key of [' ', 's', 'r', ' ', 'r']) await calKey(key, true);
+      await sleep(300);
+      const held = await calView();
+      t.check('UI-PREP-07', 'Skip (S) after a voice moves on without a mark (and without the voice, UI-PREP-12); 10 s without a voice shows "I didn\'t hear this one" once and stays; a short reply read for 5.5 s asks, It was fine keeps it',
         r5.id === 'R5' && none.banner?.title === 'Nu am auzit această propoziție' && none.banner?.role === 'status' && noneSec >= 9.5 && noneSec < 12
           && stillR6.id === 'R6' && stillR6.banner?.title === none.banner?.title && r10.short
           && long.banner?.buttons.join() === 'A fost în regulă,Repetă' && long.focus === 'fine' && r11.id === 'R11',
@@ -557,10 +583,10 @@ app.whenReady().then(async () => {
         talk.count.startsWith('Vorbire liberă · 0:0') && talk.count.endsWith('din 1:00') && before30.acts.includes('finish:off') && before30.title === 'Vorbiți liber un minut'
           && after30.acts.includes('finish') && endedAfter > 26 && endedAfter < 33,
         `${talk.count}; at 0:28 ${before30.acts.find((a) => a.startsWith('finish'))}, at 0:31 ${after30.acts.find((a) => a.startsWith('finish'))}; ended ${endedAfter.toFixed(1)} s after 0:31`);
-      t.check('UI-PREP-09', 'keyboard and screen readers: R, S, Space, Esc and Enter drove every step above; each action button names its key (aria-keyshortcuts); the current part is aria-current="step"; the sentence a polite live region, English ones lang="en"; failures are alerts; nothing behind the view shows',
-        r2.keys.join() === 'R,S,Space' && e1.sentenceLang === 'en' && e1.tag === 'Engleză' && m1.tag === 'Română cu cuvinte englezești' && m1.count === 'Mixte · 1 din 15'
+      t.check('UI-PREP-09', 'keyboard and screen readers: R, S, Space, Esc and Enter drove every step above, and a key held down (repeat) acts once; each action button names its key (aria-keyshortcuts); the current part is aria-current="step"; the sentence a polite live region, English ones lang="en"; failures are alerts; nothing behind the view shows',
+        r2.keys.join() === 'R,S,Space' && held.id === 'R11' && held.count === 'Propoziția 11 din 20' && e1.sentenceLang === 'en' && e1.tag === 'Engleză' && m1.tag === 'Română cu cuvinte englezești' && m1.count === 'Mixte · 1 din 15'
           && m1.steps.includes('>Mixte') && e1.live === 'polite' && lost.banner?.role === 'alert' && !e1.mainShown,
-        `keys ${r2.keys.join(' ')}; M1 "${m1.tag}" (${m1.count}), E1 lang=${e1.sentenceLang} "${e1.tag}"; steps ${m1.steps.join(' ')}`);
+        `keys ${r2.keys.join(' ')}; Space, S and R repeating on R11: ${held.count}; M1 "${m1.tag}" (${m1.count}), E1 lang=${e1.sentenceLang} "${e1.tag}"; steps ${m1.steps.join(' ')}`);
 
       // What the page sent: the recording without the dropped tries, the marks, nothing on /ws.
       const posts = desk.posts;
@@ -585,14 +611,36 @@ app.whenReady().then(async () => {
       });
       const byId = Object.fromEntries(sent.map((m) => [m.id, m]));
       const order = 'S R1 R2 R3 R4 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R5 M1 E1 F';
-      t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the paused voice); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
+      t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
         posts.length === 2 && posts[0].body.equals(body) && posts[1].query.mixed === '1' && posts[1].query.name === 'Ana' && posts[1].headers['content-type'] === 'application/octet-stream'
           && sent.map((m) => m.id).join(' ') === order && sent.every((m) => Object.keys(m).join() === 'id,start,end')
           && islands.length === 19 && fits.every(Boolean) && byId.S.start === 0 && Math.abs(byId.S.end - 10) < 0.2 && Math.abs(byId.F.end - byId.F.start - 60) < 0.3
-          && byId.R12.start - byId.R11.end < 1.5 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou'
+          && byId.R12.start - byId.R11.end < 1.5 && byId.R7.start - byId.R4.end > 2 && byId.R7.start - byId.R4.end < 3.2 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou'
           && done.banner?.title === 'Înregistrare salvată: Ana' && copied === done.command,
         `${posts.length} saves (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}; `
-          + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; ${desk.connections()} WebSocket connections; "${done.banner?.title}"`);
+          + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; R4 end ${byId.R4?.end} → R7 start ${byId.R7?.start}; ${desk.connections()} WebSocket connections; "${done.banner?.title}"`);
+
+      // The server's limit on a recording (GET /calibrate/script's maxSec): 16 s on this stand-in. The page stops 1 s
+      // before it, in R2, sends nothing (the server would refuse it, 413) and starts again from Before you start.
+      const tight = await fakeServer({ calibrationMaxSec: 16 });
+      fakes.push(tight);
+      await openCalibration(tight);
+      await calWait((x) => x.mic === 'mic-cue' && x.acts.includes('start:off'));
+      await setField('nameField', 'Ana');
+      await calWait((x) => x.acts.includes('start'), 3000);
+      await act('start');
+      await calWait((x) => x.id === 'R1', 14000);
+      await say(1.2);
+      const limit = await calWait((x) => Boolean(x.banner), 8000);
+      await shot('cal-too-long-recording', kw);
+      await sleep(500);
+      const postsAtLimit = tight.posts.length;
+      await act('stop');
+      const again = await calWait((x) => x.title === 'Calibrarea unei persoane', 3000);
+      t.check('UI-PREP-24', 'a recording that reaches the server\'s limit (maxSec, 16 s on a stand-in): the page stops recording 1 s before it with "The recording is too long to save" (an alert) and Start again (focused), sends nothing, and Start again goes back to Before you start with the name kept',
+        limit.banner?.title === 'Înregistrarea e prea lungă pentru a fi salvată' && limit.banner?.role === 'alert' && limit.banner?.buttons.join() === 'Reîncepe'
+          && limit.focus === 'stop' && postsAtLimit === 0 && again.name === 'Ana' && again.acts.includes('start'),
+        `"${limit.banner?.title}" (${limit.banner?.role}; ${limit.banner?.buttons.join(' / ')}, focus ${limit.focus}); ${postsAtLimit} saves; then "${again.title}", name ${again.name}`);
       kw.destroy();
     }
 

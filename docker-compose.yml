@@ -12,6 +12,7 @@ services:
     volumes:
       - ./models:/app/models # downloaded models live on the Mac, shared with the native setup
       - ./transcripts:/app/transcripts
+      - ./calibration:/app/calibration # speakers' calibration recordings (#83): on the Mac, where npm run calibrate reads them
       - ./benchmarks:/app/benchmarks
       - state:/app/state # remembers the chosen model
     restart: unless-stopped

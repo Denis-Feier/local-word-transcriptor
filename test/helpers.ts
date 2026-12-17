@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { decodeWav, encodeWav } from '../lib/wav.ts';
-import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC } from '../lib/calibration-script.ts';
+import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from '../lib/calibration-script.ts';
 import type { FakeCalibrationPost, FakeConnection, FakeElevenLabs, FakeServer, StartServerOptions, StreamResult, Suite, TestCase, TestServer } from '../types/test.ts';
 import type { ServerMessage } from '../types/protocol.ts';
 
@@ -39,6 +39,8 @@ export interface FakeElevenLabsOptions {
 export interface FakeServerOptions {
   /** Sent to the page after the ready status, before the mics limit. */
   greet?: ServerMessage[];
+  /** The longest calibration recording the stand-in takes (GET /calibrate/script's maxSec): the real server's by default. */
+  calibrationMaxSec?: number;
 }
 
 export interface TwoMicsOptions {
@@ -387,7 +389,7 @@ export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propozi»
  * sends the page whatever the test wants. On connecting the page gets a ready fake model, then `greet` (e.g. the
  * tuning message), then a limit of two mics. send() goes to the newest connection.
  */
-export async function fakeServer({ greet = [] }: FakeServerOptions = {}): Promise<FakeServer> {
+export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }: FakeServerOptions = {}): Promise<FakeServer> {
   const routes = Object.fromEntries(pageRoutes().map(({ route, file, type }) => [route, [file, type]] as [string, [string, string]]));
   const posts: FakeCalibrationPost[] = [];
   const answers: { status: number; body: object }[] = [];
@@ -398,7 +400,7 @@ export async function fakeServer({ greet = [] }: FakeServerOptions = {}): Promis
     if (req.method === 'GET' && url.pathname === '/calibrate/script') {
       const mixed = url.searchParams.get('mixed') === '1';
       return res.writeHead(200, { 'Content-Type': 'application/json' })
-        .end(JSON.stringify({ items: calibrationScript({ mixed }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC }));
+        .end(JSON.stringify({ items: calibrationScript({ mixed }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC, maxSec: calibrationMaxSec }));
     }
     if (req.method === 'POST' && url.pathname === '/calibrate/recording') {
       const chunks: Buffer[] = [];

@@ -112,11 +112,13 @@ export interface CalibrationResult {
 
 // ---------- the reading screens and the server (phase 2a, #83) ----------
 
-/** GET /calibrate/script: the script the page reads out, and how long its two timed parts last. */
+/** GET /calibrate/script: the script the page reads out, how long its two timed parts last, and the longest recording saved. */
 export interface ScriptResponse {
   items: ScriptItem[];
   silenceSec: number;
   freeTalkSec: number;
+  /** POST /calibrate/recording refuses a longer recording (413): the page stops before it gets there. */
+  maxSec: number;
 }
 
 /** A mark as the page sends it (the X-Marks header of POST /calibrate/recording): the script names the rest. */

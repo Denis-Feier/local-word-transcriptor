@@ -6,13 +6,11 @@ import path from 'node:path';
 import { ROOT } from './config.ts';
 import { SAMPLE_RATE, encodeWav } from './wav.ts';
 import { parseMarks } from './calibrate.ts';
-import { calibrationScript } from './calibration-script.ts';
+import { calibrationScript, MAX_SECONDS } from './calibration-script.ts';
 import { fileStamp } from './session.ts';
 import type { CalibrationRefusal, Mark, SavedRecording } from '../types/calibration.ts';
 
-/** The longest recording taken: the script with its mixed part lasts about 5 minutes. */
-export const MAX_SECONDS = 8 * 60;
-/** The same in bytes of Float32 samples. */
+/** The longest recording taken (MAX_SECONDS, lib/calibration-script.ts) in bytes of Float32 samples. */
 export const MAX_BYTES = MAX_SECONDS * SAMPLE_RATE * 4;
 
 /** A request the calibration routes refuse: the HTTP status, and the reason in the page's terms. */

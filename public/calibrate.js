@@ -99,6 +99,9 @@ const EN = {
     savingText: 'Into the calibration folder on this computer.',
     busyTitle: 'Stop the recording first',
     busyText: 'A meeting is being transcribed in the app. Stop it there, then press Try again. The recording is still here.',
+    tooLongTitle: 'The recording is too long to save',
+    tooLongText: (min) => `A calibration recording lasts at most ${min} minute${min === 1 ? '' : 's'}, and this one has reached that. Start again from the quiet part: the name and the mic stay.`,
+    startAgain: 'Start again',
     failTitle: 'The recording wasn\u2019t saved',
     failText: (msg) => `Something went wrong: \u201c${msg}\u201d. The recording is still here, so nothing needs to be read again.`,
     doneTitle: (name) => `Recording saved: ${name}`,
@@ -205,6 +208,9 @@ const RO = {
     savingText: 'În dosarul de calibrare de pe acest calculator.',
     busyTitle: 'Opriți mai întâi înregistrarea',
     busyText: 'În aplicație se transcrie o ședință. Opriți-o acolo, apoi apăsați Încearcă din nou. Înregistrarea e încă aici.',
+    tooLongTitle: 'Înregistrarea e prea lungă pentru a fi salvată',
+    tooLongText: (min) => `O înregistrare de calibrare durează cel mult ${min === 1 ? 'un minut' : `${min} ${de(min)}minute`}, iar aceasta a ajuns la atât. Reîncepeți cu partea de liniște: numele și microfonul rămân.`,
+    startAgain: 'Reîncepe',
     failTitle: 'Înregistrarea nu a fost salvată',
     failText: (msg) => `Ceva n-a mers: \u201e${msg}\u201d. Înregistrarea e încă aici, deci nu trebuie citit nimic din nou.`,
     doneTitle: (name) => `Înregistrare salvată: ${name}`,
@@ -234,6 +240,14 @@ const MIN_TALK_SEC = 30;
 const NEXT_AFTER_SEC = 2;
 /** With no voice this long, the page says it heard nothing (once). */
 const NONE_AFTER_SEC = 10;
+/**
+ * Quiet a sentence keeps at most, before its speech and after it: a sentence that waits longer (nothing heard yet, or a
+ * question waiting for its answer) drops the rest as it comes, so a person away from the screen doesn't fill the
+ * recording. Longer than NEXT_AFTER_SEC, so a sentence that moves on by itself never loses any.
+ */
+const IDLE_KEEP_SEC = 3;
+/** The page stops recording this long before the server's limit (ScriptResponse.maxSec), so what it sends is taken. */
+const LIMIT_MARGIN_SEC = 1;
 /** A mark starts this long before the speech the page heard, and ends this long after it. */
 const BEFORE_SEC = 0.5;
 const AFTER_SEC = 1;
@@ -263,6 +277,8 @@ let deviceId = '';
 let inputs = [];
 let capture = null;
 let opening = false;
+/** A mic was picked while another was opening (openMic). */
+let reopen = false;
 // The recording: what the mic sent while a part was running, minus the tries read again.
 let chunks = [];
 let length = 0;
@@ -348,6 +364,8 @@ function onFrame(db) {
         micCheck(db);
     if (!recording || paused)
         return;
+    if (script && now() >= script.maxSec - LIMIT_MARGIN_SEC)
+        return tooLong();
     if (screen === 'quiet')
         quietFrame(db);
     else if (screen === 'read')
@@ -457,6 +475,10 @@ function focusHold() {
 }
 function stageHtml() {
     const s = t();
+    if (hold === 'toolong') {
+        const min = Math.max(1, Math.round((script?.maxSec ?? 480) / 60));
+        return banner('bad', s.tooLongTitle, s.tooLongText(min), button('stop', s.startAgain, { cls: 'primary' }));
+    }
     if (paused) {
         const w = where();
         const restart = screen !== 'read';
@@ -711,7 +733,7 @@ function showItem(again) {
     const item = queue[pos];
     const part = pass === 'mixed' ? mixedItems() : readItems();
     starts[pos] = now();
-    cur = { item, n: part.indexOf(item) + 1, total: part.length, start: now(), first: null, last: null, run: 0, again, none: false, long: false };
+    cur = { item, n: part.indexOf(item) + 1, total: part.length, start: now(), first: null, last: null, run: 0, dropped: 0, again, none: false, long: false };
     if (!paused && !hold && updateReading()) {
         refreshTop();
         setState('listen', t().stateListen);
@@ -759,7 +781,7 @@ function refreshTop() {
 }
 function readFrame(db) {
     const c = cur;
-    const tNow = now();
+    let tNow = now();
     if (db > Math.max(noiseDb + SPEECH_ABOVE_DB, SPEECH_FLOOR_DB)) {
         c.run++;
         if (c.run >= 3) {
@@ -767,11 +789,18 @@ function readFrame(db) {
             c.last = tNow;
         }
     }
-    else
+    else {
         c.run = 0;
+        const quietFrom = c.last ?? c.start;
+        if (tNow - quietFrom > IDLE_KEEP_SEC) {
+            c.dropped += tNow - (quietFrom + IDLE_KEEP_SEC);
+            truncate(quietFrom + IDLE_KEEP_SEC);
+            tNow = now();
+        }
+    }
     const s = t();
     if (c.first === null || c.last === null) {
-        if (!c.none && tNow - c.start >= NONE_AFTER_SEC) {
+        if (!c.none && tNow - c.start + c.dropped >= NONE_AFTER_SEC) {
             c.none = true;
             redrawNotice();
         }
@@ -802,14 +831,20 @@ function redrawNotice() {
     if (cur?.long)
         ref('banner')?.querySelector('button.primary')?.focus();
 }
-/** The sentence ends: with its mark (speech was heard and kept), or without (skipped, or nothing heard). */
+/**
+ * The sentence ends: with its mark (speech was heard and kept), or without (skipped, or nothing heard). Without one, its
+ * audio is dropped too, as Read again drops a try: a sentence read and then skipped would otherwise stay in the
+ * recording with no mark, and the analysis would count its lines as lines no sentence explains (false lines).
+ */
 function finishItem(keep) {
     const c = cur;
     if (keep && c.first !== null && c.last !== null) {
         marks.set(c.item.id, { id: c.item.id, start: r3(Math.max(c.start, c.first - BEFORE_SEC)), end: r3(Math.min(now(), c.last + AFTER_SEC)) });
     }
-    else
+    else {
         marks.delete(c.item.id);
+        truncate(c.start);
+    }
     pos++;
     if (pos < queue.length)
         return showItem(false);
@@ -825,6 +860,12 @@ function endPass() {
     if (pass !== 'mixed' && mixed)
         return startPass('mixed', mixedItems());
     startTalk();
+}
+/** The recording reached the server's limit: nothing more is recorded, and the person starts again (Before you start). */
+function tooLong() {
+    recording = false;
+    hold = 'toolong';
+    render();
 }
 /**
  * Read again: the sentence on screen once more, its try dropped from the recording; before any speech on it, the one
@@ -971,40 +1012,47 @@ function savedMic() {
     }
 }
 async function openMic() {
-    if (opening)
+    if (opening) {
+        reopen = true; // another mic was picked while this one opens: it is opened next, so the one shown is the one recorded
         return;
-    opening = true;
-    closeMic();
-    checkFrames = [];
-    checkRun = 0;
-    checkPeak = -120;
-    checkState = '';
-    for (;;) {
-        try {
-            capture = await openCapture([deviceId], {
-                noiseSuppression: noiseSuppression(),
-                muted: [false],
-                onChunk,
-                onChange: () => {
-                    if (!capture?.slots[0]?.stream)
-                        pause(true);
-                },
-            });
-            if (hold === 'mic')
-                hold = null;
-        }
-        catch (err) {
-            capture = null;
-            const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
-            if (deviceId && !denied) {
-                deviceId = ''; // the main page's mic is not connected: the system's default instead
-                continue;
-            }
-            hold = 'mic';
-            holdText = denied ? 'denied' : 'missing';
-        }
-        break;
     }
+    opening = true;
+    do {
+        reopen = false;
+        closeMic();
+        checkFrames = [];
+        checkRun = 0;
+        checkPeak = -120;
+        checkState = '';
+        for (;;) {
+            try {
+                capture = await openCapture([deviceId], {
+                    noiseSuppression: noiseSuppression(),
+                    muted: [false],
+                    onChunk,
+                    onChange: () => {
+                        if (!capture?.slots[0]?.stream)
+                            pause(true);
+                    },
+                });
+                if (hold === 'mic')
+                    hold = null;
+            }
+            catch (err) {
+                capture = null;
+                const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
+                if (deviceId && !denied && !reopen) {
+                    deviceId = ''; // the main page's mic is not connected: the system's default instead
+                    continue;
+                }
+                if (!reopen) {
+                    hold = 'mic';
+                    holdText = denied ? 'denied' : 'missing';
+                }
+            }
+            break;
+        }
+    } while (reopen);
     opening = false;
     await refreshInputs(); // the names come once the mic is allowed
     if (screen === 'intro')
@@ -1042,6 +1090,8 @@ function recordingBody() {
 async function save() {
     screen = 'saving';
     hold = null;
+    if (script && now() > script.maxSec - LIMIT_MARGIN_SEC)
+        return tooLong();
     render();
     const query = new URLSearchParams();
     if (mixed)
@@ -1062,6 +1112,8 @@ async function save() {
         }
         else if (res.status === 409)
             hold = 'busy';
+        else if (res.status === 413)
+            hold = 'toolong'; // Try again would send the same recording, and be refused again
         else {
             hold = 'fail';
             holdText = (body && 'message' in body && body.message) || `HTTP ${res.status}`;
@@ -1143,6 +1195,13 @@ function onKey(e) {
     const target = e.target;
     const typing = target?.closest?.('input, select, textarea');
     const control = target?.closest?.('button, a, input, select, textarea, [role="radio"]');
+    // A key held down repeats: one press is one action. Held, Space skipped the next sentences unmarked and R went back
+    // through readings already made, dropping them; Enter on a focused button would press it again and again.
+    if (e.repeat) {
+        if (!typing && (e.key === 'Enter' || e.key === ' '))
+            e.preventDefault();
+        return;
+    }
     if (e.key === 'Escape') {
         if (recording) {
             e.preventDefault();

@@ -99,8 +99,8 @@ try {
   const afterBody: any = await after.json();
   await meeting.close();
   const firstStill = fs.readFileSync(path.join(cal.calibration, wav)).equals(header);
-  calCheck('PROT-CAL-06', 'GET /calibrate/script gives the script (S, R1…R20, F; M1…M10 and E1…E5 with mixed=1); POST /calibrate/recording saves a 16 kHz mono 16-bit WAV of the body and the marks under calibration/ (named by time and person) and answers where, with the command; 409 while a meeting records, saved again after its Stop, never over the first files',
-    plain.silenceSec === 10 && plain.freeTalkSec === 60 && ids(plain) === ['S', ...Array.from({ length: 20 }, (_, i) => `R${i + 1}`), 'F'].join(' ')
+  calCheck('PROT-CAL-06', 'GET /calibrate/script gives the script (S, R1…R20, F; M1…M10 and E1…E5 with mixed=1) and the 8-minute limit; POST /calibrate/recording saves a 16 kHz mono 16-bit WAV of the body and the marks under calibration/ (named by time and person) and answers where, with the command; 409 while a meeting records, saved again after its Stop, never over the first files',
+    plain.silenceSec === 10 && plain.freeTalkSec === 60 && plain.maxSec === 480 && ids(plain) === ['S', ...Array.from({ length: 20 }, (_, i) => `R${i + 1}`), 'F'].join(' ')
       && withMixed.items.length === 37 && withMixed.items.some((i: { id: string; lang: string }) => i.id === 'E1' && i.lang === 'en')
       && ok.status === 200 && first.length === 2 && /^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_Ana-Maria$/.test(stem) && first.includes(`${stem}.marks.json`)
       && header.readUInt16LE(22) === 1 && header.readUInt32LE(24) === 16000 && header.readUInt16LE(34) === 16 && sameAudio

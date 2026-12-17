@@ -10,6 +10,11 @@ import type { MarkKind, ScriptItem } from '../types/calibration.ts';
 export const SILENCE_SEC = 10;
 /** Part 4: natural pauses and sentence lengths. */
 export const FREE_TALK_SEC = 60;
+/**
+ * The longest recording of the script taken (POST /calibrate/recording, #83): with its mixed part it lasts about 5
+ * minutes. The reading screens get it with the script and stop before it.
+ */
+export const MAX_SECONDS = 8 * 60;
 
 const READ: [text: string, short?: boolean][] = [
   ['Bună ziua tuturor, să începem ședința de astăzi.'],

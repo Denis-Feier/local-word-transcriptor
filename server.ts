@@ -7,8 +7,8 @@ import { MODELS, SILERO_VAD, isInstalled, isAvailable, installModel, download } 
 import { Transcriber } from './lib/transcriber.ts';
 import { Session } from './lib/session.ts';
 import { TUNING, tuningFrom, sanitizeTuning, applyTuning } from './lib/tuning.ts';
-import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC } from './lib/calibration-script.ts';
-import { MAX_BYTES, MAX_SECONDS, Refusal, checkMarks, samplesOf, saveRecording } from './lib/calibration-recording.ts';
+import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from './lib/calibration-script.ts';
+import { MAX_BYTES, Refusal, checkMarks, samplesOf, saveRecording } from './lib/calibration-recording.ts';
 import { SAMPLE_RATE } from './lib/wav.ts';
 import type { Settings, TuningPatch } from './types/config.ts';
 import type { CalibrationRefusal, ScriptResponse } from './types/calibration.ts';
@@ -202,7 +202,7 @@ const server = http.createServer((req, res) => {
   }
   // The reading screens of a speaker's calibration (/?calibrate, #83): the script they read out, and where they save.
   if (req.method === 'GET' && url.pathname === '/calibrate/script') {
-    const body: ScriptResponse = { items: calibrationScript({ mixed: url.searchParams.get('mixed') === '1' }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC };
+    const body: ScriptResponse = { items: calibrationScript({ mixed: url.searchParams.get('mixed') === '1' }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC, maxSec: MAX_SECONDS };
     return sendJson(res, 200, body);
   }
   if (req.method === 'POST' && url.pathname === '/calibrate/recording') return saveCalibration(req, res, url);
