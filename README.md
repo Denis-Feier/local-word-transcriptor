@@ -19,7 +19,10 @@ Nothing else to install and nothing to download: the installer carries the Roman
 ~1.2 GB), the voice detector and, on Windows, the Microsoft Visual C++ runtime the speech engine needs. It works
 offline from the first start. Other models in the menu are downloaded when you pick them.
 
-Transcripts are saved in **Documents → Live Transcriber** (File → *Open transcripts folder*).
+Transcripts are saved in **Documents → Live Transcriber** (File → *Open transcripts folder*). The theme, the mics
+and the projector's text size and sentences are remembered from one launch to the next: the app serves its page on
+`http://127.0.0.1:41721`, and if another program holds that port it takes a free one and starts with the defaults
+for that launch.
 
 **User manual** for the people using the app (5 pages: every control and setting, and what to change for quiet,
 slow or fast speakers, noisy rooms and two mics): [English](docs/manual/Live-Transcriber-Manual-EN.pdf) ·
@@ -421,6 +424,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
 | `desktop/main.ts` | The desktop app (Electron): starts the server in the background, opens its page, sends the caption window to the projector, data folders per user; a window shows once painted, in the theme's colour |
+| `desktop/port.ts` | The desktop app's port: always 41721 while it is free, so the page keeps its theme, mics and projector settings |
 | `scripts/bundle.ts` | What the installers carry beside the app (`npm run dist:*` runs it): the default model and the voice detector, and on Windows the Visual C++ runtime, gathered into `bundle/` |
 | `docs/manual/` | The user manual: `manual.en.html` / `manual.ro.html` (the text), `manual.css`, `img/` (screenshots) and the PDFs built from them |
 | `scripts/manual.ts` | Builds the manual (`npm run manual`): screenshots of the page with the UI test's fake microphones, then a PDF per language; `--pdf-only` skips the screenshots |

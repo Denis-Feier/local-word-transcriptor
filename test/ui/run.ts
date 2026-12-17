@@ -288,6 +288,33 @@ app.whenReady().then(async () => {
     const narrowWidth = await js('[document.documentElement.scrollWidth, window.innerWidth]', narrow);
     t.check('UI-LOOK-02', 'phone width in SENS light: the green header wraps, nothing scrolls sideways', narrowWidth[0] <= narrowWidth[1], `${narrowWidth[0]} px page in ${narrowWidth[1]} px`);
     await shot('theme-phone', narrow);
+
+    // Storage that takes no theme (full, or the site's data blocked): the choice still lasts until the page closes.
+    nativeTheme.themeSource = 'dark';
+    await openShelf();
+    await js(`(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'theme') throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        return set.call(this, key, value);
+      };
+    })()`, tw);
+    await choose('.bar [data-set-theme="sens-dark"]');
+    await js(`document.getElementById('projector').click()`, tw);
+    await sleep(300);
+    const unsaved = [(await look()).theme];
+    for (let i = 0; i < 2; i++) {
+      await press('t');
+      unsaved.push((await look()).theme);
+    }
+    nativeTheme.themeSource = 'light';
+    await until(() => js(`matchMedia('(prefers-color-scheme: light)').matches`, tw), 3000);
+    await sleep(500); // the page has heard of the change by now (UI-THEME-01)
+    const afterSystem = await look();
+    await press('Escape');
+    t.check('UI-THEME-10', 'storage that takes no theme (full, or the site\'s data blocked): the chosen theme lasts until the page closes; T goes on from it, and the system turning light does not replace it',
+      unsaved.join() === 'sens-dark,sens-light,simple-dark' && afterSystem.light && afterSystem.theme === 'simple-dark' && afterSystem.stored === null,
+      `${unsaved.join(' → ')}; system turned light: ${afterSystem.theme}; stored ${afterSystem.stored}`);
     for (const w of [narrow, cw, tw]) w.destroy();
     nativeTheme.themeSource = 'system';
 

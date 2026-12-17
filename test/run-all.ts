@@ -134,9 +134,12 @@ function staticChecks() {
   const packaged = pkg.build.files;
   // Every page file goes into the installers, the fonts in public/fonts/ too: none is left out by an exclusion (!…).
   const excluded = publicFiles().map((f) => `public/${f}`).filter((f) => packaged.some((p: string) => p.startsWith('!') && path.matchesGlob(f, p.slice(1))));
-  check('STATIC-02', 'the installers include server.ts, lib/, public/ (with its fonts) and web/',
-    ['server.ts', 'lib/**', 'public/**', 'web/**', 'desktop/main.ts'].every((p) => packaged.includes(p)) && !excluded.length,
-    excluded.length ? `left out by an exclusion: ${excluded.join(', ')}` : packaged.join(' '));
+  // The desktop app's own modules (main.ts imports port.ts): each one is listed, or the installed app cannot start.
+  const desktopFiles = fs.readdirSync(path.join(ROOT, 'desktop')).filter((f) => f.endsWith('.ts')).map((f) => `desktop/${f}`);
+  const unpackaged = desktopFiles.filter((f) => !packaged.some((p: string) => !p.startsWith('!') && path.matchesGlob(f, p)));
+  check('STATIC-02', 'the installers include server.ts, lib/, public/ (with its fonts), web/ and the desktop app\'s modules',
+    ['server.ts', 'lib/**', 'public/**', 'web/**', 'desktop/main.ts'].every((p) => packaged.includes(p)) && !excluded.length && !unpackaged.length,
+    [excluded.length && `left out by an exclusion: ${excluded.join(', ')}`, unpackaged.length && `not packaged: ${unpackaged.join(', ')}`].filter(Boolean).join('; ') || packaged.join(' '));
 
   // Plug and play: scripts/bundle.ts gathers the default model, the voice detector and (Windows) the Visual C++ runtime
   // before electron-builder runs, the installers carry them, and the desktop app reads the models from its resources.

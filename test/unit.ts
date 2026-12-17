@@ -4,6 +4,7 @@
 //   node test/unit.ts
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -33,6 +34,7 @@ import { runModel, planStages, STAGES, CONDITIONS, SILENCE_INPUTS } from '../lib
 import { renderReport } from '../lib/benchmark/report.ts';
 import { parseArgs } from '../scripts/benchmark-suite.ts';
 import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '../scripts/bundle.ts';
+import { APP_PORT, appPort, tryPort } from '../desktop/port.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue } from './helpers.ts';
@@ -288,6 +290,22 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   const others = ['dark', 'contrast', 'light', 'sens-darker', 'simple', ''];
   t.check('UNIT-THEME-03', 'the theme index.html sets before the first paint is one of web/theme.ts\'s THEMES: all four accepted, nothing else (not the projector\'s old dark, contrast or light)',
     Boolean(pattern) && ids.join() === THEME_IDS.join() && ids.every((id) => pattern?.test(id)) && !others.some((x) => pattern?.test(x)), `${boot ?? 'no boot script found'}; THEMES ${ids.join(', ')}`);
+}
+
+// ---------- the desktop app's port: the same at every launch, so the page keeps what it stored (#77 review) ----------
+{
+  const host = '127.0.0.1';
+  const preferred = await tryPort(0, host); // a port free right now stands in for APP_PORT, which may be in use here
+  const free = await appPort(host, { preferred });
+  const holder = net.createServer();
+  await new Promise<void>((resolve) => holder.listen(preferred, host, resolve));
+  const taken = await appPort(host, { preferred });
+  const takenWorks = await tryPort(taken.port, host).then(() => true, () => false);
+  holder.close();
+  const test = await appPort(host, { test: true, preferred });
+  t.check('UNIT-PORT-01', 'the desktop app serves its page on one fixed port while it is free, so the theme, mics and projector settings are kept between launches; on another free port when it is taken; automated checks always on a free one',
+    free.port === preferred && free.fixed && taken.port !== preferred && !taken.fixed && takenWorks && !test.fixed && APP_PORT > 1024 && APP_PORT < 49152,
+    `free: ${free.port} (fixed ${free.fixed}); taken: ${taken.port} (fixed ${taken.fixed}, usable ${takenWorks}); test: ${test.port}; APP_PORT ${APP_PORT}`);
 }
 
 // ---------- WAV files ----------

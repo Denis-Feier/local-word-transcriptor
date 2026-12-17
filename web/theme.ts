@@ -28,13 +28,20 @@ export function storedTheme(): ThemeId | null {
   }
 }
 
+/**
+ * The theme chosen in this page: stored, picked here, or picked in another window (the storage event). Kept here as well
+ * as in localStorage, so a choice the browser cannot save (storage blocked or full) still lasts until the page closes.
+ */
+let chosen: ThemeId | null = storedTheme();
+
 /** The chosen theme; until one is chosen, Simple dark or Simple light as the system's appearance is. */
-export const currentTheme = (): ThemeId => storedTheme() ?? (systemLight.matches ? 'simple-light' : 'simple-dark');
+export const currentTheme = (): ThemeId => chosen ?? (systemLight.matches ? 'simple-light' : 'simple-dark');
 
 /** The theme after this one, in the order of THEMES, then back to the first (T in the projector). */
 export const nextTheme = (from: ThemeId = currentTheme()): ThemeId => IDS[(IDS.indexOf(from) + 1) % IDS.length];
 
 export function setTheme(id: ThemeId) {
+  chosen = id;
   try {
     localStorage.setItem(KEY, JSON.stringify(id)); // other windows pick this up via the storage event
   } catch {
@@ -83,6 +90,10 @@ export function initTheme() {
     if (sw) setTheme(sw.dataset.setTheme as ThemeId);
   });
   document.addEventListener('keydown', onKey);
-  window.addEventListener('storage', (e) => (e.key === KEY || e.key === null) && apply(currentTheme())); // null: storage cleared
-  systemLight.addEventListener('change', () => !storedTheme() && apply(currentTheme()));
+  window.addEventListener('storage', (e) => {
+    if (e.key !== KEY && e.key !== null) return; // null: storage cleared
+    chosen = storedTheme();
+    apply(currentTheme());
+  });
+  systemLight.addEventListener('change', () => !chosen && apply(currentTheme()));
 }
