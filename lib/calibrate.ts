@@ -13,6 +13,7 @@ import { SAMPLE_RATE } from './wav.ts';
 import { editDistance, words } from './wer.ts';
 import type { Detector, Frame } from '../types/audio.ts';
 import type { CalibrationLevels, CalibrationResult, CalibrationSettings, GridPoint, LanguageReport, Mark, ScriptItem } from '../types/calibration.ts';
+import type { Model } from '../types/model.ts';
 
 const FRAME_SEC = FRAME / SAMPLE_RATE; // 0.032 s
 const FLOOR_DB = -100; // digital silence
@@ -48,6 +49,11 @@ export interface CalibrateOptions {
   transcribe?: Transcribe | null;
   /** The model's id, for the report. */
   model?: string | null;
+  /**
+   * Whether the model is told the language it hears (default true; see toldLanguage()). When it is not, the mixed and
+   * English sentences are not transcribed told each language: the model would write the same twice.
+   */
+  languageHint?: boolean;
   preRollMs?: number;
   maxSegmentSec?: number;
   grid?: Partial<Grid>;
@@ -186,27 +192,99 @@ export function shortlistOf(points: GridPoint[], defaults: GridPoint, fewestShor
   return [...best.values()].sort(byRank);
 }
 
+/** Within the room's limits: no more sentences cut, merged or lines invented than with the room's settings. */
+const withinRoom = (p: GridPoint, defaults: GridPoint) => p.cut <= defaults.cut && p.merged <= defaults.merged && p.falseSegments <= defaults.falseSegments;
+
 /**
- * Settings that may replace the room's: they miss no more short replies than the best of the grid does (none, when
- * any setting hears them all) and cut, merge and invent no more than the room's.
+ * The fewest short replies missed by a setting within the room's limits (never more than the room's own count): a
+ * setting that hears a reply only by also inventing a line or cutting a sentence does not raise the bar for the others.
  */
-export function eligible(p: GridPoint, defaults: GridPoint, fewestShortMissed: number) {
-  return p.missedShort <= fewestShortMissed && p.cut <= defaults.cut && p.merged <= defaults.merged && p.falseSegments <= defaults.falseSegments;
+export function fewestShortMissedOf(points: GridPoint[], defaults: GridPoint) {
+  return Math.min(defaults.missedShort, ...points.filter((p) => withinRoom(p, defaults)).map((p) => p.missedShort));
 }
 
 /**
- * The choice: the lowest WER among the eligible settings (by the counts alone when nothing was transcribed); ties go by
- * rank(). It replaces the room's settings only if it saves at least one sentence (missed, cut or merged) or 0.5 WER
- * points.
+ * Settings that may replace the room's: within the room's limits, and missing no more short replies than the best
+ * setting within them (fewestShortMissedOf: none, when one hears them all without a false line).
+ */
+export function eligible(p: GridPoint, defaults: GridPoint, fewestShortMissed: number) {
+  return p.missedShort <= fewestShortMissed && withinRoom(p, defaults);
+}
+
+/** What a setting saves against the room's: sentences (missed, cut or merged), and WER points when both were transcribed. */
+function savings(p: GridPoint, defaults: GridPoint) {
+  return { sentences: errors(defaults) - errors(p), wer: p.wer !== null && defaults.wer !== null ? defaults.wer - p.wer : 0 };
+}
+
+/**
+ * Worth changing to: it saves at least one sentence or 0.5 WER points against the room's, and its WER is not 0.5
+ * points or more above the room's (a sentence saved that the model then writes worse is no gain). WER differences under
+ * 0.5 points are noise (a word or two of the script).
+ */
+function worthIt(p: GridPoint, defaults: GridPoint) {
+  const saved = savings(p, defaults);
+  return !sameSettings(p, defaults) && (saved.sentences >= 1 || saved.wer >= MIN_WER_GAIN - 1e-9) && saved.wer > -MIN_WER_GAIN + 1e-9;
+}
+
+/**
+ * The choice among the eligible settings worth changing to (worthIt): the lowest WER, where WERs within 0.5 points of
+ * it tie and go by rank() (fewer sentences missed, cut or merged first); by rank alone when nothing was transcribed. The
+ * room's settings when none is worth it; `best` is then the closest setting (the lowest WER, then rank), for the report.
  */
 export function choose(defaults: GridPoint, candidates: GridPoint[], fewestShortMissed: number, byRank = rank(defaults)) {
-  const pool = [defaults, ...candidates.filter((p) => eligible(p, defaults, fewestShortMissed))];
-  const transcribed = pool.every((p) => p.wer !== null);
-  const best = [...pool].sort((a, b) => (transcribed ? (a.wer as number) - (b.wer as number) : 0) || byRank(a, b))[0];
-  const savedSentences = errors(defaults) - errors(best);
-  const savedWer = transcribed ? (defaults.wer as number) - (best.wer as number) : 0;
-  const differs = !sameSettings(best, defaults) && (savedSentences >= 1 || savedWer >= MIN_WER_GAIN - 1e-9);
-  return { pick: differs ? best : defaults, differs, savedSentences, savedWer, best };
+  const pool = candidates.filter((p) => !sameSettings(p, defaults) && eligible(p, defaults, fewestShortMissed));
+  const transcribed = defaults.wer !== null && pool.every((p) => p.wer !== null);
+  const werOf = (p: GridPoint) => (transcribed ? p.wer as number : 0);
+  const worth = pool.filter((p) => worthIt(p, defaults));
+  const lowest = Math.min(...worth.map(werOf));
+  const best = worth.filter((p) => werOf(p) < lowest + MIN_WER_GAIN - 1e-9).sort(byRank)[0];
+  if (best) {
+    const saved = savings(best, defaults);
+    return { pick: best, differs: true, savedSentences: saved.sentences, savedWer: saved.wer, best };
+  }
+  const closest = [...pool].sort((a, b) => werOf(a) - werOf(b) || byRank(a, b))[0] ?? defaults;
+  return { pick: defaults, differs: false, savedSentences: 0, savedWer: 0, best: closest };
+}
+
+export interface Decision {
+  fewestShortMissed: number;
+  /** The settings transcribed besides the room's: the best eligible at each threshold, and the pick if it was not one. */
+  shortlist: GridPoint[];
+  pick: GridPoint;
+  differs: boolean;
+  /** choose()'s best (the closest setting when the room's are kept), before changes were put back to the room's. */
+  best: GridPoint;
+}
+
+/**
+ * Steps 3 and 4 of a calibration, on the scored grid: the shortlist, its WER (scoreWer sets p.wer when there is a
+ * model), the choice, and then as few changes from the room's as do as well. A variant with some values put back to
+ * the room's (variant() scores it) replaces the best when it is still worth changing to against the room's, makes no
+ * more errors, false lines or missed short replies than the best, and its WER is within 0.5 points of the best's.
+ */
+export async function decide(defaults: GridPoint, points: GridPoint[], { byRank, scoreWer, variant, most = Infinity }: {
+  byRank: (a: GridPoint, b: GridPoint) => number;
+  scoreWer(p: GridPoint): Promise<void>;
+  variant(s: CalibrationSettings): GridPoint;
+  most?: number;
+}): Promise<Decision> {
+  const fewestShortMissed = fewestShortMissedOf(points, defaults);
+  const shortlist = shortlistOf(points, defaults, fewestShortMissed, byRank).slice(0, most);
+  for (const p of [defaults, ...shortlist]) await scoreWer(p);
+  const { pick: chosen, differs, best } = choose(defaults, shortlist, fewestShortMissed, byRank);
+  let pick = chosen;
+  if (differs) {
+    for (const s of fewerChanges(best, defaults)) {
+      const v = variant(s);
+      if (!eligible(v, defaults, fewestShortMissed) || errors(v) > errors(best) || v.falseSegments > best.falseSegments || v.missedShort > best.missedShort) continue;
+      await scoreWer(v);
+      if (!worthIt(v, defaults) || (v.wer !== null && best.wer !== null && v.wer >= best.wer + MIN_WER_GAIN - 1e-9)) continue;
+      pick = v;
+      if (!shortlist.includes(v)) shortlist.push(v);
+      break;
+    }
+  }
+  return { fewestShortMissed, shortlist, pick, differs, best };
 }
 
 /**
@@ -217,7 +295,7 @@ export function fewerChanges(best: CalibrationSettings, room: CalibrationSetting
   const keys = (['vadThreshold', 'silenceMs', 'minSpeechMs'] as const).filter((k) => best[k] !== room[k]);
   const out: { s: CalibrationSettings; changed: number }[] = [];
   for (let mask = 1; mask < 1 << keys.length; mask++) { // a non-empty set of keys put back
-    const s = { ...best };
+    const s = { vadThreshold: best.vadThreshold, silenceMs: best.silenceMs, minSpeechMs: best.minSpeechMs };
     keys.forEach((k, i) => { if (mask & (1 << i)) s[k] = room[k]; });
     const changed = keys.length - keys.filter((_, i) => mask & (1 << i)).length;
     if (changed > 0) out.push({ s, changed });
@@ -345,9 +423,21 @@ async function languageReport(samples: Float32Array, lines: { start: number; end
   return { wer, byPart, bestPerSentence, pick, reason };
 }
 
+/**
+ * Whether a model is told the language it hears, so that the language part means something: whisper.cpp, Apple's
+ * dictation and ElevenLabs are; a python-nemo model hears the one language it was built with (nemo.lang), sherpa-onnx
+ * takes no language, and transcribe.cpp passes a hint only to a model that lists the language (`languages`, known once
+ * it is loaded: Canary lists them, Parakeet none).
+ */
+export function toldLanguage(model: Pick<Model, 'engine'>, languages: readonly string[] = []) {
+  if (model.engine === 'python-nemo' || model.engine === 'sherpa-onnx') return false;
+  if (model.engine === 'transcribe.cpp') return languages.includes('en') && languages.includes('ro');
+  return true;
+}
+
 /** The whole calibration of one recording. */
 export async function calibrate(samples: Float32Array, marks: Mark[], options: CalibrateOptions): Promise<CalibrationResult> {
-  const { defaults: room, transcribe = null, model = null, preRollMs = 300, maxSegmentSec = 20, log = () => {} } = options;
+  const { defaults: room, transcribe = null, model = null, languageHint = true, preRollMs = 300, maxSegmentSec = 20, log = () => {} } = options;
   const grid = { ...GRID, ...options.grid };
   const timing = { preRollMs, maxSegmentSec };
   if (!marks.some(scripted)) throw new Error('The marks have no read sentence: nothing to calibrate on.');
@@ -377,39 +467,25 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
     }
   }
   const defaults = points.find((p) => sameSettings(p, room)) ?? score(replay(flags.get(room.vadThreshold) as Uint8Array, room, timing), marks, room);
-  const fewestShortMissed = Math.min(defaults.missedShort, ...points.map((p) => p.missedShort));
   log(`${points.length} settings replayed.`);
 
-  // 3. The shortlist: the room's settings and the best eligible setting at each threshold, transcribed and scored.
+  // 3 and 4. The shortlist (the best eligible setting at each threshold), transcribed and scored; the choice, then as
+  // few changes from the room's as do as well.
   const safe = new Map(thresholds.map((t) => [t, pausesInside(flags.get(t) as Uint8Array, marks).p95 + 100]));
   const byRank = rank(room, (t) => safe.get(t) ?? 0);
-  const shortlist = shortlistOf(points, defaults, fewestShortMissed, byRank).slice(0, options.shortlist ?? Infinity);
   const cache = new Map<string, string>();
   const romanian = marks.filter((m) => m.kind === 'read');
-  const scoreWer = async (p: GridPoint) => {
-    if (transcribe && p.wer === null) p.wer = corpusWer(romanian, await hypotheses(samples, p.lines, marks, transcribe, 'ro', cache));
-  };
-  for (const p of [defaults, ...shortlist]) await scoreWer(p);
+  const key = (s: CalibrationSettings) => `${s.vadThreshold}/${s.silenceMs}/${s.minSpeechMs}`;
+  const byKey = new Map(points.map((p) => [key(p), p]));
+  const { fewestShortMissed, shortlist, pick, differs, best } = await decide(defaults, points, {
+    byRank,
+    scoreWer: async (p) => {
+      if (transcribe && p.wer === null) p.wer = corpusWer(romanian, await hypotheses(samples, p.lines, marks, transcribe, 'ro', cache));
+    },
+    variant: (s) => byKey.get(key(s)) ?? score(replay(flags.get(s.vadThreshold) as Uint8Array, s, timing), marks, s),
+    most: options.shortlist ?? Infinity,
+  });
   if (transcribe) log(`${1 + shortlist.length} settings transcribed (${cache.size} lines).`);
-
-  // 4. The choice: the best setting, then as few changes from the room's as do as well.
-  const chosen = choose(defaults, shortlist, fewestShortMissed, byRank);
-  let { pick } = chosen;
-  const { differs, best } = chosen;
-  if (differs) {
-    const key = (s: CalibrationSettings) => `${s.vadThreshold}/${s.silenceMs}/${s.minSpeechMs}`;
-    const byKey = new Map(points.map((p) => [key(p), p]));
-    for (const s of fewerChanges(best, room)) {
-      const v = byKey.get(key(s)) ?? score(replay(flags.get(s.vadThreshold) as Uint8Array, s, timing), marks, s);
-      if (!eligible(v, defaults, fewestShortMissed) || errors(v) > errors(best) || v.falseSegments > best.falseSegments || v.missedShort > best.missedShort) continue;
-      await scoreWer(v);
-      if (v.wer !== null && best.wer !== null && v.wer > best.wer + 1e-9) continue;
-      pick = v;
-      if (!shortlist.includes(v)) shortlist.push(v);
-      break;
-    }
-  }
-  const savedSentences = errors(defaults) - errors(pick);
   const savedWer = pick.wer !== null && defaults.wer !== null ? defaults.wer - pick.wer : 0;
   const pauses = pausesInside(flags.get(pick.vadThreshold) as Uint8Array, marks);
   const levels = measureLevels(dbs, flags.get(room.vadThreshold) as Uint8Array, marks);
@@ -424,13 +500,21 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
     ].filter(Boolean);
     notes.push(`Recommended: ${fmt(pick)}. Against the room's settings (${fmt(room)}) it saves ${saved.join(', ') || 'missed short replies'}.`);
   } else {
-    notes.push(`The room's settings suit this person (${fmt(room)}): no setting saves a sentence${transcribe ? ' or 0.5 WER points' : ''}.`);
-    const near = { sentences: errors(defaults) - errors(best), wer: best.wer !== null && defaults.wer !== null ? defaults.wer - best.wer : 0 };
-    if (!sameSettings(best, defaults) && (near.sentences > 0 || near.wer > 0)) {
+    notes.push(`The room's settings suit this person (${fmt(room)}): no setting within their limits saves a sentence${transcribe ? ' or 0.5 WER points' : ''}.`);
+    const near = savings(best, defaults);
+    if (!sameSettings(best, defaults) && near.sentences > 0 && near.wer <= -MIN_WER_GAIN + 1e-9) {
+      notes.push(`The closest was ${fmt(best)}: it saves ${near.sentences} sentence(s), but the model's WER is ${(-100 * near.wer).toFixed(1)} points higher there.`);
+    } else if (!sameSettings(best, defaults) && (near.sentences > 0 || near.wer > 0)) {
       notes.push(`The closest was ${fmt(best)}: ${near.sentences} sentence(s)${transcribe ? `, ${(100 * near.wer).toFixed(1)} WER points` : ''}, too little to change.`);
     }
   }
-  if (fewestShortMissed > 0) notes.push(`No setting hears ${fewestShortMissed === 1 ? 'one short reply' : `${fewestShortMissed} short replies`}: check the recording there.`);
+  const fewestAnywhere = Math.min(defaults.missedShort, ...points.map((p) => p.missedShort));
+  if (fewestAnywhere > 0) notes.push(`No setting hears ${fewestAnywhere === 1 ? 'one short reply' : `${fewestAnywhere} short replies`}: check the recording there.`);
+  if (fewestShortMissed > fewestAnywhere) {
+    const hears = points.filter((p) => p.missedShort < fewestShortMissed).sort((a, b) => b.vadThreshold - a.vadThreshold)[0] as GridPoint;
+    const more = fewestShortMissed - hears.missedShort;
+    notes.push(`At threshold ${hears.vadThreshold.toFixed(2)} the detector hears ${more === 1 ? 'one more short reply' : `${more} more short replies`}, but it also cuts, merges or invents lines there (${hears.cut} cut, ${hears.merged} merged, ${hears.falseSegments} false, against the room's ${defaults.cut}, ${defaults.merged} and ${defaults.falseSegments}): not recommended.`);
+  }
   if (pauses.p95 && pick.silenceMs < pauses.p95 + 100) {
     notes.push(`The pause setting (${pick.silenceMs} ms) is under this person's pauses inside a sentence (95 % under ${pauses.p95} ms) plus 100 ms: some sentences may be cut in a real meeting.`);
   }
@@ -438,8 +522,17 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
   if (!transcribe) notes.push('Nothing was transcribed (no model), so the pick goes by the counts alone.');
 
   const said = transcribe ? Object.fromEntries(await hypotheses(samples, pick.lines, marks, transcribe, 'ro', cache)) : null;
-  const language = transcribe ? await languageReport(samples, pick.lines, marks, transcribe, cache) : null;
+  if (said) { // a last check of the marks: a sentence skipped or read out of order shifts the text of those after it
+    const heard = linesPerMark(pick.lines, marks);
+    const saidMap = new Map(Object.entries(said));
+    const far = romanian.filter((m) => (heard.get(m.id) ?? 0) > 0 && corpusWer([m], saidMap) >= 0.6);
+    if (far.length) notes.push(`${far.map((m) => m.id).join(', ')}: the model's text is far from the script there (60 % of the words or more wrong). Check their marks: a sentence skipped or read out of order shifts the ones after it.`);
+  }
+  const language = transcribe && languageHint ? await languageReport(samples, pick.lines, marks, transcribe, cache) : null;
   if (language) notes.push(`Language: ${language.pick === 'auto' ? 'Auto' : language.pick === 'ro' ? 'Romanian' : 'English'}. ${language.reason}`);
+  if (transcribe && !languageHint && marks.some((m) => m.kind === 'mixed' || m.kind === 'english')) {
+    notes.push(`Language: not compared. ${model ?? 'The model'} is not told a language (it writes the same told Romanian or English), so the mixed and English sentences say nothing about Auto (#73) with it.`);
+  }
 
   return {
     at: (options.now ?? new Date()).toISOString(),
@@ -467,15 +560,64 @@ export interface AutoMarks {
   /** Two items are told apart by a quiet gap at least this long (s). */
   gapSec: number;
   noiseDb: number;
-  /** Items whose length is far from what their words need: probably split, merged or skipped; check them. */
+  /** Items to check over the waveform before calibrating: probably skipped, split, read twice, or of the wrong length. */
   suspicious: string[];
+  /** What is wrong with them, a sentence each. */
+  problems: string[];
+}
+
+/** An item left out, or a stretch of speech that is no item, costs as much as one item about 5.6 times too long or short. */
+const ALIGN_PENALTY = 3;
+
+/**
+ * The items laid on the stretches of speech in order, at the least cost: an item on a stretch costs
+ * log(length / expected)², an item left out (skipped) or a stretch that is no item (a cough, a sentence split by a long
+ * pause or read twice) ALIGN_PENALTY each; the stretches after the last item are the free talk (at least one when there
+ * is free talk). One stretch per item when that is as cheap as anything else. `at[i]` is item i's stretch (−1: left
+ * out); `extra` the stretches that are no item; `end` the first stretch of the free talk.
+ */
+function align(lengths: number[], expected: number[], free: boolean) {
+  const n = expected.length;
+  const m = lengths.length;
+  const cost = Array.from({ length: n + 1 }, () => new Float64Array(m + 1).fill(Infinity));
+  const step = Array.from({ length: n + 1 }, () => new Uint8Array(m + 1)); // 1 on a stretch, 2 item left out, 3 extra stretch
+  cost[0][0] = 0;
+  const relax = (i: number, k: number, v: number, how: number) => {
+    if (v < cost[i][k] - 1e-12) {
+      cost[i][k] = v;
+      step[i][k] = how;
+    }
+  };
+  for (let i = 0; i <= n; i++) {
+    for (let k = 0; k <= m; k++) {
+      const c = cost[i][k];
+      if (c === Infinity) continue;
+      if (i < n && k < m) relax(i + 1, k + 1, c + Math.log(lengths[k] / expected[i]) ** 2, 1); // tried first: wins ties
+      if (i < n) relax(i + 1, k, c + ALIGN_PENALTY, 2);
+      if (k < m) relax(i, k + 1, c + ALIGN_PENALTY, 3);
+    }
+  }
+  const last = m - (free ? 1 : 0);
+  let end = Math.min(n, last);
+  for (let k = 0; k <= last; k++) if (cost[n][k] < cost[n][end] - 1e-9) end = k;
+  const at = new Array<number>(n).fill(-1);
+  const extra: number[] = [];
+  for (let i = n, k = end; i > 0 || k > 0;) {
+    const how = step[i][k];
+    if (how === 1) at[--i] = --k;
+    else if (how === 2) i--;
+    else extra.unshift(--k);
+  }
+  return { at, extra, end, cost: cost[n][end] };
 }
 
 /**
  * The script's items in a recording made by reading it aloud (printableScript): 10 s of quiet, the sentences with a
  * few seconds between them, then free talk. Speech is found by level alone (12 dB or so above the quiet part's noise),
  * independent of the voice detector being measured; the gap that tells two items apart is the one (1.0 to 3.0 s)
- * whose items' lengths best fit their words. Throws when the recording does not hold the script.
+ * whose items' lengths best fit their words. The items are then laid on the stretches of speech allowing for one left
+ * out or an extra stretch (align()): any such, and any item far from its expected length, is in `suspicious`, and the
+ * marks are not to be used before they are checked. Throws when the recording does not hold the script.
  */
 export function autoMarks(samples: Float32Array, script: ScriptItem[]): AutoMarks {
   const { db: dbs } = frameLevels(samples);
@@ -529,23 +671,53 @@ export function autoMarks(samples: Float32Array, script: ScriptItem[]): AutoMark
       + 'was a sentence skipped, or the free talk left out? Mark the recording by hand (--marks).');
   }
   const { gap, groups } = best;
-  const marks: Mark[] = [{ id: script.find((i) => i.kind === 'silence')?.id ?? 'S', kind: 'silence', start: 0, end: Number((groups[0].start - 0.5).toFixed(3)) }];
+  const { at, extra, end } = align(groups.map((g) => g.end - g.start), items.map(expected), Boolean(free));
   const suspicious: string[] = [];
-  items.forEach((it, k) => {
+  const problems: string[] = [];
+  const flag = (id: string, problem: string) => {
+    if (!suspicious.includes(id)) suspicious.push(id);
+    problems.push(problem);
+  };
+  const time = (sec: number) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
+  items.forEach((it, i) => { if (at[i] < 0) flag(it.id, `${it.id} looks skipped: no stretch of speech fits it.`); });
+  for (const k of extra) {
+    const before = items.filter((_, i) => at[i] >= 0 && at[i] < k).at(-1);
+    const after = items.find((_, i) => at[i] > k);
+    const near = before ?? after ?? items[0];
+    flag(near.id, `Speech at ${time(groups[k].start)} fits no item${before ? ` (after ${before.id})` : ''}: a sentence split by a long pause, read twice, or another sound?`);
+  }
+
+  const marks: Mark[] = [{ id: script.find((i) => i.kind === 'silence')?.id ?? 'S', kind: 'silence', start: 0, end: Number((groups[0].start - 0.5).toFixed(3)) }];
+  items.forEach((it, i) => {
+    const k = at[i];
+    if (k < 0) return;
     const g = groups[k];
     const lo = k ? (groups[k - 1].end + g.start) / 2 : g.start - 0.5;
-    const hi = (g.end + groups[k + 1].start) / 2;
+    const hi = groups[k + 1] ? (g.end + groups[k + 1].start) / 2 : g.end + 1;
     const mark: Mark = { id: it.id, kind: it.kind, start: Number(Math.max(lo, g.start - 1).toFixed(3)), end: Number(Math.min(hi, g.end + 1).toFixed(3)), text: it.text, lang: it.lang };
     if (it.short) mark.short = true;
     marks.push(mark);
     const ratio = (g.end - g.start) / expected(it);
-    if (ratio < 1 / 3 || ratio > 3) suspicious.push(it.id);
+    if (ratio < 1 / 3 || ratio > 3) flag(it.id, `${it.id} lasts ${(g.end - g.start).toFixed(1)} s at ${time(g.start)}, far from the ${expected(it).toFixed(1)} s its words need: split, merged or skipped?`);
   });
-  if (free) {
-    const g = groups[items.length];
-    marks.push({ id: free.id, kind: 'free', start: Number(Math.max((groups[items.length - 1].end + g.start) / 2, g.start - 1).toFixed(3)), end: Number((n * FRAME_SEC).toFixed(3)) });
+  if (free && end > 0) {
+    // The script asks for about 5 s of quiet before the free talk: a free talk that starts after a pause clearly shorter
+    // than those between the sentences is probably part of it taken for the last sentence (one near the end skipped).
+    const matched = at.filter((k) => k >= 0);
+    const between = matched.slice(1).map((k, j) => groups[k].start - groups[matched[j]].end);
+    const usual = percentile(between, 50);
+    const before = groups[end].start - groups[end - 1].end;
+    if (between.length >= 3 && before < usual - 0.5) {
+      const lastItem = items[at.findLastIndex((k) => k >= 0)];
+      flag(lastItem.id, `The free talk seems to start at ${time(groups[end].start)}, after ${before.toFixed(1)} s of quiet, less than between the sentences (${usual.toFixed(1)} s): `
+        + `if a sentence near the end was skipped, ${lastItem.id} holds the start of the free talk.`);
+    }
   }
-  return { marks, gapSec: gap, noiseDb, suspicious };
+  if (free) {
+    const g = groups[end];
+    marks.push({ id: free.id, kind: 'free', start: Number(Math.max(end ? (groups[end - 1].end + g.start) / 2 : 0, g.start - 1).toFixed(3)), end: Number((n * FRAME_SEC).toFixed(3)) });
+  }
+  return { marks, gapSec: gap, noiseDb, suspicious, problems };
 }
 
 /** Marks as Audacity labels (start, end, id; tab-separated), to look at them over the waveform and correct them. */

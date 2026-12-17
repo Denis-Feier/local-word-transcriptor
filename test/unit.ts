@@ -13,7 +13,7 @@ import { TUNING, sanitizeTuning, applyTuning, tuningFrom } from '../lib/tuning.t
 import { encodeWav, decodeWav, WavWriter } from '../lib/wav.ts';
 import { Segmenter } from '../lib/segmenter.ts';
 import { EnergyDetector, SileroDetector, VadPool, createDetector } from '../lib/vad.ts';
-import { autoMarks, calibrate, choose, fewerChanges, linesPerMark, parseMarks, percentile, rank, replay, score, toLabels } from '../lib/calibrate.ts';
+import { autoMarks, calibrate, renderReport as renderCalibration, choose, decide, fewerChanges, fewestShortMissedOf, linesPerMark, parseMarks, percentile, rank, replay, score, toLabels, toldLanguage } from '../lib/calibrate.ts';
 import type { Transcribe } from '../lib/calibrate.ts';
 import { calibrationScript } from '../lib/calibration-script.ts';
 import { CrosstalkGate } from '../lib/crosstalk.ts';
@@ -2389,6 +2389,90 @@ if (!silero) {
       `tie → ${settingsText(tied.pick)}; −0.4 points → ${small.differs ? 'differs' : 'room'}; −0.5 → ${settingsText(enough.pick)}; unfit → ${settingsText(unfit.pick)}; counts → ${settingsText(counted.pick)}; fewer changes ${fewer.map((s) => `${s.vadThreshold}/${s.silenceMs}/${s.minSpeechMs}`).join(' ')}`);
   }
 
+  // UNIT-CAL-09 to -11: the choice on a whole grid made by hand (decide(): the shortlist, the WER, the choice, then the
+  // fewest changes from the room's); the WER of each setting comes from a table, as a model would give it.
+  const point = (vadThreshold: number, silenceMs: number, minSpeechMs: number, more: Partial<GridPoint> = {}): GridPoint =>
+    ({ vadThreshold, silenceMs, minSpeechMs, cut: 0, merged: 0, missed: 0, missedShort: 0, falseSegments: 0, freeLines: 0, freeUnder1s: 0, wer: null, lines: [], ...more });
+  const decideOn = (room: GridPoint, others: GridPoint[], wers: Record<string, number> = {}) => {
+    const all = [room, ...others];
+    const transcribed: string[] = [];
+    return decide(room, all, {
+      byRank: rank(ROOM),
+      scoreWer: async (p) => {
+        if (p.wer === null && settingsText(p) in wers) {
+          p.wer = wers[settingsText(p)];
+          transcribed.push(settingsText(p));
+        }
+      },
+      variant: (s) => all.find((p) => settingsText(p) === settingsText(s as GridPoint)) ?? point(s.vadThreshold, s.silenceMs, s.minSpeechMs, { missed: 9 }),
+    }).then((d) => ({ ...d, transcribed }));
+  };
+
+  // UNIT-CAL-09 (review of #79, finding 1): a short reply heard only where the detector also invents a line does not
+  // shut out the settings that miss it as the room does.
+  {
+    const room = point(0.5, 700, 250, { cut: 2, missed: 1, missedShort: 1 });
+    const noisy = point(0.3, 1000, 250, { falseSegments: 1 }); // hears the soft "Da." and a sound in the silence
+    const longer = point(0.5, 1000, 250, { missed: 1, missedShort: 1 }); // no cut; misses the reply like the room
+    const lone = await decideOn(room, [noisy, longer]);
+    const clean = point(0.35, 1000, 250); // hears the reply without a false line: the bar is then none missed
+    const both = await decideOn(room, [noisy, longer, clean]);
+    t.check('UNIT-CAL-09', 'the bar for short replies comes from settings within the room\'s limits: a reply heard only at 0.30, where a false line comes too, leaves the room\'s count (1) as the bar, so 0.5/1000/250, which removes two cut sentences, is picked; with a setting that hears it without a false line, that one is picked',
+      fewestShortMissedOf([room, noisy, longer], room) === 1 && lone.differs && settingsText(lone.pick) === '0.5/1000/250' && lone.shortlist.length === 1
+        && fewestShortMissedOf([room, noisy, longer, clean], room) === 0 && both.differs && settingsText(both.pick) === '0.35/1000/250',
+      `false line at 0.30: bar ${lone.fewestShortMissed}, shortlist ${lone.shortlist.map(settingsText).join(' ') || 'none'}, pick ${settingsText(lone.pick)}; with a clean 0.35: bar ${both.fewestShortMissed}, pick ${settingsText(both.pick)}`);
+  }
+
+  // UNIT-CAL-10 (finding 2): a saved sentence is not outranked by a WER difference under 0.5 points.
+  {
+    const room = point(0.5, 700, 250, { cut: 1, wer: 0.060 }); // the model wrote both halves of the cut sentence right
+    const saved = choose(room, [point(0.5, 1000, 250, { wer: 0.061 })], 0); // no cut; one edge word differs
+    const worse = choose(room, [point(0.5, 1000, 250, { wer: 0.068 })], 0); // no cut, but 0.8 points worse
+    const tie = choose(room, [point(0.45, 1000, 250, { wer: 0.050 }), point(0.5, 1000, 250, { wer: 0.053 })], 0);
+    const clear = choose(room, [point(0.45, 1000, 250, { wer: 0.040 }), point(0.5, 1000, 250, { wer: 0.053 })], 0);
+    t.check('UNIT-CAL-10', 'the choice among settings worth changing to: one that removes the room\'s cut sentence wins at 0.1 WER points above the room\'s; at 0.8 points above, the room\'s are kept and it is named as the closest; WERs within 0.5 points of the lowest tie and go by rank (the higher threshold), a lower WER by more wins',
+      saved.differs && settingsText(saved.pick) === '0.5/1000/250' && saved.savedSentences === 1 && !worse.differs && settingsText(worse.pick) === '0.5/700/250' && settingsText(worse.best) === '0.5/1000/250'
+        && settingsText(tie.pick) === '0.5/1000/250' && settingsText(clear.pick) === '0.45/1000/250',
+      `+0.1 points, a sentence saved → ${settingsText(saved.pick)}; +0.8 points → ${worse.differs ? settingsText(worse.pick) : 'room'} (closest ${settingsText(worse.best)}); 5.0 vs 5.3 % → ${settingsText(tie.pick)}; 4.0 vs 5.3 % → ${settingsText(clear.pick)}`);
+  }
+
+  // UNIT-CAL-11 (finding 3): the recommendation puts a setting back to the room's when that costs under 0.5 points.
+  {
+    const room = point(0.5, 700, 250, { cut: 1 });
+    const grid = () => [point(0.45, 1000, 250), point(0.5, 900, 250), point(0.5, 1000, 250)]; // 0.5/900 ranks first at 0.5
+    const near = await decideOn(room, grid(), { '0.5/700/250': 0.060, '0.45/1000/250': 0.058, '0.5/900/250': 0.070, '0.5/1000/250': 0.059 });
+    const far = await decideOn(point(0.5, 700, 250, { cut: 1 }), grid(), { '0.5/700/250': 0.060, '0.45/1000/250': 0.050, '0.5/900/250': 0.070, '0.5/1000/250': 0.056 });
+    t.check('UNIT-CAL-11', 'fewest changes from the room\'s: best 0.45/1000/250 at 5.8 %, the room\'s threshold with the same pause at 5.9 % (0.1 points more) is recommended instead, transcribed for the purpose; at 0.6 points more the threshold stays changed',
+      near.differs && settingsText(near.best) === '0.45/1000/250' && settingsText(near.pick) === '0.5/1000/250' && near.transcribed.includes('0.5/1000/250') && near.shortlist.some((p) => settingsText(p) === '0.5/1000/250')
+        && far.differs && settingsText(far.pick) === '0.45/1000/250',
+      `0.1 points: best ${settingsText(near.best)}, pick ${settingsText(near.pick)}, transcribed ${near.transcribed.join(' ')}; 0.6 points: pick ${settingsText(far.pick)}`);
+  }
+
+  /**
+   * The read-aloud script as speech-like bursts as long as each item's words need, 2.5 to 3.5 s apart, then 8 × 4 s of
+   * free talk: `skip` leaves out one sentence (by index), `freePause` puts a 2 s pause after the free talk's second burst.
+   */
+  const burstScript = ({ skip = -1, freePause = false } = {}) => {
+    const burst = (sec: number) => Float32Array.from({ length: Math.round(sec * SR) }, (_, i) => ((i % 5600) < 4000 ? 0.05 : 0) * Math.sin(i / 6));
+    const parts: Float32Array[] = [silence(10)];
+    const placed: { id: string; start: number; end: number }[] = [];
+    let at = 10;
+    calibrationScript().filter((i) => i.kind === 'read').forEach((item, k) => {
+      if (k === skip) return;
+      const sec = Math.max(0.5, item.text.split(' ').length / 2.6);
+      const gap = 2.5 + (k % 3) * 0.5;
+      placed.push({ id: item.id, start: at, end: at + sec });
+      parts.push(burst(sec), silence(gap));
+      at += sec + gap;
+    });
+    parts.push(silence(2.5));
+    for (let k = 0; k < 8; k++) parts.push(burst(4), silence(freePause && k === 1 ? 2 : 0.5));
+    const samples = concat(...parts);
+    const noise = whiteNoise(samples.length, -60);
+    for (let i = 0; i < samples.length; i++) samples[i] += noise[i];
+    return { samples, placed };
+  };
+
   // UNIT-CAL-06: the script found in a recording made without the page (no detector): speech-like bursts as long as
   // each item's words need, 2.5 to 3.5 s apart, then the free talk.
   {
@@ -2436,6 +2520,39 @@ if (!silero) {
       `${found.marks.length} marks, items told apart by ${found.gapSec.toFixed(1)} s, noise ${found.noiseDb.toFixed(1)} dBFS, suspicious ${found.suspicious.join(', ') || 'none'}; skipped: ${missing}`);
   }
 
+  // UNIT-CAL-12 (review of #79, finding 4): a skipped sentence is found even when a pause in the free talk makes up
+  // the count, and a calibration whose marks put sentences on the wrong audio says so.
+  {
+    const script = calibrationScript();
+    const r7 = burstScript({ skip: 6, freePause: true });
+    const found7 = autoMarks(r7.samples, script);
+    const r8 = r7.placed.find((p) => p.id === 'R8') as { start: number; end: number };
+    const mark8 = found7.marks.find((m) => m.id === 'R8');
+    const found19 = autoMarks(burstScript({ skip: 18, freePause: true }).samples, script);
+    const paused = autoMarks(burstScript({ freePause: true }).samples, script);
+    // Marks shifted by a skipped sentence (R4 to R6 carry the next sentence's text), with a stand-in detector and model
+    // that writes what was said.
+    const said = ['Vânzările au crescut în martie', 'Clientul ne-a cerut o ofertă', 'Ședința de luni se mută', 'Bugetul pe anul viitor e gata',
+      'Echipa de suport are nevoie de oameni', 'Raportul final vine vineri', 'Mulțumesc tuturor pentru azi'];
+    const tone = (sec: number) => Float32Array.from({ length: Math.round(sec * SR) }, (_, i) => 0.05 * Math.sin(i / 6));
+    const parts: Float32Array[] = [silence(10)];
+    const marks: Mark[] = [{ id: 'S', kind: 'silence', start: 0, end: 9.5 }];
+    for (let k = 0; k < 6; k++) {
+      marks.push({ id: `R${k + 1}`, kind: 'read', start: 9 + 5 * k, end: 9 + 5 * k + 5, text: said[k < 3 ? k : k + 1], lang: 'ro' });
+      parts.push(tone(3), silence(2));
+    }
+    const stand: Detector = { name: 'silero', onsetFrames: 1, isSpeech: (_, level) => level > 0.01 };
+    const writes: Transcribe = async ({ start, end }) => said[Math.round(((start + end) / 2 - 11.5) / 5)] ?? '';
+    const shifted = await calibrate(concat(...parts), marks, { defaults: ROOM, detector: () => stand, transcribe: writes, model: 'stand-in' });
+    const farNote = shifted.notes.find((n) => /far from the script/.test(n)) ?? '';
+    t.check('UNIT-CAL-12', 'a sentence skipped (R7) while a 2 s pause in the free talk makes up the count is found: R7 named as skipped, no mark for it, R8 marked on its own audio; one skipped near the end (R19) is caught where the free talk starts after less quiet than between the sentences; a pause in the free talk alone is fine; marks that carry the next sentence\'s text are named in the report',
+      found7.suspicious.includes('R7') && found7.problems.some((p) => /R7 looks skipped/.test(p)) && !found7.marks.some((m) => m.id === 'R7')
+        && Boolean(mark8 && mark8.start <= r8.start && mark8.start >= r8.start - 1.05 && mark8.end >= r8.end)
+        && found19.suspicious.length > 0 && found19.problems.some((p) => /free talk seems to start/.test(p)) && !paused.suspicious.length
+        && /^R4, R5, R6: /.test(farNote),
+      `skip R7: ${found7.problems.join(' / ')}; skip R19: ${found19.problems.join(' / ')}; free-talk pause alone: ${paused.suspicious.join(', ') || 'nothing'}; shifted marks: ${farNote.split(':')[0] || 'no note'}`);
+  }
+
   // UNIT-CAL-07: the language part, with a stand-in model that writes each sentence right only when told its language
   // (a stand-in detector: no Silero needed).
   {
@@ -2468,10 +2585,26 @@ if (!silero) {
       l?.pick === 'auto' && (l.byPart.english?.en ?? 1) === 0 && (l.byPart.english?.ro ?? 0) > 0.3 && (l.byPart.read?.ro ?? 1) === 0 && l.bestPerSentence === 0 && f?.pick === 'ro'
         && mixed.notes.some((n) => /Language: Auto/.test(n)),
       `mixed speaker: ${l?.pick}, ${JSON.stringify(l?.byPart)}; English fine told Romanian: ${f?.pick}`);
+
+    // UNIT-CAL-13 (finding 5): a model that is not told the language gets no language part, and is never told English.
+    const asked: string[] = [];
+    const fixedModel: Transcribe = async (clip, language) => {
+      asked.push(language);
+      return told(false)(clip, 'ro');
+    };
+    const fixed = await calibrate(samples, marks, { defaults: ROOM, detector: () => stand, transcribe: fixedModel, model: 'nemotron-unified-0.6b', languageHint: false });
+    const by = (id: string, languages?: string[]) => toldLanguage(findModel(id) as Model, languages);
+    const told_ = { nemo: by('nemotron-unified-0.6b'), sherpa: by('parakeet-redux'), whisper: by('whisper-large-v3'), apple: by('apple-dictation'), cloud: by('elevenlabs-scribe-v2'),
+      canary: by('canary-1b-v2', ['en', 'de', 'ro']), parakeet: by('parakeet-tdt-0.6b-v3', []) };
+    t.check('UNIT-CAL-13', 'the language part only for a model told the language: with languageHint false the mixed and English sentences are transcribed told Romanian alone, the report has no Told English column and says why; whisper.cpp, Apple, ElevenLabs and a transcribe.cpp model that lists Romanian and English are told it; python-nemo, sherpa-onnx and Parakeet are not',
+      fixed.language === null && asked.length > 0 && !asked.includes('en') && fixed.notes.some((n) => /^Language: not compared\. nemotron-unified-0\.6b is not told a language/.test(n))
+        && !/Told English/.test(renderCalibration(fixed, { name: 'x.wav' }))
+        && !told_.nemo && !told_.sherpa && told_.whisper && told_.apple && told_.cloud && told_.canary && !told_.parakeet,
+      `told: ${asked.length} clips, ${[...new Set(asked)].join(', ')}; told the language: ${Object.entries(told_).map(([k, v]) => `${k} ${v ? 'yes' : 'no'}`).join(', ')}`);
   }
 
   if (!silero) {
-    for (const id of ['UNIT-CAL-03', 'UNIT-CAL-04', 'UNIT-CAL-05', 'UNIT-CAL-08']) t.skip(id, 'calibration with Silero', `no ${config.vad.sileroModel} (npm run setup)`);
+    for (const id of ['UNIT-CAL-03', 'UNIT-CAL-04', 'UNIT-CAL-05', 'UNIT-CAL-08', 'UNIT-CAL-14']) t.skip(id, 'calibration with Silero', `no ${config.vad.sileroModel} (npm run setup)`);
   } else {
     const pool = new VadPool({ collect: () => {} });
     const detector = (threshold: number) => new SileroDetector({ model: config.vad.sileroModel, threshold, pool });
@@ -2538,6 +2671,27 @@ if (!silero) {
         && /R20 /.test(printed.out) && !/M1 /.test(printed.out) && /M10 /.test(printedMixed.out) && /E5 /.test(printedMixed.out)
         && rate.code === 1 && /Expected 16 kHz audio, got 44100 Hz/.test(rate.out) && unmarked.code === 1 && /needs 20 sentences/.test(unmarked.out) && leftInFew === 1,
       `exit ${ok.code}, wrote ${written}; --script ${printed.out.split('\n').filter((l) => /^ {3}R\d/.test(l)).length} sentences; 44.1 kHz: exit ${rate.code}; no script: exit ${unmarked.code}, ${unmarked.out.trim().split('\n').at(-1)}`);
+
+    // UNIT-CAL-14 (review of #79, findings 4 and 6): npm run calibrate stops before calibrating on marks that need a
+    // check, and on a model it cannot use, named anywhere, before anything is written.
+    const stops = scratch('calibrate-stops');
+    const skipped = path.join(stops, 'skipped.wav');
+    saveWav(skipped, burstScript({ skip: 6, freePause: true }).samples);
+    const checkFirst = await cli([skipped, '--no-model']);
+    const afterCheck = fs.readdirSync(stops).sort().join(' ');
+    const checked = await cli([skipped, '--marks', path.join(stops, 'skipped.marks.json'), '--no-model']);
+    const reported = fs.existsSync(path.join(stops, 'skipped.calibration.md'));
+    const typo = path.join(stops, 'typo');
+    fs.mkdirSync(typo);
+    saveWav(path.join(typo, 'rec.wav'), burstScript().samples);
+    const mistyped = await cli([path.join(typo, 'rec.wav'), '--no-model', '--models', 'parakeet-tdt-0.6b-v3x']);
+    const afterTypo = fs.readdirSync(typo).join(' ');
+    fs.rmSync(stops, { recursive: true, force: true });
+    t.check('UNIT-CAL-14', 'npm run calibrate: marks found with a sentence skipped stop it before calibrating (exit 1, what to check and how, the marks written to check, no report), and the same marks passed back with --marks calibrate; a mistyped --models id stops it before the marks or the calibration, with nothing written',
+      checkFirst.code === 1 && /The marks need a check/.test(checkFirst.out) && /R7 looks skipped/.test(checkFirst.out) && !/Calibrating/.test(checkFirst.out)
+        && afterCheck === 'skipped.marks.json skipped.marks.txt skipped.wav' && checked.code === 0 && reported
+        && mistyped.code === 1 && /Unknown model "parakeet-tdt-0\.6b-v3x"/.test(mistyped.out) && !/Calibrating|found \d+ sentences/.test(mistyped.out) && afterTypo === 'rec.wav',
+      `skipped R7: exit ${checkFirst.code}, wrote ${afterCheck}; with --marks: exit ${checked.code}, report ${reported ? 'written' : 'missing'}; mistyped --models: exit ${mistyped.code}, ${mistyped.out.trim().split('\n').at(-1)}, left ${afterTypo}`);
   }
 }
 

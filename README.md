@@ -363,16 +363,18 @@ would beat the room's, from about 3 minutes of them reading on their own mic. No
    npm run calibrate -- transcripts/2026-12-18_15-00-00.wav
    ```
    It finds the script's items in the recording by level and writes `<name>.marks.json` and `<name>.marks.txt` beside
-   it. If it names items to check, open the WAV in Audacity, import the `.marks.txt` labels (File → Import → Labels),
-   correct them, export them, and run again with `--marks <labels.txt>`.
+   it. If some look wrong (a sentence skipped, split or read twice), it stops there and names them: open the WAV in
+   Audacity, import the `.marks.txt` labels (File → Import → Labels), correct them, export them, and run again with
+   `--marks <labels.txt>` (or `--marks <name>.marks.json` if they were right).
 
 It runs the voice detector at thresholds 0.30 to 0.70, replays each through the app's own segmenter at pauses of 0.5
 to 1.5 s and shortest speeches of 0.15 to 0.35 s, counts sentences cut in two, merged and missed (short replies such as
 "Da." apart) and lines with no speech, then transcribes the room's settings and the best setting at each threshold with
 the model (`--model`, the one you use by default; `--no-model` for the counts alone) and scores them. It recommends
-settings only if they save at least one sentence or 0.5 WER points, changing as little as it can; otherwise it says the
-room's settings suit this person. `--models a,b` adds other models' WER (report only). The report is
-`<name>.calibration.md` (and `.json`) beside the recording.
+settings only if they save at least one sentence or 0.5 WER points (and are not 0.5 points worse), changing as little
+as it can; otherwise it says the room's settings suit this person. With `--mixed`, models that are told the language
+(Whisper, Canary, Apple, ElevenLabs) also transcribe every sentence told English. `--models a,b` adds other models' WER
+(report only). The report is `<name>.calibration.md` (and `.json`) beside the recording.
 
 ## Tips for a room with several speakers
 
