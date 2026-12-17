@@ -1,4 +1,6 @@
 .settings.json
+speakers.json
+calibration/
 .env*
 !.env.example
 __pycache__/

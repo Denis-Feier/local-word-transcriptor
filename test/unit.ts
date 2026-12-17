@@ -13,6 +13,9 @@ import { TUNING, sanitizeTuning, applyTuning, tuningFrom } from '../lib/tuning.t
 import { encodeWav, decodeWav, WavWriter } from '../lib/wav.ts';
 import { Segmenter } from '../lib/segmenter.ts';
 import { EnergyDetector, SileroDetector, VadPool, createDetector } from '../lib/vad.ts';
+import { autoMarks, calibrate, choose, fewerChanges, linesPerMark, parseMarks, percentile, rank, replay, score, toLabels } from '../lib/calibrate.ts';
+import type { Transcribe } from '../lib/calibrate.ts';
+import { calibrationScript } from '../lib/calibration-script.ts';
 import { CrosstalkGate } from '../lib/crosstalk.ts';
 import { Session, fileStamp, fmtTime } from '../lib/session.ts';
 import { SteadyText } from '../lib/steady.ts';
@@ -40,6 +43,8 @@ import { MICS, finishedAfterDrop, heatIn, heatWords, heavy, judge, keepsUp, loop
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
+import type { Detector } from '../types/audio.ts';
+import type { GridPoint, LanguageReport, Mark } from '../types/calibration.ts';
 
 const t = suite('unit');
 
@@ -2258,6 +2263,282 @@ if (!silero) {
     JSON.stringify(late) === JSON.stringify([{ mic: 0, start: 21, end: 30, text: 'propun să amânăm decizia avem nevoie de aprobare' }, { mic: 1, start: 57, end: 60, text: 'termenele de livrare' }])
       && JSON.stringify(alone) === JSON.stringify([{ mic: 0, start: 3605, end: 3630, text: 'contractul expiră' }]),
     `${JSON.stringify(late)}; ${JSON.stringify(alone)}`);
+}
+
+// ---------- a speaker's calibration (#78, phase 0: lib/calibrate.ts, npm run calibrate) ----------
+// Recordings laid out like the read-aloud script: 10 s of quiet, read sentences with quiet between them, short replies.
+// The voices are the fixture's (A's sentence, B's two, and A's "Bună ziua" as a short reply), over seeded white noise
+// at −60 dBFS. The stand-in model is an oracle: each piece of speech says its words, spread evenly over it, and a line
+// writes the words that lie wholly inside it (a line that starts late or ends early loses its edge words).
+{
+  const FRAME_S = 0.032;
+  const whole = loadWav(FIXTURE);
+  const clip = (a: number, b: number) => whole.slice(Math.round(a * SR), Math.round(b * SR));
+  const VOICES = {
+    A: { audio: clip(0, 6.2), text: 'Bună ziua dragi colegi, astăzi vorbim despre munții noștri.' },
+    B1: { audio: clip(7.5, 12.4), text: 'Vremea este frumoasă la munte.' },
+    B2: { audio: clip(13.4, 16), text: 'Cabana avea ferestre mari spre vale.' },
+    HI: { audio: clip(0, 0.85), text: 'Bună ziua.', short: true },
+  };
+  const ROOM = { vadThreshold: 0.5, silenceMs: 700, minSpeechMs: 250 }; // the defaults (lib/config.ts)
+  const whiteNoise = (n: number, dbfs: number, seed = 3) => {
+    const out = new Float32Array(n);
+    const a = 10 ** (dbfs / 20) * Math.sqrt(3); // uniform noise with this RMS
+    for (let i = 0; i < n; i++) out[i] = a * (2 * ((seed = (seed * 16807) % 2147483647) / 2147483647) - 1);
+    return out;
+  };
+  const frameDb = (x: Float32Array, f: number) => {
+    let q = 0;
+    for (let i = f * 512; i < (f + 1) * 512; i++) q += x[i] * x[i];
+    return 10 * Math.log10(Math.max(q / 512, 1e-20));
+  };
+  // Where the speech of a piece is: its first to last frame within 40 dB of its loudest.
+  const speechSpan = (x: Float32Array, t0: number) => {
+    const n = Math.floor(x.length / 512);
+    const levels = Array.from({ length: n }, (_, f) => frameDb(x, f));
+    const peak = Math.max(...levels);
+    const on = levels.map((v, f) => (v > peak - 40 ? f : -1)).filter((f) => f >= 0);
+    return { start: t0 + on[0] * FRAME_S, end: t0 + ((on.at(-1) as number) + 1) * FRAME_S };
+  };
+  type Item = { audio: Float32Array; text: string; short?: boolean; pauseAt?: number };
+  /** The recording, its marks and the truth: gainDb on every voice, a 0.9 s pause put into items with pauseAt (s). */
+  function recordingOf(items: Item[], { gainDb = -22, gapSec = 2.5, noiseDb = -60, freeSec = 0 } = {}) {
+    const parts: Float32Array[] = [silence(10)];
+    const marks: Mark[] = [{ id: 'S', kind: 'silence', start: 0, end: 9.5 }];
+    const truth: { start: number; end: number; words: string[] }[] = [];
+    const speech: Float32Array[] = []; // the clean voice of every read item, for the level's truth
+    let t = 10;
+    const g = 10 ** (gainDb / 20);
+    items.forEach((it, k) => {
+      const w = it.text.split(' ');
+      let audio = it.audio.map((v) => v * g);
+      speech.push(audio);
+      if (it.pauseAt) {
+        const cut = Math.round(it.pauseAt * SR);
+        const first = speechSpan(audio.subarray(0, cut), t);
+        const n1 = Math.round((w.length * (first.end - first.start)) / (speechSpan(audio, t).end - speechSpan(audio, t).start));
+        truth.push({ ...first, words: w.slice(0, n1) }, { ...speechSpan(audio.subarray(cut), t + it.pauseAt + 0.9), words: w.slice(n1) });
+        audio = concat(audio.subarray(0, cut), silence(0.9), audio.subarray(cut));
+      } else truth.push({ ...speechSpan(audio, t), words: w });
+      const mark: Mark = { id: `R${k + 1}`, kind: 'read', start: t - gapSec / 2, end: t + audio.length / SR + gapSec / 2, text: it.text, lang: 'ro' };
+      if (it.short) mark.short = true;
+      marks.push(mark);
+      parts.push(audio, silence(gapSec));
+      t += audio.length / SR + gapSec;
+    });
+    if (freeSec) {
+      const free: Float32Array[] = [];
+      for (let s = 0; s < freeSec; s += (VOICES.A.audio.length / SR) + 1) free.push(VOICES.A.audio.map((v) => v * g), silence(1));
+      parts.push(...free);
+      marks.push({ id: 'F', kind: 'free', start: t - gapSec / 2, end: t + free.reduce((n, x) => n + x.length, 0) / SR });
+    }
+    const samples = concat(...parts);
+    const noise = whiteNoise(samples.length, noiseDb);
+    for (let i = 0; i < samples.length; i++) samples[i] += noise[i];
+    return { samples, marks, truth, speech };
+  }
+  const oracle = (truth: { start: number; end: number; words: string[] }[]) => async ({ start, end }: { start: number; end: number }) =>
+    truth.flatMap((p) => {
+      const each = (p.end - p.start) / p.words.length;
+      return p.words.filter((_, i) => p.start + i * each >= start - 0.02 && p.start + (i + 1) * each <= end + 0.02);
+    }).join(' ');
+  /** Flags from runs of speech in seconds; marks from [id, kind, start, end, text?]. */
+  const flagsOf = (sec: number, runs: [number, number][]) => Uint8Array.from({ length: Math.floor(sec / FRAME_S) }, (_, f) => (runs.some(([a, b]) => f * FRAME_S >= a && f * FRAME_S < b) ? 1 : 0));
+  const settingsText = (p: GridPoint) => `${p.vadThreshold}/${p.silenceMs}/${p.minSpeechMs}`;
+  const counts = (p: GridPoint) => `missed ${p.missed} (${p.missedShort} short), cut ${p.cut}, merged ${p.merged}, false ${p.falseSegments}, WER ${p.wer === null ? '–' : (100 * p.wer).toFixed(1)}`;
+
+  // UNIT-CAL-01: what a setting's lines did, counted against the marks (flags made by hand: no detector).
+  {
+    const marks: Mark[] = [
+      { id: 'S', kind: 'silence', start: 0, end: 9.5 },
+      { id: 'R1', kind: 'read', start: 9.5, end: 14, text: 'unu doi trei patru cinci șase' }, // a 0.9 s pause inside
+      { id: 'R2', kind: 'read', start: 14, end: 16, text: 'Da.', short: true }, // 0.3 s of speech
+      { id: 'R3', kind: 'read', start: 16, end: 18.5, text: 'șapte opt' }, // R3 and R4 0.6 s apart
+      { id: 'R4', kind: 'read', start: 18.5, end: 21, text: 'nouă zece' },
+      { id: 'F', kind: 'free', start: 21, end: 30 },
+    ];
+    const flags = flagsOf(30, [[4, 4.4], [10, 11], [11.9, 13], [14.8, 15.1], [17, 18.2], [18.8, 20], [22, 22.3], [23.2, 26], [26.8, 28]]);
+    const at = (silenceMs: number, minSpeechMs: number) => score(replay(flags, { vadThreshold: 0.5, silenceMs, minSpeechMs }), marks, { vadThreshold: 0.5, silenceMs, minSpeechMs });
+    const room = at(700, 250);
+    const long = at(1000, 250);
+    const short = at(500, 250);
+    const strict = at(1000, 350);
+    const per = linesPerMark(room.lines, marks);
+    t.check('UNIT-CAL-01', 'a setting\'s lines counted against the marks: a 0.9 s pause cuts a sentence at 0.7 s and not at 1.0 s; sentences 0.6 s apart merge at 0.7 s and not at 0.5 s; a 0.3 s reply is missed with a shortest speech of 0.35 s; a sound in the silence is a false line; free-talk lines under 1 s counted',
+      room.cut === 1 && room.merged === 1 && room.missed === 0 && room.falseSegments === 1 && long.cut === 0 && long.merged === 1 && short.cut === 1 && short.merged === 0
+        && strict.missed === 1 && strict.missedShort === 1 && short.freeLines === 3 && short.freeUnder1s === 1 && [...per.values()].join() === '2,1,1,0',
+      `0.7 s: ${counts(room)}, lines per mark ${[...per].map(([id, n]) => `${id} ${n}`).join(' ')}; 1.0 s: ${counts(long)}; 0.5 s: ${counts(short)}, free talk ${short.freeUnder1s} of ${short.freeLines} under 1 s; 1.0 s and 0.35 s: ${counts(strict)}`);
+  }
+
+  // UNIT-CAL-02: the choice, on settings made by hand.
+  {
+    const point = (vadThreshold: number, silenceMs: number, minSpeechMs: number, more: Partial<GridPoint> = {}): GridPoint =>
+      ({ vadThreshold, silenceMs, minSpeechMs, cut: 0, merged: 0, missed: 0, missedShort: 0, falseSegments: 0, freeLines: 0, freeUnder1s: 0, wer: 0.1, lines: [], ...more });
+    const room = point(0.5, 700, 250, { cut: 2 });
+    const tied = choose(room, [point(0.4, 1100, 250), point(0.6, 900, 250), point(0.6, 1100, 250)], 0, rank(ROOM, () => 1000));
+    const flat = point(0.5, 700, 250);
+    const small = choose(flat, [point(0.5, 700, 150, { wer: 0.096 })], 0);
+    const enough = choose(flat, [point(0.5, 700, 150, { wer: 0.095 })], 0);
+    const unfit = choose(flat, [point(0.3, 700, 250, { wer: 0, missed: 1, missedShort: 1 }), point(0.3, 900, 250, { wer: 0, falseSegments: 1 })], 0);
+    const counted = choose(point(0.5, 700, 250, { missed: 1, wer: null }), [point(0.3, 700, 250, { wer: null }), point(0.35, 700, 250, { wer: null })], 0);
+    const fewer = fewerChanges({ vadThreshold: 0.6, silenceMs: 1100, minSpeechMs: 150 }, ROOM);
+    t.check('UNIT-CAL-02', 'the choice: equal settings go to the higher threshold, then a pause at least this person\'s pauses plus 100 ms, then the shorter pause; 0.4 WER points is too little to differ from the room, 0.5 is enough; a setting that misses a short reply or adds a false line is never picked; without a model the counts decide; changes put back to the room\'s fewest first',
+      tied.differs && settingsText(tied.pick) === '0.6/1100/250' && !small.differs && settingsText(small.pick) === '0.5/700/250' && enough.differs && settingsText(enough.pick) === '0.5/700/150'
+        && !unfit.differs && counted.differs && settingsText(counted.pick) === '0.35/700/250'
+        && fewer.length === 6 && fewer.slice(0, 3).every((s) => [s.vadThreshold !== 0.5, s.silenceMs !== 700, s.minSpeechMs !== 250].filter(Boolean).length === 1),
+      `tie → ${settingsText(tied.pick)}; −0.4 points → ${small.differs ? 'differs' : 'room'}; −0.5 → ${settingsText(enough.pick)}; unfit → ${settingsText(unfit.pick)}; counts → ${settingsText(counted.pick)}; fewer changes ${fewer.map((s) => `${s.vadThreshold}/${s.silenceMs}/${s.minSpeechMs}`).join(' ')}`);
+  }
+
+  // UNIT-CAL-06: the script found in a recording made without the page (no detector): speech-like bursts as long as
+  // each item's words need, 2.5 to 3.5 s apart, then the free talk.
+  {
+    const script = calibrationScript();
+    const burst = (sec: number) => Float32Array.from({ length: Math.round(sec * SR) }, (_, i) => ((i % 5600) < 4000 ? 0.05 : 0) * Math.sin(i / 6));
+    const parts: Float32Array[] = [silence(10)];
+    const placed: { id: string; start: number; end: number }[] = [];
+    let at = 10;
+    const read = script.filter((i) => i.kind === 'read');
+    read.forEach((item, k) => {
+      const sec = Math.max(0.5, item.text.split(' ').length / 2.6);
+      placed.push({ id: item.id, start: at, end: at + sec });
+      parts.push(burst(sec), silence(2.5 + (k % 3) * 0.5));
+      at += sec + 2.5 + (k % 3) * 0.5;
+    });
+    parts.push(silence(2.5));
+    for (let k = 0; k < 8; k++) parts.push(burst(4), silence(0.5));
+    const samples = concat(...parts);
+    const noise = whiteNoise(samples.length, -60);
+    for (let i = 0; i < samples.length; i++) samples[i] += noise[i];
+    const found = autoMarks(samples, script);
+    const near = placed.every((p) => {
+      const m = found.marks.find((x) => x.id === p.id);
+      return m && m.start <= p.start && m.start >= p.start - 1.05 && m.end >= p.end && m.end <= p.end + 1.05;
+    });
+    const shape = (ms: Mark[]) => JSON.stringify(ms.map((m) => [m.id, m.kind, m.start, m.end, m.text ?? null, m.lang ?? null, m.short ?? false]));
+    const back = parseMarks(toLabels(found.marks), calibrationScript({ mixed: true }));
+    const json = parseMarks(JSON.stringify(found.marks), calibrationScript({ mixed: true }));
+    let missing = '';
+    try {
+      const skipped = concat(...parts.slice(0, 13), ...parts.slice(15)); // R7 and its quiet left out
+      autoMarks(skipped, script);
+    } catch (err) {
+      missing = (err as Error).message;
+    }
+    let unknown = '';
+    try {
+      parseMarks('1\t2\tR99\n', script);
+    } catch (err) {
+      unknown = (err as Error).message;
+    }
+    t.check('UNIT-CAL-06', 'the script found by level in a recording made without the page: the silence, all 20 sentences (each mark holds its speech and starts at most 1 s before it) and the free talk, nothing suspicious; Audacity labels and JSON give the same marks back; a skipped sentence is refused with what was found; an unknown item in a marks file is refused',
+      found.marks.length === 22 && found.marks[0].kind === 'silence' && (found.marks.at(-1) as Mark).kind === 'free' && near && !found.suspicious.length
+        && shape(back) === shape(found.marks) && shape(json) === shape(found.marks) && /needs 20 sentences/.test(missing) && /Unknown item "R99"/.test(unknown),
+      `${found.marks.length} marks, items told apart by ${found.gapSec.toFixed(1)} s, noise ${found.noiseDb.toFixed(1)} dBFS, suspicious ${found.suspicious.join(', ') || 'none'}; skipped: ${missing}`);
+  }
+
+  // UNIT-CAL-07: the language part, with a stand-in model that writes each sentence right only when told its language
+  // (a stand-in detector: no Silero needed).
+  {
+    const burst = (sec: number) => Float32Array.from({ length: Math.round(sec * SR) }, (_, i) => ((i % 5600) < 4000 ? 0.05 : 0) * Math.sin(i / 6));
+    const items: [kind: Mark['kind'], text: string, lang: 'ro' | 'en'][] = [
+      ['read', 'Vânzările au crescut cu doisprezece la sută', 'ro'], ['read', 'Clientul din Timișoara ne-a cerut o ofertă nouă', 'ro'],
+      ['mixed', 'Am făcut deploy pe staging aseară', 'ro'], ['mixed', 'Pune task-ul în backlog pentru sprintul următor', 'ro'],
+      ['english', 'Please send me the final version of the report', 'en'], ['english', 'We need two more people on the support team', 'en'],
+    ];
+    const parts: Float32Array[] = [silence(10)];
+    const marks: Mark[] = [{ id: 'S', kind: 'silence', start: 0, end: 9.5 }];
+    let at = 10;
+    items.forEach(([kind, text, lang], k) => {
+      marks.push({ id: `${kind[0].toUpperCase()}${k + 1}`, kind, start: at - 1, end: at + 3 + 1, text, lang });
+      parts.push(burst(3), silence(2));
+      at += 5;
+    });
+    const samples = concat(...parts);
+    const stand: Detector = { name: 'silero', onsetFrames: 1, isSpeech: (_, level) => level > 0.01 };
+    const garble = (text: string) => text.split(' ').map((w, i) => (i % 2 ? 'xx' : w)).join(' ');
+    const told = (englishRightAnyway: boolean): Transcribe => async ({ start, end }, language) => {
+      const m = marks.find((x) => x.text && x.start <= start + 0.5 && x.end >= end - 0.5) as Mark;
+      return language === m.lang || (englishRightAnyway && m.kind === 'english') ? m.text as string : garble(m.text as string);
+    };
+    const mixed = await calibrate(samples, marks, { defaults: ROOM, detector: () => stand, transcribe: told(false), model: 'stand-in' });
+    const fine = await calibrate(samples, marks, { defaults: ROOM, detector: () => stand, transcribe: told(true), model: 'stand-in' });
+    const l = mixed.language as LanguageReport;
+    const f = fine.language as LanguageReport;
+    t.check('UNIT-CAL-07', 'the language part: English sentences that come out right only told English point to Auto (#73), Romanian kept until then; English that comes out right told Romanian keeps Romanian; each part scored told each language',
+      l?.pick === 'auto' && (l.byPart.english?.en ?? 1) === 0 && (l.byPart.english?.ro ?? 0) > 0.3 && (l.byPart.read?.ro ?? 1) === 0 && l.bestPerSentence === 0 && f?.pick === 'ro'
+        && mixed.notes.some((n) => /Language: Auto/.test(n)),
+      `mixed speaker: ${l?.pick}, ${JSON.stringify(l?.byPart)}; English fine told Romanian: ${f?.pick}`);
+  }
+
+  if (!silero) {
+    for (const id of ['UNIT-CAL-03', 'UNIT-CAL-04', 'UNIT-CAL-05', 'UNIT-CAL-08']) t.skip(id, 'calibration with Silero', `no ${config.vad.sileroModel} (npm run setup)`);
+  } else {
+    const pool = new VadPool({ collect: () => {} });
+    const detector = (threshold: number) => new SileroDetector({ model: config.vad.sileroModel, threshold, pool });
+    const run = (r: ReturnType<typeof recordingOf>) => calibrate(r.samples, r.marks, { defaults: ROOM, detector, transcribe: oracle(r.truth), model: 'oracle' });
+    const { A, B1, B2, HI } = VOICES;
+
+    // UNIT-CAL-03: someone who pauses 0.9 s inside a sentence, on a close mic (speech about −24 dBFS; much softer, Silero
+    // hears less of a pause: its own hangover fills part of it).
+    const paused = await run(recordingOf([{ ...A, pauseAt: 2.27 }, B1, HI, B2, { ...A, pauseAt: 2.27 }, B1], { gainDb: -10 }));
+    t.check('UNIT-CAL-03', 'a person who pauses 0.9 s inside a sentence (twice): the room\'s 0.7 s cuts such a sentence, the pick\'s pause is 1.0 s or more and cuts none; the threshold and shortest speech stay the room\'s; the pauses measured near 0.9 s; what the model wrote with the pick kept for the report',
+      paused.differs && paused.defaults.cut >= 1 && paused.pick.cut === 0 && paused.pick.silenceMs >= 1000 && paused.pick.vadThreshold === ROOM.vadThreshold && paused.pick.minSpeechMs === ROOM.minSpeechMs
+        && paused.pauseP95Ms >= 800 && paused.pauseP95Ms <= 1100 && paused.said?.R2 === B1.text && Object.keys(paused.said ?? {}).length === 6,
+      `room: ${counts(paused.defaults)}; pick ${settingsText(paused.pick)}: ${counts(paused.pick)}; pauses 95 % under ${paused.pauseP95Ms} ms`);
+
+    // UNIT-CAL-04 and -05: the same voice at a normal level and 20 dB softer.
+    const items = [HI, A, B1, HI, B2, A, B1];
+    const normalRec = recordingOf(items, { gainDb: -22, freeSec: 15 });
+    const normal = await run(normalRec);
+    const soft = await run(recordingOf(items, { gainDb: -42 }));
+    t.check('UNIT-CAL-04', 'a speaker 20 dB softer gets a lower threshold, which brings their WER down by 5 points or more; the same voice at a normal level keeps the room\'s settings',
+      soft.differs && soft.pick.vadThreshold < ROOM.vadThreshold && (soft.defaults.wer as number) - (soft.pick.wer as number) >= 0.05 && !normal.differs && settingsText(normal.pick) === '0.5/700/250',
+      `soft: room ${counts(soft.defaults)}, pick ${settingsText(soft.pick)} ${counts(soft.pick)}; normal: ${normal.differs ? `pick ${settingsText(normal.pick)}` : 'room'}, ${counts(normal.defaults)}`);
+
+    const voiced: number[] = [];
+    for (const x of normalRec.speech) {
+      const levels = Array.from({ length: Math.floor(x.length / 512) }, (_, f) => frameDb(x, f));
+      const peak = Math.max(...levels);
+      voiced.push(...levels.filter((v) => v > peak - 30));
+    }
+    const speechTruth = percentile(voiced, 50);
+    const quietPoints = normal.grid.filter((p) => p.vadThreshold >= ROOM.vadThreshold);
+    t.check('UNIT-CAL-05', 'levels and silence: the mic\'s noise within 1 dB of the −60 dBFS put in, the speech level within 4 dB of the voice\'s (the detector\'s speech frames include the quieter ends of words); 10 s of quiet give no false line at the room\'s threshold or above, nor for the pick; the free talk\'s lines counted',
+      Math.abs(normal.levels.noiseDb + 60) <= 1 && Math.abs(normal.levels.speechDb - speechTruth) <= 4 && quietPoints.every((p) => p.falseSegments === 0) && normal.pick.falseSegments === 0
+        && normal.pick.freeLines >= 2 && soft.notes.some((n) => /dB above this mic's noise/.test(n)),
+      `noise ${normal.levels.noiseDb.toFixed(1)} dBFS, speech ${normal.levels.speechDb.toFixed(1)} dBFS (voice ${speechTruth.toFixed(1)}); false lines at ≥ 0.5: ${Math.max(...quietPoints.map((p) => p.falseSegments))}; free talk ${normal.pick.freeLines} lines; soft: ${soft.levels.speechAboveNoiseDb.toFixed(1)} dB above noise`);
+
+    // UNIT-CAL-08: npm run calibrate, on a recording in a scratch folder, its marks as Audacity labels, no model.
+    const folder = scratch('calibrate');
+    const cli = (args: string[]) => new Promise<{ code: number; out: string }>((resolve) => {
+      execFile(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.ts'), ...args], { env: { ...process.env, SETTINGS_FILE: path.join(folder, 'settings.json'), ENV_FILE: os.devNull }, timeout: 120000 },
+        (err, stdout, stderr) => resolve({ code: (err as any)?.code ?? 0, out: `${stdout}${stderr}` }));
+    });
+    const rec = recordingOf([A, HI, B1, B2], { freeSec: 15 });
+    const wav = path.join(folder, 'rec.wav');
+    saveWav(wav, rec.samples);
+    fs.writeFileSync(path.join(folder, 'labels.txt'), toLabels(rec.marks));
+    const ok = await cli([wav, '--marks', path.join(folder, 'labels.txt'), '--no-model']);
+    const written = fs.readdirSync(folder).sort().join(' ');
+    const report = fs.existsSync(path.join(folder, 'rec.calibration.md')) ? fs.readFileSync(path.join(folder, 'rec.calibration.md'), 'utf8') : '';
+    const json = fs.existsSync(path.join(folder, 'rec.calibration.json')) ? JSON.parse(fs.readFileSync(path.join(folder, 'rec.calibration.json'), 'utf8')) : null;
+    const printed = await cli(['--script']);
+    const printedMixed = await cli(['--script', '--mixed']);
+    const wrongRate = path.join(folder, 'cd.wav');
+    fs.writeFileSync(wrongRate, encodeWav(silence(1), 44100));
+    const rate = await cli([wrongRate]);
+    const few = path.join(folder, 'few');
+    fs.mkdirSync(few);
+    saveWav(path.join(few, 'three.wav'), recordingOf([A, B1, B2]).samples);
+    const unmarked = await cli([path.join(few, 'three.wav'), '--no-model']);
+    const leftInFew = fs.readdirSync(few).length;
+    fs.rmSync(folder, { recursive: true, force: true });
+    t.check('UNIT-CAL-08', 'npm run calibrate: with Audacity labels and no model, the report (.calibration.md with the G0 line, .calibration.json) is written beside the recording and nothing else; --script prints the 20 sentences (and part 3 with --mixed); a 44.1 kHz WAV is refused with how to convert it; a recording that does not hold the script is refused and nothing is written',
+      ok.code === 0 && written === 'labels.txt rec.calibration.json rec.calibration.md rec.wav' && /Gate G0 \(#78\)/.test(report) && json?.pick?.vadThreshold > 0 && typeof json?.grid?.[0]?.lines === 'number'
+        && /R20 /.test(printed.out) && !/M1 /.test(printed.out) && /M10 /.test(printedMixed.out) && /E5 /.test(printedMixed.out)
+        && rate.code === 1 && /Expected 16 kHz audio, got 44100 Hz/.test(rate.out) && unmarked.code === 1 && /needs 20 sentences/.test(unmarked.out) && leftInFew === 1,
+      `exit ${ok.code}, wrote ${written}; --script ${printed.out.split('\n').filter((l) => /^ {3}R\d/.test(l)).length} sentences; 44.1 kHz: exit ${rate.code}; no script: exit ${unmarked.code}, ${unmarked.out.trim().split('\n').at(-1)}`);
+  }
 }
 
 fs.rmSync(dir, { recursive: true, force: true });

@@ -10,6 +10,7 @@
     "setup": "node scripts/setup.ts",
     "start": "node server.ts",
     "compare": "node scripts/compare.ts",
+    "calibrate": "node scripts/calibrate.ts",
     "test": "node test/run-all.ts",
     "test:quick": "node test/run-all.ts quick",
     "test:full": "node test/run-all.ts full",

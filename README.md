@@ -347,6 +347,33 @@ Published benchmarks are read speech recorded close to the mic. The only reliabl
 
 The report (speed, WER, and every model's full transcript) is written to `transcripts/<name>.compare.md`.
 
+## Calibrating a speaker (measuring, before speaker profiles)
+
+Speaker profiles ([#78](https://github.com/Denis-Feier/local-word-transcriptor/issues/78)) will give each person their own
+speech-detection settings. Before any of that is built, `npm run calibrate` measures whether a person's own settings
+would beat the room's, from about 3 minutes of them reading on their own mic. Nothing leaves the computer.
+
+1. Print the script and have the person read it, alone on their own mic, with **Save audio** ticked:
+   ```bash
+   npm run calibrate -- --script            # add --mixed for people who mix Romanian and English
+   ```
+   10 s of quiet, 20 sentences with about 3 s between them, then a minute of free talk.
+2. Analyse the recording:
+   ```bash
+   npm run calibrate -- transcripts/2026-12-18_15-00-00.wav
+   ```
+   It finds the script's items in the recording by level and writes `<name>.marks.json` and `<name>.marks.txt` beside
+   it. If it names items to check, open the WAV in Audacity, import the `.marks.txt` labels (File → Import → Labels),
+   correct them, export them, and run again with `--marks <labels.txt>`.
+
+It runs the voice detector at thresholds 0.30 to 0.70, replays each through the app's own segmenter at pauses of 0.5
+to 1.5 s and shortest speeches of 0.15 to 0.35 s, counts sentences cut in two, merged and missed (short replies such as
+"Da." apart) and lines with no speech, then transcribes the room's settings and the best setting at each threshold with
+the model (`--model`, the one you use by default; `--no-model` for the counts alone) and scores them. It recommends
+settings only if they save at least one sentence or 0.5 WER points, changing as little as it can; otherwise it says the
+room's settings suit this person. `--models a,b` adds other models' WER (report only). The report is
+`<name>.calibration.md` (and `.json`) beside the recording.
+
 ## Tips for a room with several speakers
 
 - **Put the laptop in the middle** of the group, screen up. The built-in mics face the keyboard area.
@@ -403,6 +430,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `lib/models.ts` | Model catalogue, download, unpack, and conversion of Whisper fine-tunes (`lib/convert-whisper.ts`) |
 | `lib/text.ts` | Fixes ş/ţ → ș/ț, removes `[Muzică]` tags, drops Whisper's known silence hallucinations ("Mulțumim pentru vizionare!") |
 | `scripts/compare.ts` | Runs several models over one of your recordings and reports speed and WER |
+| `scripts/calibrate.ts`, `lib/calibrate.ts`, `lib/calibration-script.ts` | A speaker's calibration (`npm run calibrate`, [#78](https://github.com/Denis-Feier/local-word-transcriptor/issues/78)): the read-aloud script, and which speech-detection settings suit one person on their own mic |
 | `scripts/benchmark.ts` | Scores models on the whole FLEURS Romanian test set (`npm run benchmark`) |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
@@ -410,7 +438,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/bundle.ts` | What the installers carry beside the app (`npm run dist:*` runs it): the default model and the voice detector, and on Windows the Visual C++ runtime, gathered into `bundle/` |
 | `docs/manual/` | The user manual: `manual.en.html` / `manual.ro.html` (the text), `manual.css`, `img/` (screenshots) and the PDFs built from them |
 | `scripts/manual.ts` | Builds the manual (`npm run manual`): screenshots of the page with the UI test's fake microphones, then a PDF per language; `--pdf-only` skips the screenshots |
-| `types/` | The contracts shared between modules, imported as types only: the WebSocket protocol (`protocol.ts`), the model catalogue (`model.ts`), the configuration (`config.ts`), the engine interface (`engine.ts`), the audio shapes (`audio.ts`), the page's (`page.ts`) and the tests' (`test.ts`) |
+| `types/` | The contracts shared between modules, imported as types only: the WebSocket protocol (`protocol.ts`), the model catalogue (`model.ts`), the configuration (`config.ts`), the engine interface (`engine.ts`), the audio shapes (`audio.ts`), a speaker's calibration (`calibration.ts`), the page's (`page.ts`) and the tests' (`test.ts`) |
 | `test/smoke.ts` | End-to-end check on any OS: server, automatic model download, transcription of `test/fixtures/ro.wav` (one mic and two); with `--app dist`, the same through a built app, which must need no download |
 | `test/run-all.ts` | Runs the whole test plan (`TESTING.md`): logic, server, two-mic conversations, the page in Electron; `npm test` |
 | `.github/workflows/desktop.yml` | Builds and tests the Mac and Windows installers on GitHub; publishes them on version tags |
