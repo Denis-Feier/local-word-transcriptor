@@ -58,7 +58,7 @@ async function screenshots() {
   if (!fs.existsSync(path.join(ROOT, 'models', 'canary-1b-v2-Q8_0.gguf'))) throw new Error(`the screenshots need ${MODEL}: npm run setup`);
   session.defaultSession.setPermissionRequestHandler((wc, p, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
-  nativeTheme.themeSource = 'light'; // prints better than the dark theme
+  nativeTheme.themeSource = 'light'; // prints better than a dark theme: with no theme chosen, the page shows Simple light
   fs.mkdirSync(IMG, { recursive: true });
 
   // The fake mics read their voices (all three must exist) from here on every page load, so a shot can change them
@@ -140,8 +140,9 @@ async function screenshots() {
     await open();
     await click('toggle');
     await until(`${finals()} >= 2 && ${live}`);
-    await badges([['#toggle', 1], ['#levels', 2, -4, -24], ['#projector', 3], ['#openSettings', 4], ['#copy', 5], ['#model', 6], ['#mics', 7],
-      ['#speaker', 8], ['label:has(#noise)', 9, -14, -19], ['label:has(#saveAudio)', 10, -14, -19], ['label:has(#steadyLive)', 11, -14, -19], ['#status', 12, -30, -2]]);
+    await badges([['#toggle', 1], ['#levels', 2, -4, -24], ['#projector', 3], ['#openSettings', 4], ['#copy', 5], ['#model', 6], ['#mics .field', 7],
+      ['#speaker', 8], ['label:has(#noise)', 9, -14, -19], ['label:has(#saveAudio)', 10, -14, -19], ['label:has(#steadyLive)', 11, -14, -19], ['#status', 12, -30, -2],
+      ['.bar .theme-pick', 13, 122, 1]]); // #mics itself has no box (display: contents); the theme's mark right of its swatches
     await shot('main', page);
     await click('toggle');
 
@@ -171,7 +172,7 @@ async function screenshots() {
     const tall = await js(`document.getElementById('settings').scrollHeight`);
     win.setContentSize(width, tall);
     await sleep(500);
-    await shot('settings', '#settings .drawer-head, #settings section:first-of-type');
+    await shot('settings', '#settings section:has(#tuningFields)'); // Speech detection; the Theme section comes first
     await click('settingsClose');
     win.setContentSize(width, 540);
 

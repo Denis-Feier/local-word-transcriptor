@@ -88,6 +88,16 @@ Open **http://localhost:3000**, press **Start**, and allow the microphone.
   so two recordings never share a file. If the server restarts or the network drops mid-recording, the page carries on
   the same `.txt` (and WAVs) with the clock going on; reloading the page starts a new file, as the page starts empty.
 
+## Themes
+
+Four themes, one for the page, the projector view and the caption window: **Simple dark**, **Simple light**,
+**SENS dark** and **SENS light** (the SENS ones carry the SENS look: a deep-green header with the logo, lime accents,
+League Spartan, Oswald and JetBrains Mono). Switch with one click on the four swatches in the header, beside the
+status, or in the projector toolbar; with <kbd>T</kbd> in the projector view; or with the tiles at the top of
+**Settings**. The choice is remembered in the browser. Until you choose one, the page follows the computer's
+appearance: Simple dark or Simple light. The fonts and the logo come with the app (`public/fonts/`, `public/logo.svg`,
+under the SIL Open Font License, `public/fonts/OFL-*.txt`), so the themes look the same offline.
+
 ## Projector captions and live settings
 
 **Projector** (or the <kbd>P</kbd> key) turns the page into large captions for a projector: the last sentences
@@ -98,11 +108,14 @@ the controls; they and the cursor hide again after a few seconds, so the audienc
 |---|---|
 | <kbd>+</kbd> / <kbd>−</kbd> | text size |
 | <kbd>L</kbd> | how many sentences are shown (1–5) |
-| <kbd>T</kbd> | colours: white on black, yellow on black (high contrast), black on white |
+| <kbd>T</kbd> | the next theme: Simple dark, Simple light, SENS dark, SENS light |
 | <kbd>F</kbd> or double-click | full screen |
 | <kbd>Esc</kbd> | back to the transcript |
 
-The light in the bottom-left corner shows the microphone: grey off, green listening, orange someone speaking.
+The light in the bottom-left corner shows the microphone: grey off, green listening, orange someone speaking. In
+the SENS themes it sits in the band below the captions (*LIVE CAPTIONS*, *POWERED BY* and the logo) instead. With one
+mic the captions are in the theme's text colour; with two or more, each speaker's mic has its colour, a darker set in
+the light themes.
 
 **Projector as a second screen** (not mirrored): Settings → **Open caption window**, drag that window onto the
 projector and press <kbd>F</kbd>. It shows only the captions and follows this window, which keeps all the controls
@@ -391,6 +404,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `web/order.ts` | The order of the lines, the order they were spoken in: one rule for the page, Copy, Download and the saved `.txt` |
 | `web/stage.ts` | Projector view: large centred captions, display preferences, full screen; also the caption window (`/?display`) |
 | `web/settings.ts` | Settings panel: live speech-detection sliders (`lib/tuning.ts` on the server) and projector display options |
+| `web/theme.ts` | The four themes: the one chosen (or the system's, until one is), every switch, and the other windows following it; `public/style.css` holds their colours and fonts |
 | `public/` | The page as the browser loads it: `index.html`, `style.css` and the JavaScript `tsc` emits from `web/*.ts` (`npm run build:web`; committed, so no build step is needed to run the app) |
 | `server.ts` | Static files, WebSocket (only from its own page), model downloads and switching |
 | `lib/vad.ts` | Speech detectors: Silero (neural, default) and a loudness fallback |
@@ -406,7 +420,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/benchmark.ts` | Scores models on the whole FLEURS Romanian test set (`npm run benchmark`) |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
-| `desktop/main.ts` | The desktop app (Electron): starts the server in the background, opens its page, sends the caption window to the projector, data folders per user |
+| `desktop/main.ts` | The desktop app (Electron): starts the server in the background, opens its page, sends the caption window to the projector, data folders per user; a window shows once painted, in the theme's colour |
 | `scripts/bundle.ts` | What the installers carry beside the app (`npm run dist:*` runs it): the default model and the voice detector, and on Windows the Visual C++ runtime, gathered into `bundle/` |
 | `docs/manual/` | The user manual: `manual.en.html` / `manual.ro.html` (the text), `manual.css`, `img/` (screenshots) and the PDFs built from them |
 | `scripts/manual.ts` | Builds the manual (`npm run manual`): screenshots of the page with the UI test's fake microphones, then a PDF per language; `--pdf-only` skips the screenshots |

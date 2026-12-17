@@ -28,7 +28,7 @@ app.whenReady().then(async () => {
     servers.push(s);
     return s;
   };
-  let server = await serve();
+  let server = null as unknown as TestServer; // started after the theme checks, which need no model
   const scratchDirs: string[] = [];
   const fakes: (FakeElevenLabs | FakeServer)[] = [];
   const pageErrors: string[] = [];
@@ -103,6 +103,195 @@ app.whenReady().then(async () => {
   const closeWindow = (w) => new Promise((resolve) => (w.once('closed', resolve), w.close())); // close() lets the page say goodbye
 
   try {
+    // ---------- the four themes (#77), on a stand-in server: they need no model, so they run first ----------
+    const shelf = await fakeServer(); // an origin of its own: its own saved theme and caption channel
+    fakes.push(shelf);
+    const tw = newWindow(1100, 800);
+    const cw = newWindow(1000, 600); // its caption window
+    const look = (w = tw) => js(`(() => {
+      const css = (sel, prop, pseudo) => { const el = document.querySelector(sel); return el ? getComputedStyle(el, pseudo)[prop] : null; };
+      const hint = document.querySelector('.stage-hint');
+      return {
+        theme: document.documentElement.dataset.theme, stored: localStorage.getItem('theme'), light: matchMedia('(prefers-color-scheme: light)').matches,
+        checked: [...document.querySelectorAll('[data-set-theme][aria-checked="true"]')].map((e) => e.dataset.setTheme),
+        meta: document.querySelector('meta[name="theme-color"]')?.content ?? null,
+        page: css('body', 'backgroundColor'), header: css('.bar', 'backgroundColor'), headerLogo: css('.bar .logo', 'display'),
+        stage: css('.stage', 'backgroundColor'), toolbar: css('.stage-toolbar', 'backgroundColor'), stageTheme: document.getElementById('stage').dataset.theme ?? null,
+        band: css('.stage-brand', 'display'), bandShare: document.querySelector('.stage-brand').getBoundingClientRect().height / innerHeight,
+        corner: css('.stage-status', 'display'), hintLogo: css('.stage-hint .logo', 'display'), hintLogoColor: css('.stage-hint .logo', 'backgroundColor'),
+        hint: hint.hidden ? '' : hint.textContent,
+        captions: [...document.querySelectorAll('.stage-line:not(.placeholder)')].map((l) => ({ mic: l.dataset.mic ?? null, who: l.dataset.who ?? null, before: getComputedStyle(l, '::before').content, color: getComputedStyle(l).color, older: l.classList.contains('older') })),
+        coloursMenu: Boolean(document.getElementById('displayTheme')), coloursButton: Boolean(document.querySelector('[data-action="theme"]')),
+        firstSection: document.querySelector('#settings .drawer-section h3')?.textContent ?? null,
+      };
+    })()`, w);
+    const openShelf = async (w = tw) => {
+      await w.loadURL(shelf.url);
+      await js('localStorage.clear(); sessionStorage.clear()', w);
+      await w.loadURL(shelf.url);
+      return waitFor((x) => x.status === 'ready' && x.maxMics >= 2, 10000, w);
+    };
+    const settled = (w = tw) => until(() => js('document.getAnimations().length === 0', w), 3000); // colours fade in 0.5 s
+    const choose = (selector, w = tw) => js(`document.querySelector(${JSON.stringify(selector)}).click()`, w);
+    const press = (k, w = tw) => js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)} }))`, w);
+    const say = (id, mic, text) => shelf.send({ type: 'final', id, text, start: id * 4, end: id * 4 + 3, mic, model: 'fake', ms: 1 });
+
+    nativeTheme.themeSource = 'dark';
+    await openShelf();
+    const firstDark = await look();
+    nativeTheme.themeSource = 'light';
+    await until(async () => (await look()).theme !== 'simple-dark', 3000);
+    const followed = await look();
+    await tw.loadURL(shelf.url);
+    await waitFor((x) => x.status === 'ready', 10000, tw);
+    const firstLight = await look();
+    t.check('UI-THEME-01', 'first run (nothing chosen): Simple dark on a dark system, Simple light on a light one, also when the system changes while the page is open and before the first paint after a reload; nothing is stored',
+      firstDark.theme === 'simple-dark' && firstDark.page === 'rgb(20, 20, 18)' && followed.theme === 'simple-light' && firstLight.theme === 'simple-light' && firstLight.page === 'rgb(246, 245, 242)'
+        && [firstDark, followed, firstLight].every((x) => x.stored === null && x.checked.length === 3),
+      `dark system ${firstDark.theme}, turned light ${followed.theme} (the page sees ${followed.light ? 'light' : 'dark'}), reloaded ${firstLight.theme}; stored ${firstLight.stored}`);
+
+    await choose('.bar [data-set-theme="sens-dark"]');
+    const sensDark = await look();
+    t.check('UI-THEME-02', 'a header swatch switches the theme in one click: SENS dark on <html>, the deep-green header with the logo, stored, ticked in the header, the projector toolbar and Settings, named as the window colour',
+      sensDark.theme === 'sens-dark' && sensDark.stored === '"sens-dark"' && sensDark.checked.join() === 'sens-dark,sens-dark,sens-dark' && sensDark.header === 'rgb(12, 81, 24)'
+        && sensDark.page === 'rgb(14, 21, 18)' && sensDark.headerLogo === 'block' && sensDark.meta === '#0E1512',
+      JSON.stringify({ theme: sensDark.theme, stored: sensDark.stored, checked: sensDark.checked, header: sensDark.header, logo: sensDark.headerLogo, meta: sensDark.meta }));
+
+    // Romanian letters in the SENS fonts, which the page brings itself: ă, ș and ț are only in the latin-ext files.
+    say(1, 0, 'Bună ziua, astăzi vorbim despre țară și școală.');
+    say(2, 0, 'Mulțumesc pentru răbdare.');
+    await sleep(400);
+    const fonts = await js(`document.fonts.ready.then(() => ({
+      files: performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.pathname.startsWith('/fonts/')).map((u) => u.pathname.slice(7)),
+      away: performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.origin !== location.origin).map((u) => u.host),
+      spartan: document.fonts.check('16px "League Spartan"', 'ășț'), oswald: document.fonts.check('500 16px Oswald', 'START'), // the buttons are in capitals
+      body: getComputedStyle(document.querySelector('#transcript .text')).fontFamily, button: getComputedStyle(document.getElementById('toggle')).fontFamily,
+    }))`, tw);
+    t.check('UI-THEME-08', 'SENS fonts: the transcript is in League Spartan, ă, ș and ț load its latin-ext file, the buttons Oswald; every file comes from the app itself (offline)',
+      /^"League Spartan"/.test(fonts.body) && /^Oswald/.test(fonts.button) && fonts.files.includes('league-spartan-latin-ext-400-normal.woff2')
+        && fonts.files.includes('oswald-latin-500-normal.woff2') && fonts.spartan && fonts.oswald && !fonts.away.length,
+      `text ${fonts.body.split(',')[0]}, buttons ${fonts.button.split(',')[0]}; loaded ${fonts.files.join(', ')}; ready: League Spartan ${fonts.spartan}, Oswald ${fonts.oswald}${fonts.away.length ? `; from elsewhere: ${fonts.away.join(', ')}` : ''}`);
+
+    // The projector: one mic gives plain captions; with two mics they take the speaker colours, a set per dark or light.
+    await js(`document.getElementById('projector').click()`, tw);
+    await sleep(500);
+    const oneMic = await look();
+    await js(`(() => { const s = document.querySelectorAll('#mics select')[1]; s.value = 'mic-b'; s.dispatchEvent(new Event('change')); })()`, tw);
+    await sleep(300);
+    say(3, 0, 'Atunci rămâne stabilit: plecăm în august.');
+    say(4, 1, 'Eu mă ocup de bilete.');
+    await sleep(500);
+    const twoDark = (await look()).captions.filter((c) => c.mic);
+    await choose('.stage-toolbar [data-set-theme="simple-light"]');
+    await settled();
+    const twoLight = (await look()).captions.filter((c) => c.mic);
+    const plain = oneMic.captions;
+    t.check('UI-THEME-06', 'projector, one mic: captions in the plain text colour, older ones dimmed; two mics: speaker colours, the dark set in SENS dark and the light set in Simple light',
+      plain.length === 2 && plain.every((c) => !c.mic) && plain[1].color === 'rgb(245, 241, 232)' && plain[0].older && plain[0].color === 'rgba(245, 241, 232, 0.66)'
+        && twoDark.map((c) => `${c.mic}:${c.color}`).join() === '1:rgb(147, 197, 253),2:rgb(253, 186, 116)'
+        && twoLight.map((c) => `${c.mic}:${c.color}`).join() === '1:rgb(29, 78, 216),2:rgb(180, 83, 9)',
+      `one mic ${plain.map((c) => c.color).join(' ')}; two mics, SENS dark ${twoDark.map((c) => `${c.mic}:${c.color}`).join(' ')}, Simple light ${twoLight.map((c) => `${c.mic}:${c.color}`).join(' ')}`);
+
+    await choose('.stage-toolbar [data-set-theme="sens-light"]');
+    const fromToolbar = await look();
+    const cycle: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      await press('t');
+      cycle.push((await look()).theme);
+    }
+    t.check('UI-THEME-04', 'projector: a toolbar swatch sets the theme (the SENS band below the captions, the toolbar in the theme\'s colours); T goes through the four and back',
+      fromToolbar.theme === 'sens-light' && fromToolbar.band === 'flex' && Math.abs(fromToolbar.bandShare - 0.14) < 0.01 && fromToolbar.corner === 'none'
+        && fromToolbar.toolbar === 'rgba(250, 247, 240, 0.95)' && fromToolbar.stage === 'rgb(250, 247, 240)' && cycle.join() === 'simple-dark,simple-light,sens-dark,sens-light' && !fromToolbar.coloursButton,
+      `toolbar: ${fromToolbar.theme}, band ${fromToolbar.band} ${(fromToolbar.bandShare * 100).toFixed(1)} %, toolbar ${fromToolbar.toolbar}; T: ${cycle.join(' → ')}`);
+    for (const id of ['simple-dark', 'simple-light', 'sens-dark', 'sens-light']) {
+      await choose(`.stage-toolbar [data-set-theme="${id}"]`);
+      await settled();
+      await shot(`theme-${id}-projector`, tw);
+    }
+    await press('Escape');
+    await sleep(300);
+    for (const id of ['simple-dark', 'simple-light', 'sens-dark', 'sens-light']) {
+      await choose(`.bar [data-set-theme="${id}"]`);
+      await settled();
+      await shot(`theme-${id}`, tw);
+    }
+
+    // Settings: the Theme tiles first, no Colours menu; the arrow keys move the choice.
+    await js(`document.getElementById('openSettings').click()`, tw);
+    await sleep(300);
+    await choose('.tile[data-set-theme="simple-light"]');
+    const fromTile = await look();
+    await js(`document.querySelector('.tile[data-set-theme="simple-light"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`, tw);
+    const byArrow = await look();
+    const focused = await js(`document.activeElement?.dataset.setTheme ?? null`, tw);
+    t.check('UI-THEME-03', 'Settings: a Theme section first, with four tiles; a tile sets the theme; → moves to the next one; the projector\'s Colours menu is gone',
+      fromTile.firstSection === 'Theme' && fromTile.theme === 'simple-light' && byArrow.theme === 'sens-dark' && focused === 'sens-dark' && !fromTile.coloursMenu,
+      `first section ${fromTile.firstSection}; tile ${fromTile.theme}; → ${byArrow.theme} (focus on ${focused}); Colours menu ${fromTile.coloursMenu ? 'still there' : 'gone'}`);
+    await choose('.tile[data-set-theme="sens-light"]');
+    await sleep(200);
+    await shot('theme-settings', tw);
+    await js(`document.getElementById('settingsClose').click()`, tw);
+
+    // The caption window follows the main window and the other way round; the waiting screen and the band.
+    await js(`document.getElementById('clear').click()`, tw); // no lines: the caption window shows its hint
+    await choose('.bar [data-set-theme="sens-dark"]');
+    await cw.loadURL(`${shelf.url}?display`);
+    await sleep(600);
+    const waitDark = await look(cw);
+    await shot('theme-sens-dark-waiting', cw);
+    await choose('.bar [data-set-theme="sens-light"]');
+    const followedLight = await until(async () => (await look(cw)).theme === 'sens-light', 2000);
+    const waitLight = await look(cw);
+    await shot('theme-sens-light-waiting', cw);
+    await choose('.stage-toolbar [data-set-theme="simple-dark"]', cw); // from the caption window's own toolbar
+    const mainFollowed = await until(async () => (await look()).theme === 'simple-dark', 2000);
+    const waitSimple = await look(cw);
+    t.check('UI-THEME-07', 'waiting screen: the SENS logo above the hint, lime in SENS dark and deep green in SENS light, the band below and no corner light; Simple dark: no logo, no band, the corner light',
+      waitDark.hint === 'Microphone is off' && waitDark.hintLogo === 'block' && waitDark.hintLogoColor === 'rgb(145, 255, 0)' && waitDark.band === 'flex' && waitDark.corner === 'none' && waitDark.stage === 'rgb(0, 0, 0)'
+        && waitLight.hintLogoColor === 'rgb(12, 81, 24)' && waitLight.stage === 'rgb(250, 247, 240)'
+        && waitSimple.hintLogo === 'none' && waitSimple.band === 'none' && waitSimple.corner === 'block',
+      `SENS dark: logo ${waitDark.hintLogo} ${waitDark.hintLogoColor}, band ${waitDark.band}; SENS light: logo ${waitLight.hintLogoColor}; Simple dark: logo ${waitSimple.hintLogo}, band ${waitSimple.band}, corner ${waitSimple.corner}`);
+
+    // Remembered: a reload keeps the choice, whatever the system does now; the projector's old colour setting is ignored.
+    await js(`localStorage.setItem('stage', JSON.stringify({ size: 5, lines: 2, theme: 'contrast' }))`, tw);
+    nativeTheme.themeSource = 'light';
+    await tw.loadURL(shelf.url);
+    await waitFor((x) => x.status === 'ready', 10000, tw);
+    const reloaded = await look();
+    await js(`document.getElementById('projector').click()`, tw);
+    await sleep(300);
+    await press('+');
+    const prefs = await js(`({ saved: JSON.parse(localStorage.getItem('stage')), lines: document.querySelector('[data-action="lines"]').textContent })`, tw);
+    await press('Escape');
+    t.check('UI-THEME-05', 'one theme everywhere: the caption window follows a switch in the main window, the main window one in the caption window, each window named in its own ground (the caption window the projector\'s); a reload keeps the choice on a light system; an old stage.theme is ignored and dropped',
+      followedLight && mainFollowed && waitLight.meta === '#FAF7F0' && waitDark.meta === '#000000' && reloaded.theme === 'simple-dark' && reloaded.page === 'rgb(20, 20, 18)'
+        && reloaded.stageTheme === null && prefs.lines === '2 lines' && prefs.saved.size === 5.5 && !('theme' in prefs.saved),
+      `caption window followed: ${followedLight}, main followed: ${mainFollowed}; after a reload on a light system ${reloaded.theme}; stage prefs ${JSON.stringify(prefs.saved)}`);
+
+    // Room for a speaker's name before a caption (#78): a caption with a name shows it; one without shows none.
+    await tw.loadURL('about:blank'); // the main window says goodbye, so nothing overwrites the caption below
+    await sleep(300);
+    await js(`new BroadcastChannel('transcriber-captions').postMessage({ type: 'snapshot', finals: [{ key: 1, text: 'Bună ziua tuturor.', mic: 0, who: 'Georgel' }, { key: 2, text: 'Mulțumesc.', mic: 1 }], partials: [], recording: true, speaking: false })`, cw);
+    await sleep(400);
+    const named = (await look(cw)).captions;
+    t.check('UI-THEME-09', 'a caption with a speaker\'s name shows the name before the sentence; one without shows none',
+      named.length === 2 && named[0].who === 'Georgel' && named[0].before === '"Georgel"' && named[1].who === null && named[1].before === 'none', JSON.stringify(named.map((c) => [c.who, c.before])));
+    await js('document.getAnimations().forEach((a) => a.finish())', cw); // a hidden window runs no animations: end the slide-in
+    cw.webContents.invalidate(); // and paints lazily: without this the picture can be one state behind
+    await sleep(300);
+    await shot('theme-speaker-name', cw);
+
+    const narrow = newWindow(390, 844);
+    await openShelf(narrow);
+    await choose('.bar [data-set-theme="sens-light"]', narrow);
+    await sleep(300);
+    const narrowWidth = await js('[document.documentElement.scrollWidth, window.innerWidth]', narrow);
+    t.check('UI-LOOK-02', 'phone width in SENS light: the green header wraps, nothing scrolls sideways', narrowWidth[0] <= narrowWidth[1], `${narrowWidth[0]} px page in ${narrowWidth[1]} px`);
+    await shot('theme-phone', narrow);
+    for (const w of [narrow, cw, tw]) w.destroy();
+    nativeTheme.themeSource = 'system';
+
+    server = await serve();
     // ---------- one mic: the page as before ----------
     let s = await open();
     t.check('UI-LOAD-01', 'the page loads ready, with the model menu filled', s.status === 'ready' && s.models.length >= 1, `${s.models.length} models`);
@@ -176,19 +365,19 @@ app.whenReady().then(async () => {
     captions.destroy();
     await click('projector');
     await sleep(500);
-    const stage = () => js(`({ hidden: document.getElementById('stage').hidden, theme: document.getElementById('stage').dataset.theme, size: getComputedStyle(document.getElementById('stage')).getPropertyValue('--stage-size').trim(), lines: document.querySelector('[data-action="lines"]').textContent, mics: [...document.querySelectorAll('.stage-line')].map((l) => l.dataset.mic ?? '-') })`);
+    const stage = () => js(`({ hidden: document.getElementById('stage').hidden, theme: document.documentElement.dataset.theme, size: getComputedStyle(document.getElementById('stage')).getPropertyValue('--stage-size').trim(), lines: document.querySelector('[data-action="lines"]').textContent, mics: [...document.querySelectorAll('.stage-line')].map((l) => l.dataset.mic ?? '-') })`);
     const p0 = await stage();
     await key('t');
     await key('+');
     await key('l');
     const p1 = await stage();
-    t.check('UI-PROJ-02', 'projector: coloured lines; T changes colours, + text size, L number of sentences',
+    t.check('UI-PROJ-02', 'projector: coloured lines; T changes the theme, + text size, L number of sentences',
       !p0.hidden && p0.mics.includes('1') && p0.mics.includes('2') && p1.theme !== p0.theme && p1.size !== p0.size && p1.lines !== p0.lines, `${p0.theme}→${p1.theme}, ${p0.size}→${p1.size}, ${p0.lines}→${p1.lines}`);
     await shot('projector');
     await key('Escape');
     await sleep(300);
     t.check('UI-PROJ-03', 'Esc leaves the projector view', (await stage()).hidden);
-    await js(`localStorage.removeItem('stage')`);
+    await js(`localStorage.removeItem('stage'); localStorage.removeItem('theme')`);
 
     // ---------- caption windows across a reload of the main window, and closing them ----------
     const displays = [newWindow(1000, 600), newWindow(1000, 600)];
@@ -497,8 +686,9 @@ app.whenReady().then(async () => {
     await click('toggle');
 
     // ---------- look: light mode, phone width ----------
-    nativeTheme.themeSource = 'light';
-    await sleep(400);
+    nativeTheme.themeSource = 'light'; // nothing chosen on this server's page: it follows the system, to Simple light
+    await until(() => js(`document.documentElement.dataset.theme === 'simple-light'`), 3000);
+    await settled(win);
     await shot('light');
     nativeTheme.themeSource = 'system';
     const phone = newWindow(390, 844);
