@@ -7,8 +7,8 @@ import { ROOT } from '../config.ts';
 import { download } from '../models.ts';
 import { decodeWav } from '../wav.ts';
 
-/** One clip of the set: its file in test/, the checked transcript, and its length. */
-export type Clip = { file: string; ref: string; seconds: number };
+/** One clip of the set: its file in test/, the checked transcript, its length, and the sentence's id (FLEURS has 1–3 readings of each sentence). */
+export type Clip = { file: string; ref: string; seconds: number; id?: string };
 
 export const FLEURS_DIR = path.join(ROOT, 'benchmarks', 'data', 'fleurs-ro');
 const FLEURS_URL = 'https://huggingface.co/datasets/google/fleurs/resolve/main/data/ro_ro/';
@@ -28,13 +28,13 @@ export async function ensureDataset(dir = FLEURS_DIR, log: (line: string) => voi
 }
 
 /**
- * Every clip of the set, sorted by file name so the order is the same everywhere: { file, ref, seconds }.
+ * Every clip of the set, sorted by file name so the order is the same everywhere: { file, ref, seconds, id }.
  * TSV columns: id, file, raw transcription, normalized transcription, characters, samples, gender.
  */
 export function loadClips(dir = FLEURS_DIR): Clip[] {
   return fs.readFileSync(path.join(dir, 'test.tsv'), 'utf8').trim().split('\n')
     .map((line) => line.split('\t'))
-    .map(([, file, ref, , , samples]) => ({ file, ref, seconds: Number(samples) / 16000 }))
+    .map(([id, file, ref, , , samples]) => ({ file, ref, seconds: Number(samples) / 16000, id }))
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 

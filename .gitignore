@@ -3,6 +3,7 @@
 !.env.example
 __pycache__/
 benchmarks/data/
+benchmarks/denoise/*/audio/
 dist/
 models/
 node_modules/

@@ -330,6 +330,14 @@ clip's text per model, and the computer: OS, CPU, RAM, GPU, Node and app version
 `models/<id>.log`. To send them back, open an issue or a pull request with that folder. The whole FLEURS set, for the
 published ranking, is `npm run benchmark` (`benchmarks/results/fleurs-ro.md`, ~2 h for every model).
 
+**Noise removal ([#75](https://github.com/Denis-Feier/local-word-transcriptor/issues/75)).** `npm run benchmark:denoise`
+asks whether cleaning the audio with DeepFilterNet 3 before transcription would help: it makes the suite's noisy, quiet
+and far-away inputs, one more with another person talking 10 dB under the speech, and the 100 clean clips; cleans them
+with DeepFilterNet's own command-line build (downloaded once into `models/`, checked against its SHA-256), as it comes and
+with its attenuation limited to 12 dB; transcribes before and after with Canary 1B v2 and Parakeet Ultra; and judges
+the plan's gate: noise at 10 dB down by a third, the clean clips unchanged, some gain with the other voice. About 10
+minutes on an M5; results in `benchmarks/denoise/<date>_<label>/report.md`. It ships nothing in the app.
+
 ## Comparing models on your own audio
 
 Published benchmarks are read speech recorded close to the mic. The only reliable test is your room, your voices, your vocabulary:
@@ -405,6 +413,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/compare.ts` | Runs several models over one of your recordings and reports speed and WER |
 | `scripts/benchmark.ts` | Scores models on the whole FLEURS Romanian test set (`npm run benchmark`) |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
+| `scripts/denoise-bench.ts`, `lib/benchmark/denoise.ts` | The noise-removal measurement of #75 (`npm run benchmark:denoise`): the benchmark's inputs before and after DeepFilterNet 3, and gate G75 |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
 | `desktop/main.ts` | The desktop app (Electron): starts the server in the background, opens its page, sends the caption window to the projector, data folders per user |
 | `scripts/bundle.ts` | What the installers carry beside the app (`npm run dist:*` runs it): the default model and the voice detector, and on Windows the Visual C++ runtime, gathered into `bundle/` |
