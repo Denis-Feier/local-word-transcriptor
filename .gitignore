@@ -6,8 +6,9 @@ calibration/
 __pycache__/
 benchmarks/data/
 benchmarks/denoise/*/audio/
+benchmarks/runs/*/models/
 dist/
-models/
+/models/
 node_modules/
 python/.venv/
 transcripts/

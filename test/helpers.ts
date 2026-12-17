@@ -136,14 +136,20 @@ export async function startServer({ model = process.env.TEST_MODEL ?? 'parakeet-
   // The ready line: "<model> ready on GPU (Metal) (0.2 s)" since the GPU work (#38), "<model> ready (0.2 s)" before it;
   // until: 'listening' stops at the line before it, "Live transcriber (ro) → http://…", while the model still loads.
   const started = until === 'listening' ? /Live transcriber \(|✖/ : / ready\b.*\(\d+\.\d s\)|✖/;
+  // A start that fails leaves nothing behind: no test server running (TESTING.md §2 rule 5) and no scratch folder. A
+  // server that cannot load its model stays up, for the page to say so and offer the download, so it is stopped here
+  // too: the full tier of 2026-12-17 left three of them, on a computer whose models were gone (§12).
+  const failed = async (what: string) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await Promise.race([exited, sleep(5000)]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return new Error(`${what}:\n${log}`);
+  };
   while (!started.test(log)) {
-    if (child.exitCode !== null || Date.now() - t0 > timeoutMs) {
-      child.kill('SIGKILL'); // never leave a test server running (TESTING.md §2 rule 5)
-      throw new Error(`server did not start:\n${log}`);
-    }
+    if (child.exitCode !== null || Date.now() - t0 > timeoutMs) throw await failed('server did not start');
     await sleep(until === 'listening' ? 5 : 100);
   }
-  if (log.includes('✖')) throw new Error(`server failed:\n${log}`);
+  if (log.includes('✖')) throw await failed('server failed');
   return {
     port,
     pid: child.pid,

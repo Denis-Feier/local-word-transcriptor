@@ -43,7 +43,7 @@ import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '..
 import { APP_PORT, appPort, tryPort } from '../desktop/port.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { spokenOrder } from '../web/order.ts';
-import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue } from './helpers.ts';
+import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort } from './helpers.ts';
 import { MICS, finishedAfterDrop, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, memoryCheck, serverMemoryOk, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
@@ -2566,6 +2566,36 @@ if (!silero) {
   t.check('UNIT-ONLY-01', 'the runner\'s --only without the spaces and invisible characters a pasted command carries (a line separator after the soak group ran no test); no value stays none',
     pasted.every((x) => typedValue(x) === group) && typedValue('ui') === 'ui' && typedValue(null) === null && typedValue(undefined) === null,
     pasted.map((x) => JSON.stringify(typedValue(x))).join(', '));
+}
+
+{
+  // A server that cannot load its model stays up, for the page to say so and offer the download. startServer() threw
+  // and left it running, with its scratch folder: after the full tier of 2026-12-17, on a Mac whose models were gone,
+  // three test servers were still listening (§12). Here a server finds no model (an empty models folder) and downloads
+  // nothing (the loudness detector needs no file). os.tmpdir() is this test's own folder while the server starts, so
+  // the scratch folder startServer() makes there is the only thing that can be left in it.
+  const tmp = scratch('serve');
+  const outer = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  const port = await freePort();
+  const error: Error | null = await startServer({ env: { PORT: String(port), MODELS_DIR: path.join(tmp, 'models'), BUNDLED_MODELS_DIR: undefined, AUTO_INSTALL: undefined, VAD: 'energy' }, timeoutMs: 30000 })
+    .then((server) => server.stop().then(() => null), (err) => err);
+  if (outer === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = outer;
+  const answers = await new Promise<boolean>((resolve) => {
+    const probe = net.connect(port, '127.0.0.1');
+    probe.once('connect', () => (probe.destroy(), resolve(true)));
+    probe.once('error', () => resolve(false));
+  });
+  if (answers) { // the leak is back: stop that server, the only program listening on this port
+    const pids = await new Promise<string>((resolve) => execFile('lsof', ['-nP', '-ti', `tcp:${port}`, '-sTCP:LISTEN'], (_err, stdout) => resolve(stdout ?? '')));
+    for (const pid of pids.split('\n').filter(Boolean)) process.kill(Number(pid), 'SIGKILL');
+  }
+  const left = fs.readdirSync(tmp).filter((name) => name.startsWith('transcriber-server-'));
+  fs.rmSync(tmp, { recursive: true, force: true });
+  t.check('UNIT-SERVE-01', 'a test server that cannot load its model (none is downloaded) is stopped, and its scratch folder removed, before startServer() throws: nothing is left listening',
+    /^server failed:/.test(error?.message ?? '') && /is not downloaded/.test(error?.message ?? '') && !answers && !left.length,
+    `${error ? error.message.split('\n')[0].replace(/:$/, '') : 'the server started'}; its port ${answers ? 'still answers' : 'is closed'}; scratch folders left: ${left.length}`);
 }
 
 {

@@ -269,7 +269,9 @@ app.whenReady().then(async () => {
       `caption window followed: ${followedLight}, main followed: ${mainFollowed}; after a reload on a light system ${reloaded.theme}; stage prefs ${JSON.stringify(prefs.saved)}`);
 
     // Room for a speaker's name before a caption (#78): a caption with a name shows it; one without shows none.
-    await tw.loadURL('about:blank'); // the main window says goodbye, so nothing overwrites the caption below
+    // The main window says goodbye, so nothing overwrites the caption below. about:blank is no secure context: the
+    // preload leaves it alone (UI-LOAD-02 failed on its error there, twice).
+    await tw.loadURL('about:blank');
     await sleep(300);
     await js(`new BroadcastChannel('transcriber-captions').postMessage({ type: 'snapshot', finals: [{ key: 1, text: 'Bună ziua tuturor.', mic: 0, who: 'Georgel' }, { key: 2, text: 'Mulțumesc.', mic: 1 }], partials: [], recording: true, speaking: false })`, cw);
     await sleep(400);
@@ -846,11 +848,13 @@ app.whenReady().then(async () => {
     const rebuilt = await js(`[...document.querySelectorAll('#model optgroup')].map((g) => \`\${g.label} (\${g.children.length})\`)`);
     t.check('UI-MODEL-04', 'the Model menu rebuilt four times (new list, two download steps, a model switch): still one Recommended and one Other models group, none empty',
       rebuilt.join(', ') === 'Recommended (1), Other models (1)', rebuilt.join(', '));
-
-    t.check('UI-LOAD-02', 'no errors in the page console', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
   } catch (err: any) {
     t.check('UI-RUN', 'the UI run finished', false, err.stack);
   } finally {
+    // Judged here, so also over a run that stopped early. The theme checks need no model and run on a computer that has
+    // none; the rest stops there, and an error of the test's own preload went unseen until the full tier on main (§12,
+    // 2026-12-17).
+    t.check('UI-LOAD-02', 'no errors in the page console', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
     // Each step named, so a hang here (TESTING.md §12, twice in 2026-11) says where it is.
     console.log('[teardown] stopping the servers');
     for (const s of servers) await s.stop().catch(() => {});

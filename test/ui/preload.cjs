@@ -2,6 +2,13 @@
 // fake audio outputs. The test changes window.__fake to plug devices in and out, re-pair one under a new id, or make
 // a mic record at 8 kHz or send only digital silence. Clipboard writes and downloads are captured instead of performed. Nothing is played out
 // loud: an output the page picks is silent, and window.__speakerLevel() measures what it would have played.
+//
+// A page that is no secure context (about:blank, where a test leaves a window so that it says goodbye) has no
+// microphones, outputs or clipboard to replace: navigator.mediaDevices and navigator.clipboard are undefined there, the
+// lines below threw, and Chromium put "Unable to load preload script" in the page console, which fails UI-LOAD-02
+// (TESTING.md §12: 2026-11-05 and 2026-12-17). Such a page is left as it is.
+if (!window.isSecureContext) return;
+
 const fs = require('node:fs');
 const path = require('node:path');
 
