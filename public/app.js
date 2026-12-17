@@ -39,6 +39,8 @@ const els = {
 const MAX_BACKLOG = 3000; // 100 ms chunks = the newest 5 minutes of audio kept while the server is unreachable
 const CHANNEL = 'transcriber-captions'; // main window -> caption windows (/?display), same browser
 const DISPLAY_ONLY = new URLSearchParams(location.search).has('display');
+/** /?calibrate: a speaker's calibration, the reading screens (web/calibrate.ts, #83) instead of the transcript. */
+const CALIBRATE = new URLSearchParams(location.search).has('calibrate');
 const NONE = 'none'; // "no second mic" in the mic menus, "no speaker" in the speaker menu
 const OVERLAP_SEC = 0.5; // lines from two mics overlapping at least this long were spoken at the same time
 const BLOCK = 100; // lines per block of the transcript: a new word lays out one block, not the whole meeting
@@ -966,5 +968,7 @@ function initDisplay() {
 }
 if (DISPLAY_ONLY)
     initDisplay();
+else if (CALIBRATE)
+    import('./calibrate.js').then((m) => m.initCalibrate()); // only this page loads it
 else
     initMain();

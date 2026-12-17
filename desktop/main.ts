@@ -22,6 +22,8 @@ const paths = app.isPackaged
       settings: path.join(userData, 'settings.json'),
       env: path.join(userData, '.env.local'),
       transcripts: path.join(app.getPath('documents'), 'Live Transcriber'),
+      // A speaker's calibration recordings (#83): private voice recordings, kept with the settings, not in Documents.
+      calibration: path.join(userData, 'calibration'),
       logs: path.join(userData, 'logs'),
     }
   : {
@@ -29,6 +31,7 @@ const paths = app.isPackaged
       settings: path.join(ROOT, '.settings.json'),
       env: path.join(ROOT, '.env.local'),
       transcripts: path.join(ROOT, 'transcripts'),
+      calibration: path.join(ROOT, 'calibration'),
       logs: path.join(userData, 'logs'),
     };
 
@@ -37,6 +40,8 @@ const manualPath = () => path.join(ROOT, 'docs', 'manual', `Live-Transcriber-Man
 
 let server: Electron.UtilityProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
+let calibrationWindow: BrowserWindow | null = null;
+let serverUrl: string | null = null; // once the server answers
 let quitting = false;
 
 /** Starts server.ts as a utility process and resolves with its URL once it answers. */
@@ -61,6 +66,7 @@ async function startServer(): Promise<string> {
       SETTINGS_FILE: process.env.SETTINGS_FILE ?? paths.settings,
       ENV_FILE: process.env.ENV_FILE ?? paths.env,
       TRANSCRIPTS_DIR: process.env.TRANSCRIPTS_DIR ?? paths.transcripts,
+      CALIBRATION_DIR: process.env.CALIBRATION_DIR ?? paths.calibration,
       AUTO_INSTALL: '1', // a default model that is missing all the same is downloaded, with a progress bar in the page
     } as Record<string, string>,
   });
@@ -120,7 +126,38 @@ function openCaptionWindow(url: string) {
   win.loadURL(url);
 }
 
+/**
+ * Help › Record a speaker calibration (#83, phase 2a): the reading screens (/?calibrate) in a window of their own, so a
+ * meeting in the main window goes on. Their Cancel and Back to the app close it instead of opening a second main page.
+ */
+function openCalibrationWindow() {
+  if (!serverUrl) return;
+  if (calibrationWindow) return calibrationWindow.focus();
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 820,
+    minWidth: 720,
+    minHeight: 560,
+    title: 'Calibration',
+    backgroundColor: '#141412',
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  calibrationWindow = win;
+  followTheme(win);
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => (calibrationWindow = null));
+  win.webContents.on('will-navigate', (details) => {
+    if (new URL(details.url).searchParams.has('calibrate')) return;
+    details.preventDefault();
+    win.close();
+  });
+  win.loadURL(`${serverUrl}/?calibrate`);
+}
+
 function createWindow(url: string) {
+  serverUrl = url;
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 840,
@@ -171,6 +208,10 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Open logs folder', click: () => openFolder(paths.logs) },
         { label: 'Open models folder', click: () => openFolder(process.env.MODELS_DIR ?? paths.models) },
+        { type: 'separator' },
+        // Gate G0 of #78: a person reads the calibration script in the app; npm run calibrate analyses what it saves.
+        { label: 'Record a speaker calibration…', click: openCalibrationWindow },
+        { label: 'Open calibration folder', click: () => openFolder(process.env.CALIBRATION_DIR ?? paths.calibration) },
         { type: 'separator' },
         { label: 'Developer tools', role: 'toggleDevTools' },
       ],

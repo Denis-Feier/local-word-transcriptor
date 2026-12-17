@@ -7,7 +7,11 @@ import { MODELS, SILERO_VAD, isInstalled, isAvailable, installModel, download } 
 import { Transcriber } from './lib/transcriber.ts';
 import { Session } from './lib/session.ts';
 import { TUNING, tuningFrom, sanitizeTuning, applyTuning } from './lib/tuning.ts';
+import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC } from './lib/calibration-script.ts';
+import { MAX_BYTES, MAX_SECONDS, Refusal, checkMarks, samplesOf, saveRecording } from './lib/calibration-recording.ts';
+import { SAMPLE_RATE } from './lib/wav.ts';
 import type { Settings, TuningPatch } from './types/config.ts';
+import type { CalibrationRefusal, ScriptResponse } from './types/calibration.ts';
 import type { ClientMessage, ModelsMessage, ServerMessage, StatusMessage, TuningMessage } from './types/protocol.ts';
 
 const PUBLIC = path.join(ROOT, 'public');
@@ -21,6 +25,7 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/speaker.js': ['speaker.js', 'text/javascript; charset=utf-8'],
   '/backlog.js': ['backlog.js', 'text/javascript; charset=utf-8'],
   '/order.js': ['order.js', 'text/javascript; charset=utf-8'],
+  '/calibrate.js': ['calibrate.js', 'text/javascript; charset=utf-8'],
   '/pcm-worklet.js': ['pcm-worklet.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   // The SENS themes (#77): the logo and the fonts, served from here so the app stays offline; the fonts' licences ship with them.
@@ -137,6 +142,52 @@ async function install(id: string) {
 
 const MB = 1024 * 1024;
 
+/** A meeting is being recorded: audio came on a connection, and Stop was not pressed since. */
+const recordingNow = () => [...sessions].some((s) => s.heard && !s.stopped && !s.closed);
+
+const sendJson = (res: http.ServerResponse, status: number, body: object, headers: http.OutgoingHttpHeaders = {}) =>
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache', ...headers }).end(JSON.stringify(body));
+
+/**
+ * POST /calibrate/recording (#83, phase 2a): the reading screens' recording (the body: 16 kHz mono Float32) and their
+ * marks (X-Marks: [{ id, start, end }]); ?mixed=1 when the mixed part was read, ?name= the person's name. Saved into the
+ * calibration folder for `npm run calibrate`; the answer says where, and the command. Refused from another website
+ * (403), while a meeting records (409, as POST /calibrate will be: the analysis needs the model), when it is longer
+ * than a calibration can be (413, before the body is read) and when the marks don't fit the script or the recording (400).
+ */
+function saveCalibration(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+  const refuse = ({ status, code, message }: Refusal) => {
+    const body: CalibrationRefusal = { error: code, message };
+    sendJson(res, status, body, { Connection: 'close' }); // what is left of the body is not read
+  };
+  if (!sameOrigin({ origin: req.headers.origin ?? '', req })) return refuse(new Refusal(403, 'forbidden', 'Only the app\'s own page can save a calibration.'));
+  if (recordingNow()) return refuse(new Refusal(409, 'busy', 'A meeting is being recorded. Stop it first.'));
+  const tooLarge = new Refusal(413, 'too-large', `A calibration recording lasts at most ${MAX_SECONDS / 60} minutes.`);
+  if (Number(req.headers['content-length']) > MAX_BYTES) return refuse(tooLarge);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  req.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size <= MAX_BYTES) chunks.push(chunk);
+    else if (!res.headersSent) refuse(tooLarge);
+  });
+  req.on('end', () => {
+    if (res.headersSent) return;
+    try {
+      const samples = samplesOf(Buffer.concat(chunks));
+      const mixed = url.searchParams.get('mixed') === '1';
+      const marks = checkMarks(req.headers['x-marks'] as string | undefined, { mixed, seconds: samples.length / SAMPLE_RATE });
+      const saved = saveRecording(config.calibrationDir, { samples, marks, mixed, name: url.searchParams.get('name') ?? '' });
+      console.log(`  Calibration recording saved: ${saved.wav} (${(samples.length / SAMPLE_RATE).toFixed(0)} s, ${marks.length} marks)`);
+      sendJson(res, 200, saved);
+    } catch (err: any) {
+      if (err instanceof Refusal) return refuse(err);
+      console.error(`Could not save the calibration recording: ${err.message}`);
+      refuse(new Refusal(500, 'failed', err.message));
+    }
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url as string, 'http://localhost'); // a request always has one
   // What the server's memory is made of, for the stress tests (#48): V8's heap, the memory V8 tracks outside it (audio
@@ -149,6 +200,12 @@ const server = http.createServer((req, res) => {
       .end(JSON.stringify({ rss: mb(rss), heapTotal: mb(heapTotal), heapUsed: mb(heapUsed), external: mb(external), arrayBuffers: mb(arrayBuffers) }));
     return;
   }
+  // The reading screens of a speaker's calibration (/?calibrate, #83): the script they read out, and where they save.
+  if (req.method === 'GET' && url.pathname === '/calibrate/script') {
+    const body: ScriptResponse = { items: calibrationScript({ mixed: url.searchParams.get('mixed') === '1' }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC };
+    return sendJson(res, 200, body);
+  }
+  if (req.method === 'POST' && url.pathname === '/calibrate/recording') return saveCalibration(req, res, url);
   const entry = STATIC[url.pathname];
   if (req.method !== 'GET' || !entry) {
     res.writeHead(404).end('Not found');

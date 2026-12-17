@@ -48,6 +48,8 @@ export interface Config {
   inDocker: boolean;
   transcriptsDir: string;
   settingsFile: string;
+  /** Where the reading screens' recordings and marks are saved (POST /calibrate/recording, #83). */
+  calibrationDir: string;
   defaultModel: string;
   /** Download the starting model when it is missing (the desktop app's first run). */
   autoInstall: boolean;

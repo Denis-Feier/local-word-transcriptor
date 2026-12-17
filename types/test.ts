@@ -27,6 +27,8 @@ export interface TestServer {
   log(): string;
   transcripts: string;
   settingsFile: string;
+  /** Where its calibration recordings go (CALIBRATION_DIR), inside `dir`. */
+  calibration: string;
   stop(): Promise<void>;
 }
 
@@ -75,11 +77,25 @@ export interface FakeElevenLabs {
   close(): Promise<unknown>;
 }
 
+/** A request to the stand-in server's POST /calibrate/recording, as it came (#83). */
+export interface FakeCalibrationPost {
+  /** The query: mixed, name. */
+  query: Record<string, string>;
+  headers: import('node:http').IncomingHttpHeaders;
+  body: Buffer;
+}
+
 /** fakeServer(): serves the page and sends it whatever a test wants. */
 export interface FakeServer {
   url: string;
   /** To the newest connection; anything a test wants the page to get, a real message or not. */
   send(msg: object): void;
+  /** WebSocket connections the page opened so far. */
+  connections(): number;
+  /** Every POST /calibrate/recording, in order. */
+  posts: FakeCalibrationPost[];
+  /** The answers to the next POSTs, first first; with none left, 200 and a SavedRecording. */
+  answers: { status: number; body: object }[];
   close(): Promise<unknown>;
 }
 

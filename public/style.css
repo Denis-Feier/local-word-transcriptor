@@ -884,3 +884,126 @@ html[data-theme^="sens"] .theme-tiles .tile {
 .tile[data-set-theme="sens-dark"] .tp-line { background: #E9F1EA; }
 .tile[data-set-theme="sens-light"] .tile-prev { background: #FAF7F0; }
 .tile[data-set-theme="sens-light"] .tp-line { background: #0A1F10; }
+
+/* ---------- a speaker's calibration (/?calibrate, #83): the reading screens ----------
+ * The view replaces <main> under the header (body.calibrating), like a page of its own. Tokens only, so it follows the
+ * four themes; the design's boards (issue #83) show every screen in each of them.
+ */
+
+body.calibrating { display: flex; flex-direction: column; min-height: 100vh; }
+body.calibrating > main,
+body.calibrating .bar .status { display: none; }
+.cal[hidden] { display: none; }
+
+.cal {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 max(16px, calc((100% - 868px) / 2)) 14px;
+}
+
+/* Who is calibrated, on which mic, and the parts of the script. */
+.cal-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; padding: 16px 0 12px; }
+.cal-who { flex: 1 1 160px; min-width: 0; display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
+.cal-who .cal-mic { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal-who .cal-mic::before { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.cal-who strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: var(--display-weight) 20px/1.2 var(--font-display); letter-spacing: var(--display-tracking); text-transform: var(--display-case); }
+.cal-mic { display: inline-flex; align-items: center; gap: 6px; }
+.cal-mic::before { content: ""; width: 8px; height: 8px; border-radius: var(--radius-dot); background: var(--mic, var(--muted)); }
+.cal-steps { flex: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.cal-steps li { display: flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: 13px; color: var(--muted); border: var(--control-line) solid var(--border); border-radius: var(--radius-control); }
+.cal-steps li.done { color: var(--text); }
+.cal-steps li.done::before { content: "✓"; color: var(--ok); font-weight: 700; }
+.cal-steps li[aria-current="step"] { color: var(--accent-text); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+.cal-progress { height: 4px; border-radius: var(--radius-control); background: var(--border); overflow: hidden; }
+.cal-progress > span { display: block; height: 100%; background: var(--accent); transition: width 200ms linear; }
+
+/* The middle: one thing at a time, large enough to read from a chair. */
+.cal-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 20px 0; text-align: center; }
+.cal-count { margin: 0; font-size: 15px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cal-sentence { margin: 0; max-width: 20em; font-size: 44px; line-height: 1.28; font-weight: 500; text-wrap: balance; overflow-wrap: anywhere; }
+.cal-sentence.short { font-size: 76px; font-weight: 600; }
+.cal-sentence.prompt { font-size: 38px; }
+.cal-hint { margin: 0; max-width: 38em; font-size: 17px; color: var(--muted); }
+.cal-hint.cal-then { font-size: 15px; }
+.cal-big { margin: 0; font: var(--display-weight) 112px/1 var(--font-display); color: var(--accent); font-variant-numeric: tabular-nums; }
+.cal-title { margin: 0; font: var(--display-weight) 30px/1.2 var(--font-display); letter-spacing: var(--display-tracking); text-transform: var(--display-case); }
+.cal-lang { display: inline-block; margin-bottom: -8px; padding: 2px 10px; font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); border-radius: var(--radius-control); }
+
+/* The bottom: the mic's meter with what the page hears, and the actions with their keys. */
+.cal-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; padding: 14px 0 6px; border-top: 1px solid var(--border); }
+.cal-listen { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 12px; font-size: 15px; color: var(--muted); }
+.cal-listen .meter { flex: 0 1 220px; min-width: 96px; height: 10px; }
+.cal-listen .meter-fill,
+.cal-miccheck .meter-fill { background: var(--mic, var(--muted)); }
+.cal-listen[data-state="speech"] .cal-state { color: var(--accent); font-weight: 600; }
+.cal-listen[data-state="done"] .cal-state { color: var(--ok); font-weight: 600; }
+.cal-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cal-actions button { min-height: 40px; }
+.cal button kbd { margin-left: 8px; padding: 0 4px; font-size: 11px; border-color: currentColor; }
+.cal-say { font-size: 14px; color: var(--muted); }
+.cal-privacy { display: flex; align-items: center; gap: 8px; margin: 0; padding-top: 4px; font-size: 13px; color: var(--faint); }
+.cal-privacy svg { flex: none; width: 14px; height: 14px; }
+
+/* Cards: before you start, the files saved. */
+.cal-card { width: min(780px, 100%); display: flex; flex-direction: column; gap: 16px; padding: 24px 28px; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.cal-lead { margin: 0; font-size: 16px; color: var(--muted); }
+.cal-label { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.cal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
+.cal-field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; }
+.cal-field .hint { font-size: 13px; font-weight: 400; color: var(--muted); }
+/* Fields in the view outline in --muted (3:1 or more in every theme), stronger than the header's selects. */
+.cal input[type="text"], .cal select { font: inherit; font-size: 16px; font-weight: 400; color: var(--text); background: var(--surface); border: var(--control-line) solid var(--muted); border-radius: var(--radius-field); padding: 8px 10px; max-width: none; }
+.cal-seg { display: inline-flex; gap: 2px; padding: 2px; border: var(--control-line) solid var(--muted); border-radius: var(--radius-control); }
+.cal-seg button { padding: 5px 14px; font-size: 13px; color: var(--muted); background: transparent; border: 0; }
+.cal-seg button[aria-checked="true"] { color: var(--accent-text); background: var(--accent); font-weight: 600; }
+.cal-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.cal-buttons.cal-between { justify-content: space-between; }
+.cal-tips { margin: 0; padding-left: 20px; font-size: 14px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.cal-code { margin: 0; padding: 10px 12px; font: 14px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); background: var(--bg); border-radius: var(--radius); user-select: all; }
+
+/* The mic check: a live meter and one line of what it shows. */
+.cal-miccheck { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 12px 14px; background: var(--bg); border-radius: var(--radius); }
+.cal-miccheck .meter { width: 200px; height: 10px; }
+.cal-status { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.cal-status svg { flex: none; width: 18px; height: 18px; }
+.cal .is-ok { color: var(--ok); }
+.cal .is-warn { color: var(--warn); }
+.cal .is-bad { color: var(--bad); }
+
+/* A message: the border and icon in the state's colour, the words in the text colour. */
+.cal-banner { width: min(780px, 100%); display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 12px; padding: 14px 16px; text-align: left; font-size: 15px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.cal-banner > svg { width: 22px; height: 22px; grid-row: span 4; }
+.cal-banner strong { font-size: 16px; color: var(--text); }
+.cal-banner p { margin: 0; color: var(--muted); }
+.cal-banner .cal-buttons { margin-top: 8px; }
+.cal-banner.is-warn { border-color: var(--warn); }
+.cal-banner.is-bad { border-color: var(--bad); }
+.cal-banner.is-ok { border-color: var(--ok); }
+.cal-card > .cal-banner { width: 100%; }
+
+/* SENS: mono caps for counts and labels, square marks, 1.5 px lines, section labels as in the drawer. */
+html[data-theme^="sens"] .cal-steps li { padding: 4px 10px; font: 500 11.5px/1.5 var(--font-mono); letter-spacing: 0.1em; text-transform: uppercase; }
+html[data-theme^="sens"] .cal-count,
+html[data-theme^="sens"] .cal-lang { font: 500 13px/1.4 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; }
+html[data-theme^="sens"] .cal-sentence { font-weight: 400; }
+html[data-theme^="sens"] .cal-sentence.short { font-weight: 600; }
+html[data-theme^="sens"] .cal-card,
+html[data-theme^="sens"] .cal-banner { border-width: 1.5px; }
+html[data-theme^="sens"] .cal-label { display: flex; align-items: center; gap: 10px; font: 500 12px/1 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--text); }
+html[data-theme^="sens"] .cal-label::before { content: ""; flex: none; width: 10px; height: 10px; background: var(--header-rule); }
+html[data-theme^="sens"] .cal-card > .cal-label::after { content: ""; flex: 1; height: 1.5px; background: var(--text); opacity: 0.85; }
+html[data-theme="sens-light"] .cal-label::before { box-shadow: inset 0 0 0 1px rgba(10, 31, 16, 0.25); }
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-progress > span { transition: none; }
+}
+
+@media (max-width: 600px) {
+  .cal-sentence { font-size: 30px; }
+  .cal-sentence.short { font-size: 52px; }
+  .cal-big { font-size: 80px; }
+  .cal-grid { grid-template-columns: minmax(0, 1fr); }
+  .cal-card { padding: 18px 16px; }
+}
