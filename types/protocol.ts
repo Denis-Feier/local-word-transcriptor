@@ -220,6 +220,8 @@ export interface CaptionRow {
   key: number;
   text: string;
   mic: number | null;
+  /** The speaker's name, shown before the sentence (#78); none today. */
+  who?: string;
 }
 
 /** What the projector view and the caption windows show (web/app.ts snapshot(), web/stage.ts update()). */

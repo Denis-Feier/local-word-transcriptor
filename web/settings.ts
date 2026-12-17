@@ -1,7 +1,7 @@
-// Settings panel: speech detection (applied live on the server, shared by all windows) and
-// projector display (stored in this browser).
-import { SIZE, THEMES, loadPrefs } from './stage.js';
-import type { SettingsPanel, StagePrefs, Theme } from '../types/page.ts';
+// Settings panel: the theme (theme.ts wires its tiles), speech detection (applied live on the server, shared by all
+// windows) and projector display (stored in this browser).
+import { SIZE, loadPrefs } from './stage.js';
+import type { SettingsPanel, StagePrefs } from '../types/page.ts';
 import type { TuningKey, TuningRanges } from '../types/config.ts';
 import type { ClientMessage, TuningMessage } from '../types/protocol.ts';
 import type { DetectorName } from '../types/audio.ts';
@@ -114,17 +114,14 @@ export function createSettings(root: HTMLElement, { send, onDisplayPrefs, onOpen
   const size: HTMLInputElement = $('#displaySize');
   const sizeOut = $('#displaySizeOut');
   const lines: HTMLSelectElement = $('#displayLines');
-  const theme: HTMLSelectElement = $('#displayTheme');
   Object.assign(size, { min: SIZE.min, max: SIZE.max, step: SIZE.step });
   for (let n = 1; n <= 5; n++) lines.add(new Option(String(n), String(n)));
-  for (const [value, label] of Object.entries(THEMES)) theme.add(new Option(label, value));
 
   function refreshDisplay() {
     const prefs = loadPrefs();
     size.value = String(prefs.size);
     sizeOut.textContent = `${prefs.size}`;
     lines.value = String(prefs.lines);
-    theme.value = prefs.theme;
   }
 
   size.addEventListener('input', () => {
@@ -132,7 +129,6 @@ export function createSettings(root: HTMLElement, { send, onDisplayPrefs, onOpen
     onDisplayPrefs({ size: Number(size.value) });
   });
   lines.addEventListener('change', () => onDisplayPrefs({ lines: Number(lines.value) }));
-  theme.addEventListener('change', () => onDisplayPrefs({ theme: theme.value as Theme })); // its options are THEMES
   $('#openDisplay').addEventListener('click', onOpenDisplay);
   $('#tuningReset').addEventListener('click', () => send({ type: 'tuning', reset: true }));
   $('#settingsClose').addEventListener('click', () => close());

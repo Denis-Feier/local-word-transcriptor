@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { ROOT, typedValue } from './helpers.ts';
+import { ROOT, publicFiles, typedValue } from './helpers.ts';
 import { staleWebFiles } from '../scripts/build-web.ts';
 import type { SuiteResult, TestCase } from '../types/test.ts';
 
@@ -132,7 +132,11 @@ function staticChecks() {
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const packaged = pkg.build.files;
-  check('STATIC-02', 'the installers include server.ts, lib/, public/ and web/', ['server.ts', 'lib/**', 'public/**', 'web/**', 'desktop/main.ts'].every((p) => packaged.includes(p)), packaged.join(' '));
+  // Every page file goes into the installers, the fonts in public/fonts/ too: none is left out by an exclusion (!…).
+  const excluded = publicFiles().map((f) => `public/${f}`).filter((f) => packaged.some((p: string) => p.startsWith('!') && path.matchesGlob(f, p.slice(1))));
+  check('STATIC-02', 'the installers include server.ts, lib/, public/ (with its fonts) and web/',
+    ['server.ts', 'lib/**', 'public/**', 'web/**', 'desktop/main.ts'].every((p) => packaged.includes(p)) && !excluded.length,
+    excluded.length ? `left out by an exclusion: ${excluded.join(', ')}` : packaged.join(' '));
 
   // Plug and play: scripts/bundle.ts gathers the default model, the voice detector and (Windows) the Visual C++ runtime
   // before electron-builder runs, the installers carry them, and the desktop app reads the models from its resources.
@@ -162,7 +166,7 @@ function staticChecks() {
 
   // The server serves only the page files it lists; a new one left out breaks the page without an error.
   const served = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
-  const unserved = fs.readdirSync(path.join(ROOT, 'public')).filter((f) => f !== 'index.html' && !served.includes(`'/${f}': ['${f}'`));
+  const unserved = publicFiles().filter((f) => f !== 'index.html' && !served.includes(`'/${f}': ['${f}'`)); // fonts/ too
   check('STATIC-04', 'the server serves every file in public/', unserved.length === 0, unserved.join(', ') || 'all listed in server.ts');
 
   // The types (docs/typescript-migration.md): every project passes tsc without emitting: the server side (tsconfig.json:

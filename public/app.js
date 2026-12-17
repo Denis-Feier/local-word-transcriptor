@@ -1,4 +1,5 @@
 import { createStage } from './stage.js';
+import { initTheme } from './theme.js';
 import { createSettings } from './settings.js';
 import { listInputs, openCapture } from './mics.js';
 import { canChooseOutput, listOutputs, openSpeaker } from './speaker.js';
@@ -867,6 +868,7 @@ function flash(button, label) {
 }
 // ---------- startup ----------
 function initMain() {
+    initTheme();
     settings = createSettings($('settings'), {
         send,
         onDisplayPrefs: (patch) => stage.setPrefs(patch),
@@ -940,6 +942,7 @@ function initMain() {
 function initDisplay() {
     document.body.classList.add('display-only');
     document.title = 'Captions';
+    initTheme(); // after display-only: the window takes the projector's colour
     const empty = { finals: [], partials: [], recording: false, speaking: false };
     stage = createStage($('stage'));
     stage.show({ fullscreen: false }); // full screen needs a click or key press in this window: F or double-click

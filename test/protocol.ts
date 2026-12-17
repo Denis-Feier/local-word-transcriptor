@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
-import { ROOT, SR, startServer, speakers, sleep, suite, fakeElevenLabs } from './helpers.ts';
+import { ROOT, SR, startServer, speakers, sleep, suite, fakeElevenLabs, pageRoutes, publicFiles } from './helpers.ts';
 import { fmtTime } from '../lib/session.ts';
 import type { TestServer } from '../types/test.ts';
 
@@ -51,14 +51,13 @@ async function connect(server: TestServer, { mono = false }: { mono?: boolean } 
 const server = await startServer();
 try {
   // ---------- static files ----------
-  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
-  const routes = [...serverSrc.matchAll(/'(\/[\w.-]*)': \['([\w.-]+)', '([^']+)'\]/g)].map(([, route, file, type]) => ({ route, file, type }));
+  const routes = pageRoutes();
   const results = await Promise.all(routes.map(async (r) => {
     const res = await fetch(server.url + r.route);
     return res.status === 200 && res.headers.get('content-type') === r.type;
   }));
   t.check('PROT-STATIC-01', 'every page file is served with its content type', results.every(Boolean) && routes.length >= 7, `${routes.length} routes`);
-  const unserved = fs.readdirSync(path.join(ROOT, 'public')).filter((f) => !routes.some((r) => r.file === f));
+  const unserved = publicFiles().filter((f) => !routes.some((r) => r.file === f)); // fonts/ too
   t.check('PROT-STATIC-02', 'every file in public/ has a route in server.ts', unserved.length === 0, unserved.join(', '));
   const [missing, post] = await Promise.all([fetch(`${server.url}/nope.js`), fetch(`${server.url}/`, { method: 'POST' })]);
   t.check('PROT-STATIC-03', 'unknown paths and non-GET requests get 404', missing.status === 404 && post.status === 404);
