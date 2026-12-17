@@ -4,16 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Live Transcriber</title>
+  <script>
+    // The theme before the first paint, by the rule of web/theme.ts (which keeps it up to date): the one chosen in this
+    // browser, else Simple dark or Simple light as the system's appearance is.
+    (() => {
+      let theme = null;
+      try {
+        theme = JSON.parse(localStorage.getItem('theme'));
+      } catch {}
+      document.documentElement.dataset.theme = /^(simple|sens)-(dark|light)$/.test(theme) ? theme
+        : matchMedia('(prefers-color-scheme: light)').matches ? 'simple-light' : 'simple-dark';
+    })();
+  </script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="bar">
     <div class="brand">
+      <span class="logo" role="img" aria-label="SENS"></span>
+      <span class="logo-sep" aria-hidden="true"></span>
       <h1>Live Transcriber</h1>
       <span class="tag" id="lang">RO</span>
     </div>
-    <div class="status" id="status" data-state="loading">
-      <span class="dot"></span><span id="statusText">Connecting…</span>
+    <div class="bar-end">
+      <div class="status" id="status" data-state="loading">
+        <span class="dot"></span><span id="statusText">Connecting…</span>
+      </div>
+      <div class="theme-pick" role="radiogroup" aria-label="Theme">
+        <button type="button" class="sw" data-set-theme="simple-dark" role="radio" aria-label="Simple dark" title="Simple dark"></button>
+        <button type="button" class="sw" data-set-theme="simple-light" role="radio" aria-label="Simple light" title="Simple light"></button>
+        <button type="button" class="sw" data-set-theme="sens-dark" role="radio" aria-label="SENS dark" title="SENS dark"></button>
+        <button type="button" class="sw" data-set-theme="sens-light" role="radio" aria-label="SENS light" title="SENS light"></button>
+      </div>
     </div>
   </header>
 
@@ -72,17 +94,29 @@
 
   <!-- Projector view: large captions, centred. Also the whole page of the caption window (/?display). -->
   <div class="stage" id="stage" hidden>
-    <div class="stage-frame">
-      <div class="stage-lines" aria-live="polite"></div>
+    <div class="stage-main">
+      <div class="stage-frame">
+        <div class="stage-lines" aria-live="polite"></div>
+      </div>
+      <p class="stage-hint" hidden><span class="logo" role="img" aria-label="SENS"></span><span class="stage-hint-text"></span></p>
+      <span class="stage-status" aria-hidden="true"></span>
     </div>
-    <p class="stage-hint" hidden></p>
-    <span class="stage-status" aria-hidden="true"></span>
+    <!-- SENS themes: the band under the captions; it holds the live light, so the corner light goes. -->
+    <footer class="stage-brand">
+      <span class="stage-live"><span class="stage-light" aria-hidden="true"></span>Live captions</span>
+      <span class="stage-powered">Powered by <span class="logo" role="img" aria-label="SENS"></span></span>
+    </footer>
     <div class="stage-toolbar" role="toolbar" aria-label="Projector controls">
       <button data-action="toggle" class="primary">Start</button>
       <button data-action="smaller" aria-label="Smaller text" title="Smaller text (−)">A−</button>
       <button data-action="bigger" aria-label="Larger text" title="Larger text (+)">A+</button>
       <button data-action="lines" title="Number of sentences shown (L)">3 lines</button>
-      <button data-action="theme" title="Colours (T)">White on black</button>
+      <div class="theme-pick" role="radiogroup" aria-label="Theme (T)">
+        <button type="button" class="sw" data-set-theme="simple-dark" role="radio" aria-label="Simple dark" title="Simple dark"></button>
+        <button type="button" class="sw" data-set-theme="simple-light" role="radio" aria-label="Simple light" title="Simple light"></button>
+        <button type="button" class="sw" data-set-theme="sens-dark" role="radio" aria-label="SENS dark" title="SENS dark"></button>
+        <button type="button" class="sw" data-set-theme="sens-light" role="radio" aria-label="SENS light" title="SENS light"></button>
+      </div>
       <button data-action="settings">Settings</button>
       <button data-action="fullscreen" title="Full screen (F, or double-click)">Full screen</button>
       <button data-action="close" title="Back to the transcript (Esc)">Exit</button>
@@ -94,6 +128,33 @@
       <h2 id="settingsTitle">Settings</h2>
       <button class="ghost" id="settingsClose" aria-label="Close settings">Close</button>
     </div>
+
+    <section class="drawer-section">
+      <h3>Theme</h3>
+      <div class="theme-tiles" role="radiogroup" aria-label="Theme">
+        <button type="button" class="tile" data-set-theme="simple-dark" role="radio">
+          <span class="tile-prev" aria-hidden="true"><span class="tp-bar"></span><span class="tp-btn"></span><span class="tp-line"></span></span>
+          <span class="tile-name">Simple dark</span>
+        </button>
+        <button type="button" class="tile" data-set-theme="simple-light" role="radio">
+          <span class="tile-prev" aria-hidden="true"><span class="tp-bar"></span><span class="tp-btn"></span><span class="tp-line"></span></span>
+          <span class="tile-name">Simple light</span>
+        </button>
+        <button type="button" class="tile" data-set-theme="sens-dark" role="radio">
+          <span class="tile-prev" aria-hidden="true"><span class="tp-bar"></span><span class="tp-btn"></span><span class="tp-line"></span></span>
+          <span class="tile-name">SENS dark</span>
+        </button>
+        <button type="button" class="tile" data-set-theme="sens-light" role="radio">
+          <span class="tile-prev" aria-hidden="true"><span class="tp-bar"></span><span class="tp-btn"></span><span class="tp-line"></span></span>
+          <span class="tile-name">SENS light</span>
+        </button>
+      </div>
+      <p class="drawer-note">
+        One theme for this window and the projector. Switch it any time here, with the swatches in the header or the
+        projector toolbar, or with <kbd>T</kbd> in the projector. Until you choose one, it follows the computer's
+        appearance: Simple dark or Simple light.
+      </p>
+    </section>
 
     <section class="drawer-section">
       <h3>Speech detection</h3>
@@ -111,14 +172,13 @@
       </div>
       <div class="setting-row">
         <label class="field"><span>Sentences shown</span><select id="displayLines"></select></label>
-        <label class="field"><span>Colours</span><select id="displayTheme"></select></label>
       </div>
       <button class="ghost" id="openDisplay">Open caption window</button>
       <p class="drawer-note">
         If the projector is a second screen: open the caption window, drag it onto the projector and press F.
         This window keeps the controls, so the audience only sees the captions.
       </p>
-      <p class="drawer-note">In the projector view: <kbd>+</kbd> <kbd>−</kbd> text size, <kbd>L</kbd> sentences, <kbd>T</kbd> colours, <kbd>F</kbd> full screen, <kbd>Esc</kbd> back.</p>
+      <p class="drawer-note">In the projector view: <kbd>+</kbd> <kbd>−</kbd> text size, <kbd>L</kbd> sentences, <kbd>T</kbd> theme, <kbd>F</kbd> full screen, <kbd>Esc</kbd> back.</p>
     </section>
   </aside>
 

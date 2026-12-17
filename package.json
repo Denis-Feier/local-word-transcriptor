@@ -63,6 +63,7 @@
       "public/**",
       "web/**",
       "desktop/main.ts",
+      "desktop/port.ts",
       "docs/manual/*.pdf",
       "!**/*.md",
       "!node_modules/@elevenlabs/elevenlabs-js/dist/**"

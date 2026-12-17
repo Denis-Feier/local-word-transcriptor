@@ -1,44 +1,239 @@
+/*
+ * Four themes on <html data-theme> (web/theme.ts sets it, and an inline script in index.html before the first paint):
+ * simple-dark, simple-light, sens-dark and sens-light. Everything below reads the tokens, the projector included.
+ *
+ * Tokens (#77; new screens use these, not colours of their own):
+ *   ground and text   --bg (page), --surface (cards, drawer, fields), --text, --muted (labels), --faint (timestamps,
+ *                     notes), --partial (live text), --border (hairlines, meter track)
+ *   controls          --control-border, --control-line (outline width), --primary-bg / --primary-fg (Start, the main
+ *                     action), --hover-bg / --hover-fg (a ghost button's hover; transparent: the outline darkens)
+ *   accent            --accent (focus ring, sliders, values, "speech") and --accent-text (text on it)
+ *   states            --ok, --warn, --bad; --mic-1 … --mic-4 (one colour per mic, the same in every theme)
+ *   header            --header-bg, --header-fg, --header-muted, --header-rule (the line under it)
+ *   shape             --radius (cards, banners), --radius-control (buttons, chips, meters), --radius-field (selects),
+ *                     --radius-dot (lights, dots, swatches)
+ *   type              --font-ui, --font-display (buttons, headings, names) with --display-case, --display-tracking
+ *                     and --display-weight, --font-mono (times, values, keys), --font-caption (projector)
+ *   projector         --stage-bg, --stage-fg, --stage-dim, --stage-accent, --stage-ok, --stage-mic-1 … -4,
+ *                     --toolbar-bg, --toolbar-fg, --toolbar-line
+ * The values and their contrast checks: the design canvas linked from issue #77; UNIT-THEME-02 checks the pairs.
+ */
+
+/* ---------- fonts (SENS themes only; offline, latin + latin-ext: ă ș ț are only in latin-ext) ---------- */
+
+@font-face { font-family: "Oswald"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/oswald-latin-ext-500-normal.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "Oswald"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/oswald-latin-500-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "League Spartan"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/league-spartan-latin-ext-400-normal.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "League Spartan"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/league-spartan-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "League Spartan"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/league-spartan-latin-ext-600-normal.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "League Spartan"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/league-spartan-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/jetbrains-mono-latin-ext-400-normal.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/jetbrains-mono-latin-ext-500-normal.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/jetbrains-mono-latin-500-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+
+/* ---------- tokens ---------- */
+
+/* Shape and type of the Simple themes, which the SENS themes override. */
 :root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  --font-display: var(--font-ui);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-caption: "Atkinson Hyperlegible", -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  --display-case: none;
+  --display-tracking: normal;
+  --display-weight: 600;
+  --radius: 12px;
+  --radius-control: 999px;
+  --radius-field: 8px;
+  --radius-dot: 50%;
+  --control-line: 1px;
+  --header-rule: transparent;
+  --header-muted: var(--muted);
+  --hover-bg: transparent;
+  --hover-fg: var(--text);
+}
+
+/* Simple dark: today's dark look, also before any theme is set. */
+:root:not([data-theme]),
+html[data-theme="simple-dark"] {
+  color-scheme: dark;
+  --bg: #141412;
+  --surface: #1d1c1a;
+  --text: #ecebe7;
+  --muted: #a19d95;
+  --faint: #8a857c;
+  --partial: #8f8a81;
+  --border: #2f2d2a;
+  --control-border: var(--border);
+  --accent: #f97316;
+  --accent-text: #1a0d02;
+  --primary-bg: var(--accent);
+  --primary-fg: var(--accent-text);
+  --header-bg: var(--bg);
+  --header-fg: var(--text);
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --mic-1: #60a5fa;
+  --mic-2: #fb923c;
+  --mic-3: #34d399;
+  --mic-4: #c084fc;
+  --shadow: -12px 0 40px rgba(0, 0, 0, 0.25);
+  --stage-bg: #000000;
+  --stage-fg: #ffffff;
+  --stage-dim: rgba(255, 255, 255, 0.62);
+  --stage-accent: #f97316;
+  --stage-ok: #4ade80;
+  --toolbar-bg: rgba(28, 28, 28, 0.88);
+  --toolbar-fg: #ffffff;
+  --toolbar-line: rgba(255, 255, 255, 0.28);
+}
+
+/* Simple light: today's light look. */
+html[data-theme="simple-light"] {
+  color-scheme: light;
   --bg: #f6f5f2;
   --surface: #ffffff;
   --text: #1c1b19;
   --muted: #6f6b64;
-  --faint: #a8a39a;
+  --faint: #736e68;
+  --partial: #77726a;
   --border: #e4e1da;
+  --control-border: var(--border);
   --accent: #c2410c;
   --accent-text: #ffffff;
+  --primary-bg: var(--accent);
+  --primary-fg: var(--accent-text);
+  --header-bg: var(--bg);
+  --header-fg: var(--text);
   --ok: #15803d;
   --warn: #b45309;
   --bad: #b91c1c;
-  --partial: #8a857c;
-  /* One colour per mic (Mic 1, Mic 2, …), told apart also with colour blindness. */
   --mic-1: #1d4ed8;
   --mic-2: #b45309;
   --mic-3: #047857;
   --mic-4: #7e22ce;
-  --radius: 12px;
-  color-scheme: light dark;
+  --shadow: -12px 0 40px rgba(0, 0, 0, 0.25);
+  --stage-bg: #ffffff;
+  --stage-fg: #111111;
+  --stage-dim: rgba(17, 17, 17, 0.58);
+  --stage-accent: #c2410c;
+  --stage-ok: #15803d;
+  --toolbar-bg: rgba(255, 255, 255, 0.94);
+  --toolbar-fg: #1c1b19;
+  --toolbar-line: rgba(28, 27, 25, 0.2);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #141412;
-    --surface: #1d1c1a;
-    --text: #ecebe7;
-    --muted: #a19d95;
-    --faint: #6b675f;
-    --border: #2f2d2a;
-    --accent: #f97316;
-    --accent-text: #1a0d02;
-    --ok: #4ade80;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --partial: #8f8a81;
-    --mic-1: #60a5fa;
-    --mic-2: #fb923c;
-    --mic-3: #34d399;
-    --mic-4: #c084fc;
-  }
+/* Both SENS themes: the site's type, square corners, 1.5 px lines, a deep-green header with a lime rule. */
+html[data-theme^="sens"] {
+  --font-ui: "League Spartan", Inter, system-ui, sans-serif;
+  --font-display: "Oswald", "Arial Narrow", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --display-case: uppercase;
+  --display-tracking: 0.1em;
+  --display-weight: 500;
+  --radius: 0;
+  --radius-control: 0;
+  --radius-field: 0;
+  --radius-dot: 0;
+  --control-line: 1.5px;
+  --primary-bg: #91FF00;
+  --primary-fg: #0A1F10;
+  --header-bg: #0C5118;
+  --header-fg: #F5F1E8;
+  --header-muted: #C4D0C2;
+  --header-rule: #91FF00;
+}
+
+html[data-theme="sens-dark"] {
+  color-scheme: dark;
+  --bg: #0E1512;
+  --surface: #1C2721;
+  --text: #E9F1EA;
+  --muted: #A9BBAE;
+  --faint: #8A988D;
+  --partial: #829287;
+  --border: #2C3530;
+  --control-border: #E9F1EA;
+  --accent: #91FF00;
+  --accent-text: #0A1F10;
+  --hover-bg: #E9F1EA;
+  --hover-fg: #0A1F10;
+  --ok: #91FF00;
+  --warn: #FBBF24;
+  --bad: #FF7A7A;
+  --mic-1: #60a5fa;
+  --mic-2: #fb923c;
+  --mic-3: #34d399;
+  --mic-4: #c084fc;
+  --shadow: -12px 0 32px rgba(0, 0, 0, 0.5);
+  --stage-bg: #000000; /* black, like Simple dark: the deep green is the band */
+  --stage-fg: #F5F1E8;
+  --stage-dim: rgba(245, 241, 232, 0.66);
+  --stage-accent: #91FF00;
+  --stage-ok: #91FF00;
+  --toolbar-bg: rgba(14, 21, 18, 0.92);
+  --toolbar-fg: #E9F1EA;
+  --toolbar-line: rgba(233, 241, 234, 0.4);
+}
+
+/* SENS light: lime is a fill only on paper (1.2:1 as text or a ring), so the accent is deep green. */
+html[data-theme="sens-light"] {
+  color-scheme: light;
+  --bg: #FAF7F0;
+  --surface: #FFFFFF;
+  --text: #0A1F10;
+  --muted: #44544A;
+  --faint: #66706A;
+  --partial: #68736A;
+  --border: #D6DED0;
+  --control-border: #0A1F10;
+  --accent: #0C5118;
+  --accent-text: #F5F1E8;
+  --hover-bg: #0A1F10;
+  --hover-fg: #91FF00;
+  --ok: #0C5118;
+  --warn: #B45309;
+  --bad: #DC2626;
+  --mic-1: #1d4ed8;
+  --mic-2: #b45309;
+  --mic-3: #047857;
+  --mic-4: #7e22ce;
+  --shadow: -12px 0 32px rgba(10, 31, 16, 0.14);
+  --stage-bg: #FAF7F0;
+  --stage-fg: #0A1F10;
+  --stage-dim: rgba(10, 31, 16, 0.58);
+  --stage-accent: #0C5118;
+  --stage-ok: #0C5118;
+  --toolbar-bg: rgba(250, 247, 240, 0.95);
+  --toolbar-fg: #0A1F10;
+  --toolbar-line: rgba(10, 31, 16, 0.45);
+}
+
+/* Speaker colours on the projector: one set for the dark stages, one for the light. Only with two or more mics. */
+:root:not([data-theme]),
+html[data-theme="simple-dark"],
+html[data-theme="sens-dark"] {
+  --stage-mic-1: #93c5fd;
+  --stage-mic-2: #fdba74;
+  --stage-mic-3: #6ee7b7;
+  --stage-mic-4: #d8b4fe;
+}
+html[data-theme="simple-light"],
+html[data-theme="sens-light"] {
+  --stage-mic-1: #1d4ed8;
+  --stage-mic-2: #b45309;
+  --stage-mic-3: #047857;
+  --stage-mic-4: #7e22ce;
+}
+
+/* The SENS header is deep green in both themes, so its status lights use the colours for a dark ground. */
+html[data-theme^="sens"] .bar {
+  --ok: #91FF00;
+  --warn: #FBBF24;
+  --bad: #FF7A7A;
+  --muted: var(--header-muted);
 }
 
 [data-mic="1"] { --mic: var(--mic-1); }
@@ -46,39 +241,70 @@
 [data-mic="3"] { --mic: var(--mic-3); }
 [data-mic="4"] { --mic: var(--mic-4); }
 
+/* ---------- page ---------- */
+
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  font: 16px/1.5 var(--font-ui);
 }
+html[data-theme^="sens"] body { letter-spacing: 0.005em; }
 
+/* The header spans the window (the SENS band); its content lines up with main's 900 px column. */
 .bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  max-width: 900px;
-  margin: 0 auto;
-  padding: 20px 16px 8px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 20px max(16px, calc((100% - 868px) / 2)) 8px;
+  background: var(--header-bg);
+  color: var(--header-fg);
+  border-bottom: 4px solid var(--header-rule);
 }
+html[data-theme^="sens"] .bar { padding-top: 12px; padding-bottom: 12px; margin-bottom: 12px; min-height: 68px; }
 
 .brand { display: flex; align-items: center; gap: 10px; }
 h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+html[data-theme^="sens"] h1 { font: 500 19px/1.5 var(--font-display); letter-spacing: 0.06em; text-transform: uppercase; }
+
+/* The SENS logo (public/logo.svg) in the colour of its text: white in the header and the band, lime or deep green on
+   the projector's waiting screen. Shown in the SENS themes only. */
+.logo {
+  display: none;
+  flex: none;
+  aspect-ratio: 1085 / 695;
+  background: currentColor;
+  -webkit-mask: url("/logo.svg") center / contain no-repeat;
+  mask: url("/logo.svg") center / contain no-repeat;
+}
+html[data-theme^="sens"] .logo { display: block; }
+.bar .logo { height: 40px; }
+.logo-sep { display: none; width: 1.5px; height: 28px; margin: 0 6px; background: rgba(245, 241, 232, 0.35); }
+html[data-theme^="sens"] .logo-sep { display: block; }
 
 .tag {
   font-size: 12px;
   font-weight: 600;
   padding: 2px 8px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   color: var(--muted);
 }
+html[data-theme^="sens"] .tag {
+  font: 500 12px/18px var(--font-display);
+  letter-spacing: 0.1em;
+  background: #91FF00;
+  border-color: #91FF00;
+  color: #0A1F10;
+}
 
+.bar-end { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 22px; }
 .status { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
-.status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.status .dot { flex: none; width: 8px; height: 8px; border-radius: var(--radius-dot); background: var(--faint); }
 .status[data-state="ready"] .dot { background: var(--ok); }
 .status[data-state="loading"] .dot { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
 .status[data-state="error"] .dot { background: var(--bad); }
@@ -95,36 +321,51 @@ main { max-width: 900px; margin: 0 auto; padding: 8px 16px 32px; }
 
 .spacer { flex: 1; }
 
+/* ---------- buttons ---------- */
+
 button {
   font: inherit;
   font-size: 14px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  border: var(--control-line) solid var(--control-border);
   background: var(--surface);
   color: var(--text);
   padding: 8px 16px;
   cursor: pointer;
 }
+html[data-theme^="sens"] button {
+  font: 500 13px/1.5 var(--font-display);
+  letter-spacing: var(--display-tracking);
+  text-transform: var(--display-case);
+}
+html[data-theme^="sens"] button.ghost { background: transparent; }
 button:disabled { opacity: 0.45; cursor: default; }
 button.ghost:not(:disabled):hover { border-color: var(--muted); }
+/* SENS: a ghost button inverts on hover, as on the site. */
+html[data-theme^="sens"] button.ghost:not(:disabled):hover { background: var(--hover-bg); border-color: var(--hover-bg); color: var(--hover-fg); }
 
 button.primary {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
+  color: var(--primary-fg);
   font-weight: 600;
   padding: 10px 22px;
 }
+html[data-theme^="sens"] button.primary { font-size: 15px; font-weight: 500; padding: 11px 24px; }
+html[data-theme^="sens"] button.primary:not(:disabled):hover { background: #0A1F10; border-color: #0A1F10; color: #91FF00; }
 button.primary .rec { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 button.primary.recording .rec { border-radius: 2px; }
+html[data-theme^="sens"] button.primary.recording .rec { border-radius: 0; animation: pulse 1.2s ease-in-out infinite; }
+
+/* ---------- mic meters ---------- */
 
 .meter {
   width: 120px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--border);
   overflow: hidden;
 }
@@ -133,6 +374,8 @@ button.primary.recording .rec { border-radius: 2px; }
 .speaking { font-size: 13px; color: var(--faint); min-width: 70px; }
 .speaking.on { color: var(--accent); font-weight: 600; }
 .speaking.off { color: var(--bad); }
+html[data-theme^="sens"] .speaking { font: 400 11.5px/1.4 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+html[data-theme^="sens"] .speaking.on { font-weight: 500; }
 
 /* One meter per mic. */
 .levels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
@@ -142,8 +385,15 @@ button.primary.recording .rec { border-radius: 2px; }
 .level[data-mic] .meter-fill { background: var(--mic); }
 .level[data-mic] .speaking.on { color: var(--mic); }
 .level .mute { font-size: 12px; padding: 3px 10px; }
+html[data-theme^="sens"] .level .mute { font-size: 11px; padding: 3px 9px; }
 .level.muted .mute { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+html[data-theme^="sens"] .level.muted .mute { font-weight: 500; } /* Oswald comes in 500 only */
 .level.muted .meter { opacity: 0.4; }
+
+/* Speaker names (Mic 1, Mic 2, …) in the display face. */
+html[data-theme^="sens"] .who { font: 500 13px/1.3 var(--font-display); letter-spacing: 0.08em; text-transform: uppercase; }
+
+/* ---------- settings row ---------- */
 
 .settings {
   display: flex;
@@ -165,7 +415,7 @@ button.primary.recording .rec { border-radius: 2px; }
   width: 8px;
   height: 8px;
   margin-right: 6px;
-  border-radius: 50%;
+  border-radius: var(--radius-dot);
   background: var(--mic);
   vertical-align: 1px;
 }
@@ -175,8 +425,8 @@ select {
   font-size: 14px;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: var(--control-line) solid var(--control-border);
+  border-radius: var(--radius-field);
   padding: 6px 8px;
   max-width: 300px;
 }
@@ -184,7 +434,26 @@ select {
 .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .check input { accent-color: var(--accent); margin: 0; }
 
+/* SENS sliders: a square thumb in the accent on a thin line, as the site's controls. */
+html[data-theme^="sens"] input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: linear-gradient(var(--control-border), var(--control-border)) center / 100% 1.5px no-repeat;
+}
+html[data-theme^="sens"] input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: var(--accent);
+  border: 1.5px solid var(--control-border);
+}
+html[data-theme^="sens"] input[type="range"]:disabled { opacity: 0.45; }
+
 .model-notes { flex-basis: 100%; margin: -4px 0 0; font-size: 13px; color: var(--faint); }
+
+/* ---------- banners ---------- */
 
 .behind {
   margin: 0 0 12px;
@@ -204,6 +473,10 @@ select {
   font-size: 14px;
   white-space: pre-wrap;
 }
+html[data-theme^="sens"] .behind,
+html[data-theme^="sens"] .error { border-width: 1.5px; }
+
+/* ---------- transcript ---------- */
 
 .transcript {
   background: var(--surface);
@@ -216,6 +489,7 @@ select {
   font-size: 19px;
   line-height: 1.6;
 }
+html[data-theme^="sens"] .transcript { line-height: 1.55; }
 
 .empty { color: var(--muted); font-size: 16px; margin: 0; }
 
@@ -231,10 +505,12 @@ select {
   font-size: 12px;
   line-height: 1.4;
 }
+html[data-theme^="sens"] .line .meta { width: 52px; }
 .line time { color: var(--faint); font-variant-numeric: tabular-nums; }
+html[data-theme^="sens"] .line time { font: 400 12px/1.4 var(--font-mono); letter-spacing: 0.02em; }
 .line .who { font-weight: 600; color: var(--mic); white-space: nowrap; }
 .line .who:empty { display: none; }
-.line.overlap .who::after { content: " ⇄"; } /* spoken at the same time as a line from another mic */
+.line.overlap .who::after { content: " ⇄"; font-family: var(--font-ui); } /* spoken at the same time as a line from another mic */
 .line .text { flex: 1; }
 .line[data-mic] .text { color: var(--mic); }
 .line.partial .text { color: var(--partial); }
@@ -259,6 +535,7 @@ select {
   font-size: 13px;
   color: var(--faint);
 }
+html[data-theme^="sens"] .foot #file { font: 400 12px/1.6 var(--font-mono); }
 
 .foot .cloud { color: var(--warn); }
 
@@ -272,63 +549,70 @@ select {
 }
 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.bar :focus-visible { outline-color: var(--header-fg); }
 
 kbd {
-  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 12px var(--font-mono);
   border: 1px solid var(--border);
   border-bottom-width: 2px;
   border-radius: 4px;
   padding: 0 5px;
 }
+html[data-theme^="sens"] kbd { border: 1.5px solid var(--control-border); border-radius: 0; }
+
+/* ---------- theme switch: four swatches, one click (header, projector toolbar) ---------- */
+
+.theme-pick { display: inline-flex; align-items: center; gap: 6px; }
+.theme-pick .sw,
+html[data-theme^="sens"] .theme-pick .sw {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(127, 127, 127, 0.55);
+  color: inherit;
+  cursor: pointer;
+}
+.theme-pick .sw { border-radius: 50%; } /* round for Simple, square for SENS, whatever the theme */
+.theme-pick .sw[data-set-theme^="sens"] { border-radius: 0; }
+.theme-pick .sw[aria-checked="true"] { box-shadow: 0 0 0 2px var(--sw-ground, var(--bg)), 0 0 0 4px currentColor; }
+.theme-pick .sw:hover { border-color: currentColor; }
+.bar .theme-pick { color: var(--header-fg); --sw-ground: var(--header-bg); }
+.sw[data-set-theme="simple-dark"] { background: linear-gradient(135deg, #141412 50%, #f97316 50%); }
+.sw[data-set-theme="simple-light"] { background: linear-gradient(135deg, #f6f5f2 50%, #c2410c 50%); }
+.sw[data-set-theme="sens-dark"] { background: linear-gradient(135deg, #0C5118 50%, #91FF00 50%); }
+.sw[data-set-theme="sens-light"] { background: linear-gradient(135deg, #FAF7F0 50%, #91FF00 50%); }
 
 /* ---------- projector view ---------- */
 
 .stage {
   --stage-size: 4.5vw;
-  --stage-bg: #000;
-  --stage-fg: #fff;
-  --stage-dim: rgba(255, 255, 255, 0.62);
-  --stage-accent: #f97316;
-  --stage-ok: #4ade80;
-  --stage-mic-1: #93c5fd;
-  --stage-mic-2: #fdba74;
-  --stage-mic-3: #6ee7b7;
-  --stage-mic-4: #d8b4fe;
+  --stage-band: 0px; /* the SENS band's height */
   position: fixed;
   inset: 0;
   z-index: 40;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4vh 4vw;
+  flex-direction: column;
   background: var(--stage-bg);
   color: var(--stage-fg);
 }
 .stage[hidden] { display: none; }
-.stage[data-theme="contrast"] {
-  --stage-fg: #ffe14d;
-  --stage-dim: rgba(255, 225, 77, 0.66);
-  --stage-mic-1: #7dd3fc;
-  --stage-mic-2: #ffe14d;
-  --stage-mic-3: #86efac;
-  --stage-mic-4: #f0abfc;
-}
-.stage[data-theme="light"] {
-  --stage-bg: #fff;
-  --stage-fg: #111;
-  --stage-dim: rgba(17, 17, 17, 0.58);
-  --stage-accent: #c2410c;
-  --stage-ok: #15803d;
-  --stage-mic-1: #1d4ed8;
-  --stage-mic-2: #b45309;
-  --stage-mic-3: #047857;
-  --stage-mic-4: #7e22ce;
+html[data-theme^="sens"] .stage { --stage-band: 14vh; }
+
+.stage-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4vh 4vw;
 }
 
 /* Centred while it fits; when it doesn't, the oldest text is cut at the top so the newest stays visible. */
 .stage-frame {
   width: 100%;
-  max-height: 90vh;
+  max-height: calc(90vh - var(--stage-band));
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -343,7 +627,7 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 0.45em;
-  font-family: "Atkinson Hyperlegible", -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  font-family: var(--font-caption);
   font-size: var(--stage-size);
   font-weight: 600;
   line-height: 1.25;
@@ -363,7 +647,16 @@ kbd {
 .stage-line[data-mic="3"] { color: var(--stage-mic-3); }
 .stage-line[data-mic="4"] { color: var(--stage-mic-4); }
 .stage-line.older[data-mic] { opacity: 0.62; }
-.stage[data-theme="light"] .stage-line.older[data-mic] { opacity: 0.78; } /* faded colours wash out on white */
+html[data-theme$="light"] .stage-line.older[data-mic] { opacity: 0.78; } /* faded colours wash out on a light ground */
+/* A speaker's name before the sentence (#78), in the display face and the sentence's colour. */
+.stage-line[data-who]::before {
+  content: attr(data-who);
+  margin-right: 0.4em;
+  font: var(--display-weight) 0.72em/1 var(--font-display);
+  letter-spacing: var(--display-tracking);
+  text-transform: var(--display-case);
+  vertical-align: 0.08em;
+}
 .stage-line.placeholder { min-height: 1.25em; animation: none; }
 .stage-line.partial::after {
   content: "";
@@ -382,13 +675,23 @@ kbd {
   position: absolute;
   inset: 50% 0 auto;
   transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4vh;
   margin: 0;
   text-align: center;
   font-size: calc(var(--stage-size) * 0.6);
+  font-family: var(--font-caption);
   color: var(--stage-dim);
 }
+.stage-hint[hidden] { display: none; }
+/* The waiting screen in the SENS themes: the full logo above the hint, lime on black or deep green on paper. */
+.stage-hint .logo { height: 26vh; }
+html[data-theme="sens-dark"] .stage-hint .logo { color: #91FF00; }
+html[data-theme="sens-light"] .stage-hint .logo { color: #0C5118; }
 
-/* Small light, bottom left: grey = mic off, green = listening, orange = someone is speaking. */
+/* Small light, bottom left: grey = mic off, green = listening, accent = someone is speaking. */
 .stage-status {
   position: absolute;
   left: 2.5vw;
@@ -402,34 +705,67 @@ kbd {
 .stage[data-state="listening"] .stage-status { background: var(--stage-ok); }
 .stage[data-state="speech"] .stage-status { background: var(--stage-accent); animation: pulse 1s ease-in-out infinite; }
 
+/* The SENS band under the captions: deep green, a lime rule, the live light and "Powered by" with the logo. It holds
+   the status light, so the corner light goes. */
+.stage-brand { display: none; }
+html[data-theme^="sens"] .stage-status { display: none; }
+html[data-theme^="sens"] .stage-brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3vw;
+  height: var(--stage-band);
+  padding: 0 3.5vw;
+  background: #0C5118;
+  border-top: 0.9vh solid #91FF00;
+  color: #F5F1E8;
+}
+.stage-live { display: flex; align-items: center; gap: 1.4vw; font: 500 3.8vh/1 var(--font-display); letter-spacing: 0.12em; text-transform: uppercase; }
+.stage-light { flex: none; width: 2.4vh; height: 2.4vh; background: rgba(245, 241, 232, 0.45); transition: background 0.2s; }
+.stage[data-state="listening"] .stage-light,
+.stage[data-state="speech"] .stage-light { background: #91FF00; }
+.stage[data-state="speech"] .stage-light { animation: pulse 1s ease-in-out infinite; }
+.stage-powered { display: flex; align-items: center; gap: 1.6vw; font: 500 3vh/1 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; }
+.stage-powered .logo { height: 9.5vh; }
+
 .stage-toolbar {
   position: absolute;
   top: 2.5vh;
   /* Centred with auto margins: with left: 50% the box could only use half the width and would wrap. */
   left: 0;
   right: 0;
+  z-index: 2;
   width: fit-content;
   margin: 0 auto;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
   gap: 6px;
   max-width: 96vw;
   padding: 6px;
-  border-radius: 999px;
-  background: rgba(28, 28, 28, 0.88);
+  border-radius: var(--radius-control);
+  background: var(--toolbar-bg);
+  color: var(--toolbar-fg);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
   transition: opacity 0.3s;
 }
 .stage-toolbar button {
   background: transparent;
-  color: #fff;
-  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--toolbar-fg);
+  border-color: var(--toolbar-line);
   font-size: 14px;
   padding: 7px 13px;
   white-space: nowrap;
 }
-.stage-toolbar button:hover { border-color: rgba(255, 255, 255, 0.7); }
-.stage-toolbar button.primary { background: #f97316; border-color: #f97316; color: #1a0d02; font-weight: 600; }
+html[data-theme^="sens"] .stage-toolbar button { font-size: 12px; padding: 6px 11px; }
+.stage-toolbar button:not(.sw):hover { border-color: var(--toolbar-fg); }
+html[data-theme^="sens"] .stage-toolbar button.ghost:not(:disabled):hover { background: var(--toolbar-fg); border-color: var(--toolbar-fg); color: var(--toolbar-bg); }
+.stage-toolbar button.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 600; }
+html[data-theme^="sens"] .stage-toolbar button.primary { font-weight: 500; }
+.stage-toolbar .theme-pick { padding: 0 6px; --sw-ground: var(--toolbar-bg); }
+.stage-toolbar button[hidden] { display: none; } /* Start, Settings and Exit in the caption window, which has no hooks for them */
 .stage.idle { cursor: none; }
 .stage.idle .stage-toolbar { opacity: 0; pointer-events: none; }
 
@@ -439,7 +775,9 @@ body.display-only > main { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .stage-line,
   .stage-line.partial::after,
-  .stage[data-state="speech"] .stage-status { animation: none; }
+  .stage[data-state="speech"] .stage-status,
+  .stage[data-state="speech"] .stage-light,
+  button.primary.recording .rec { animation: none; }
   .stage-line { transition: none; }
 }
 
@@ -457,13 +795,28 @@ body.display-only > main { display: none; }
   background: var(--surface);
   color: var(--text);
   border-left: 1px solid var(--border);
-  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow);
 }
 .drawer[hidden] { display: none; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .drawer-head h2 { margin: 0; font-size: 19px; }
+html[data-theme^="sens"] .drawer-head h2 { font: 500 24px/1.3 var(--font-display); letter-spacing: 0.02em; text-transform: uppercase; }
 .drawer-section { padding: 16px 0 6px; border-top: 1px solid var(--border); }
 .drawer-section h3 { margin: 0 0 4px; font-size: 15px; }
+/* SENS section label, as on the site: a lime square, mono caps, a rule to the edge. */
+html[data-theme^="sens"] .drawer-section { border-top: 0; }
+html[data-theme^="sens"] .drawer-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font: 500 12px/1 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+html[data-theme^="sens"] .drawer-section h3::before { content: ""; flex: none; width: 10px; height: 10px; background: #91FF00; }
+html[data-theme="sens-light"] .drawer-section h3::before { box-shadow: inset 0 0 0 1px rgba(10, 31, 16, 0.25); }
+html[data-theme^="sens"] .drawer-section h3::after { content: ""; flex: 1; height: 1.5px; background: var(--text); opacity: 0.85; }
 .drawer-note { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
 .drawer-section > button { margin-bottom: 14px; }
 
@@ -480,8 +833,54 @@ body.display-only > main { display: none; }
   font-weight: 600;
 }
 .setting output { color: var(--accent); font-variant-numeric: tabular-nums; }
+html[data-theme^="sens"] .setting output { font: 500 13px/1 var(--font-mono); }
 .setting input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
 .setting-hint { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
 .setting.changed label span::after { content: " ●"; color: var(--accent); font-size: 10px; vertical-align: 2px; }
+html[data-theme^="sens"] .setting.changed label span::after { content: " ■"; }
 .setting.disabled { opacity: 0.45; }
 .setting-row { display: flex; flex-wrap: wrap; gap: 12px 18px; margin-bottom: 16px; font-size: 14px; }
+
+/* Settings › Theme: the same four as labelled tiles, each with a small picture of its look. */
+.theme-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.theme-tiles .tile,
+html[data-theme^="sens"] .theme-tiles .tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+  text-align: left;
+  font: 600 13.5px/1.2 var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+  background: transparent;
+  border: var(--control-line) solid var(--border);
+  border-radius: var(--radius);
+}
+.theme-tiles .tile:hover { border-color: var(--muted); }
+.theme-tiles .tile[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.tile-prev { position: relative; height: 46px; overflow: hidden; border: 1px solid rgba(127, 127, 127, 0.35); }
+.tile-prev > span { position: absolute; }
+.tile-prev .tp-bar { left: 0; right: 0; top: 0; height: 12px; }
+.tile-prev .tp-btn { left: 8px; bottom: 8px; width: 34px; height: 12px; border-radius: 6px; }
+.tile-prev .tp-line { left: 50px; right: 10px; bottom: 11px; height: 5px; border-radius: 6px; opacity: 0.7; }
+.tile-name { display: flex; align-items: center; gap: 8px; }
+.tile-name::before { content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.tile[aria-checked="true"] .tile-name::before { border: 4px solid var(--accent); }
+.tile[data-set-theme="simple-dark"] .tile-prev { background: #141412; }
+.tile[data-set-theme="simple-dark"] .tp-bar { background: #141412; border-bottom: 1px solid #2f2d2a; }
+.tile[data-set-theme="simple-dark"] .tp-btn { background: #f97316; }
+.tile[data-set-theme="simple-dark"] .tp-line { background: #ecebe7; }
+.tile[data-set-theme="simple-light"] .tile-prev { background: #f6f5f2; }
+.tile[data-set-theme="simple-light"] .tp-bar { background: #f6f5f2; border-bottom: 1px solid #e4e1da; }
+.tile[data-set-theme="simple-light"] .tp-btn { background: #c2410c; }
+.tile[data-set-theme="simple-light"] .tp-line { background: #1c1b19; }
+.tile[data-set-theme^="sens"] .tp-bar { background: #0C5118; border-bottom: 2px solid #91FF00; }
+.tile[data-set-theme^="sens"] .tp-btn { background: #91FF00; border-radius: 0; }
+.tile[data-set-theme^="sens"] .tp-line { border-radius: 0; }
+.tile[data-set-theme="sens-dark"] .tile-prev { background: #0E1512; }
+.tile[data-set-theme="sens-dark"] .tp-line { background: #E9F1EA; }
+.tile[data-set-theme="sens-light"] .tile-prev { background: #FAF7F0; }
+.tile[data-set-theme="sens-light"] .tp-line { background: #0A1F10; }

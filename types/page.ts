@@ -11,17 +11,19 @@ declare global {
   }
 }
 
+// ---------- theme (theme.ts) ----------
+
+/** One theme for the page, the projector view and the caption window (#77); stored in this browser (localStorage 'theme'). */
+export type ThemeId = 'simple-dark' | 'simple-light' | 'sens-dark' | 'sens-light';
+
 // ---------- projector view (stage.ts) ----------
 
-export type Theme = 'dark' | 'contrast' | 'light';
-
-/** Stored in this browser (localStorage 'stage'); every window of the page follows it. */
+/** Stored in this browser (localStorage 'stage'); every window of the page follows it. Its colours are the theme's. */
 export interface StagePrefs {
   /** Text size in % of the screen width. */
   size: number;
   /** Final lines shown, 1–5. */
   lines: number;
-  theme: Theme;
 }
 
 /** createStage(): the projector view and the caption-only window. */

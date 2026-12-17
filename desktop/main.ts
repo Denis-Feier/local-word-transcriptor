@@ -2,9 +2,9 @@
 // Users install a .dmg / .exe and never see a terminal. From source: npm run app
 import { app, BrowserWindow, Menu, dialog, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP_PORT, appPort } from './port.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = '127.0.0.1';
@@ -39,23 +39,14 @@ let server: Electron.UtilityProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
 let quitting = false;
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, HOST, () => {
-      const { port } = probe.address() as net.AddressInfo; // listening on a TCP port
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 /** Starts server.ts as a utility process and resolves with its URL once it answers. */
 async function startServer(): Promise<string> {
-  const port = await freePort();
+  // The same port at every launch (desktop/port.ts), so the page finds the theme, mics and projector settings it kept.
+  const { port, fixed } = await appPort(HOST, { test: TEST });
   fs.mkdirSync(paths.logs, { recursive: true });
   const log = fs.createWriteStream(path.join(paths.logs, 'server.log'), { flags: 'a' });
   log.write(`\n--- ${new Date().toISOString()} Live Transcriber ${app.getVersion()} ---\n`);
+  if (!fixed && !TEST) log.write(`Port ${APP_PORT} is taken (another program, or another copy of the app): using ${port}. The page starts without its theme, mics and projector settings this time.\n`);
 
   server = utilityProcess.fork(path.join(ROOT, 'server.ts'), [], {
     stdio: 'pipe',
@@ -95,6 +86,16 @@ async function startServer(): Promise<string> {
   throw new Error('The transcription engine did not start. See the log in ' + paths.logs);
 }
 
+/**
+ * The window takes the page's theme (#77): it stays hidden until the page has painted itself (ready-to-show), so a light
+ * theme never flashes dark at launch, and then keeps the colour the page names (<meta name="theme-color">: the page's
+ * ground, or the projector's in the caption window), so a resize shows no stripe of another colour. The theme is stored
+ * in the page alone; the fixed port (desktop/port.ts) keeps the page's storage from one launch to the next.
+ */
+function followTheme(win: BrowserWindow) {
+  win.webContents.on('did-change-theme-color', (_event, color) => color && win.setBackgroundColor(color));
+}
+
 /** The caption-only window goes to the projector (any display other than the main window's), full screen. */
 function openCaptionWindow(url: string) {
   const here = screen.getDisplayMatching((mainWindow as BrowserWindow).getBounds()); // opened from the main window
@@ -107,11 +108,16 @@ function openCaptionWindow(url: string) {
     height: Math.min(720, area.height - 80),
     title: 'Captions',
     backgroundColor: '#000000',
+    show: false,
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
+  followTheme(win);
+  win.once('ready-to-show', () => {
+    win.show();
+    if (target) win.setFullScreen(true);
+  });
   win.loadURL(url);
-  if (target) win.once('ready-to-show', () => win.setFullScreen(true));
 }
 
 function createWindow(url: string) {
@@ -122,7 +128,7 @@ function createWindow(url: string) {
     minHeight: 560,
     title: 'Live Transcriber',
     backgroundColor: '#141412',
-    show: false,
+    show: false, // until the page has painted: see followTheme()
     // Keep capturing at full speed when the window is minimised or behind the caption window.
     webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
@@ -131,6 +137,7 @@ function createWindow(url: string) {
     else if (/^https?:/.test(target)) shell.openExternal(target);
     return { action: 'deny' };
   });
+  followTheme(mainWindow);
   mainWindow.once('ready-to-show', () => !TEST && (mainWindow as BrowserWindow).show());
   mainWindow.on('closed', () => (mainWindow = null));
   mainWindow.loadURL(url);

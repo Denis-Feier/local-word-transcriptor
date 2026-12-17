@@ -61,6 +61,18 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * an `--only` naming the soak group arrived with a U+2028 after it, named no group, and the run passed with no test
  * (TESTING.md ¬ß14.5 #26). `null` and `undefined` stay `null`.
  */
+/** The page files server.ts serves: route, file under public/ (fonts/ included) and content type, as its STATIC list has them. */
+export function pageRoutes(): { route: string, file: string, type: string }[] {
+  const src = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  return [...src.matchAll(/'(\/[\w./-]*)': \['([\w./-]+)', '([^']+)'\]/g)].map(([, route, file, type]) => ({ route, file, type }) as { route: string, file: string, type: string });
+}
+
+/** Every file in public/, folders included (fonts/), as a path with forward slashes. */
+export function publicFiles(dir = ''): string[] {
+  return fs.readdirSync(path.join(ROOT, 'public', dir), { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? publicFiles(`${dir}${e.name}/`) : [`${dir}${e.name}`]));
+}
+
 export const typedValue = (value: string | null | undefined): string | null => value?.replace(/[\s\u200b-\u200d\u2060\ufeff]/g, '') ?? null;
 // Inside Electron (the UI tests) process.execPath is Electron itself; servers and tools need Node.
 const NODE = process.versions.electron ? process.env.NODE_BIN ?? 'node' : process.execPath;
@@ -367,7 +379,7 @@ export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propozi»
  * tuning message), then a limit of two mics. send() goes to the newest connection.
  */
 export async function fakeServer({ greet = [] }: FakeServerOptions = {}): Promise<FakeServer> {
-  const routes = Object.fromEntries([...fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8').matchAll(/'(\/[\w.-]*)': \['([\w.-]+)', '([^']+)'\]/g)].map(([, route, file, type]) => [route, [file, type]] as [string, [string, string]]));
+  const routes = Object.fromEntries(pageRoutes().map(({ route, file, type }) => [route, [file, type]] as [string, [string, string]]));
   const server = http.createServer((req, res) => {
     const entry = routes[new URL(req.url as string, 'http://x').pathname];
     if (!entry) return res.writeHead(404).end();

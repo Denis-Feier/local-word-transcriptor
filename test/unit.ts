@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -39,6 +40,7 @@ import { parseArgs } from '../scripts/benchmark-suite.ts';
 import { DEEP_FILTER, VARIANTS, audioDir, batches, cleanInputs, runProgram, deepFilterArgs, deepFilterBuild, ensureDeepFilter, exportInputs, judgeGate, parseTimings, pickVoices, renderDenoiseReport, scoreTranscripts, transcribeAll } from '../lib/benchmark/denoise.ts';
 import { parseArgs as denoiseArgs, GATE_MODELS, runSizes } from '../scripts/denoise-bench.ts';
 import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '../scripts/bundle.ts';
+import { APP_PORT, appPort, tryPort } from '../desktop/port.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue } from './helpers.ts';
@@ -197,6 +199,121 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   const short = b.take();
   t.check('UNIT-NET-03', 'a short outage after it keeps everything and says nothing (take() starts over)',
     short.chunks.length === 50 && short.dropped === 0 && lostNote(short) === '' && b.take().chunks.length === 0);
+}
+
+// ---------- the four themes (#77): their tokens in public/style.css, read as a browser would ----------
+{
+  const css = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({
+    selectors: sel.split(',').map((s) => s.trim()),
+    decls: [...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()] as [string, string]),
+  }));
+  /** The custom properties <html data-theme="id"> gets: :root's first (less specific), then html[data-theme…] rules in order. */
+  const tokens = (id: string) => {
+    const own = (s: string) => s === `html[data-theme="${id}"]` || (s === 'html[data-theme^="sens"]' && id.startsWith('sens'));
+    const props: Map<string, string> = new Map();
+    for (const pass of [(s: string) => s === ':root', own]) for (const r of rules) if (r.selectors.some(pass)) for (const [k, v] of r.decls) props.set(k, v);
+    const resolve = (v: string, depth = 0): string => (depth > 5 ? v : v.replace(/var\((--[\w-]+)\)/g, (_, k) => resolve(props.get(k) ?? `missing ${k}`, depth + 1)));
+    return new Map([...props].map(([k, v]) => [k, resolve(v)]));
+  };
+  /** [r, g, b, a] of #rgb, #rrggbb or rgba(). */
+  const rgba = (c: string) => {
+    const hex = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
+    if (hex) return [...(hex.length === 3 ? hex.replace(/./g, '$&$&') : hex).match(/../g) as string[]].map((h) => parseInt(h, 16)).concat(1);
+    const fn = c.match(/^rgba?\(([^)]+)\)$/)?.[1].split(',').map(Number);
+    if (fn && fn.length >= 3) return [fn[0], fn[1], fn[2], fn[3] ?? 1];
+    throw new Error(`not a colour: ${c}`);
+  };
+  const over = (top: number[], ground: number[]) => top.slice(0, 3).map((x, i) => x * top[3] + ground[i] * (1 - top[3])); // alpha blended
+  const luminance = (rgb: number[]) => rgb.map((x) => x / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)).reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (fg: string, bg: string) => {
+    const ground = rgba(bg);
+    const [a, b] = [luminance(over(rgba(fg), ground)), luminance(ground.slice(0, 3))].sort((x, y) => y - x);
+    return (a + 0.05) / (b + 0.05);
+  };
+
+  const THEME_IDS = ['simple-dark', 'simple-light', 'sens-dark', 'sens-light'];
+  const COLOURS = ['bg', 'surface', 'text', 'muted', 'faint', 'partial', 'border', 'control-border', 'accent', 'accent-text', 'primary-bg', 'primary-fg',
+    'hover-bg', 'hover-fg', 'header-bg', 'header-fg', 'header-muted', 'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'stage-bg', 'stage-fg', 'stage-dim',
+    'stage-accent', 'stage-ok', 'stage-mic-1', 'stage-mic-2', 'stage-mic-3', 'stage-mic-4', 'toolbar-bg', 'toolbar-fg', 'toolbar-line'].map((k) => `--${k}`);
+  const themes = new Map(THEME_IDS.map((id) => [id, tokens(id)]));
+  const notColours = [...themes].flatMap(([id, tk]) => COLOURS.filter((k) => {
+    try {
+      return !tk.has(k) || (tk.get(k) !== 'transparent' && !rgba(tk.get(k) as string));
+    } catch {
+      return true;
+    }
+  }).map((k) => `${id} ${k}=${tk.get(k)}`));
+  // Simple dark and Simple light are today's two looks, apart from the colours lifted to 4.5:1 (#77): --faint in both,
+  // --partial in Simple light. The speaker colours are today's in every theme: the dark set in the dark themes.
+  const before: Record<string, Record<string, string>> = {
+    'simple-dark': { bg: '#141412', surface: '#1d1c1a', text: '#ecebe7', muted: '#a19d95', faint: '#8a857c', border: '#2f2d2a', accent: '#f97316', 'accent-text': '#1a0d02', ok: '#4ade80', warn: '#fbbf24', bad: '#f87171', partial: '#8f8a81', 'mic-1': '#60a5fa', 'mic-2': '#fb923c', 'mic-3': '#34d399', 'mic-4': '#c084fc' },
+    'simple-light': { bg: '#f6f5f2', surface: '#ffffff', text: '#1c1b19', muted: '#6f6b64', faint: '#736e68', border: '#e4e1da', accent: '#c2410c', 'accent-text': '#ffffff', ok: '#15803d', warn: '#b45309', bad: '#b91c1c', partial: '#77726a', 'mic-1': '#1d4ed8', 'mic-2': '#b45309', 'mic-3': '#047857', 'mic-4': '#7e22ce' },
+  };
+  const micsOf = (id: string) => [1, 2, 3, 4].map((n) => themes.get(id)?.get(`--mic-${n}`)?.toLowerCase()).join();
+  const changed = Object.entries(before).flatMap(([id, values]) => Object.entries(values).filter(([k, v]) => themes.get(id)?.get(`--${k}`)?.toLowerCase() !== v).map(([k]) => `${id} --${k}=${themes.get(id)?.get(`--${k}`)}`));
+  const micsKept = micsOf('sens-dark') === micsOf('simple-dark') && micsOf('sens-light') === micsOf('simple-light');
+  t.check('UNIT-THEME-01', 'each of the four themes gives every colour token a colour; Simple dark and Simple light keep today\'s values but the lifted --faint (and --partial in light); the speaker colours are the same in the SENS themes',
+    themes.size === 4 && !notColours.length && !changed.length && micsKept,
+    [notColours.length && `not a colour: ${notColours.join(', ')}`, changed.length && `changed: ${changed.join(', ')}`, !micsKept && 'the SENS themes have other speaker colours'].filter(Boolean).join('; ') || `${COLOURS.length} tokens × 4`);
+
+  // The design's contrast table (issue #77): text 4.5:1, large text and non-text 3:1. Older captions are large text.
+  const PAIRS: [fg: string, bg: string, min: number, what: string][] = [
+    ['--text', '--surface', 4.5, 'text on a card'], ['--text', '--bg', 4.5, 'text on the page'], ['--muted', '--bg', 4.5, 'labels on the page'],
+    ['--muted', '--surface', 4.5, 'notes in the drawer'], ['--faint', '--surface', 4.5, 'timestamps'], ['--faint', '--bg', 4.5, 'the footer'],
+    ['--partial', '--surface', 4.5, 'live text'], ['--accent', '--surface', 3, 'the focus ring, sliders, values'], ['--accent-text', '--accent', 4.5, 'text on the accent'],
+    ['--primary-fg', '--primary-bg', 4.5, 'the Start label'], ['--header-fg', '--header-bg', 4.5, 'the header'], ['--header-muted', '--header-bg', 4.5, 'the status in the header'],
+    ['--bad', '--bg', 4.5, 'errors'], ['--bad', '--surface', 4.5, 'errors on a card'], ['--warn', '--bg', 4.5, 'the behind banner'],
+    ['--mic-1', '--surface', 4.5, 'speaker 1'], ['--mic-2', '--surface', 4.5, 'speaker 2'], ['--mic-3', '--surface', 4.5, 'speaker 3'], ['--mic-4', '--surface', 4.5, 'speaker 4'],
+    ['--stage-fg', '--stage-bg', 4.5, 'captions'], ['--stage-dim', '--stage-bg', 3, 'older captions'], ['--stage-accent', '--stage-bg', 3, 'the caption caret'],
+    ['--stage-mic-1', '--stage-bg', 4.5, 'captions of speaker 1'], ['--stage-mic-2', '--stage-bg', 4.5, 'captions of speaker 2'],
+    ['--stage-mic-3', '--stage-bg', 4.5, 'captions of speaker 3'], ['--stage-mic-4', '--stage-bg', 4.5, 'captions of speaker 4'],
+  ];
+  const low: string[] = [];
+  let lowest = Infinity;
+  for (const [id, tk] of themes) {
+    for (const [fg, bg, min, what] of PAIRS) {
+      try {
+        const ratio = contrast(tk.get(fg) as string, tk.get(bg) as string);
+        lowest = Math.min(lowest, ratio / min);
+        if (ratio < min) low.push(`${id}: ${what} ${ratio.toFixed(2)}:1`);
+      } catch (err: any) {
+        low.push(`${id}: ${what}: ${err.message}`);
+      }
+    }
+    // The toolbar floats over the captions, so its ground is its own colour over the projector's.
+    const toolbar = `rgb(${over(rgba(tk.get('--toolbar-bg') as string), rgba(tk.get('--stage-bg') as string)).join(',')})`;
+    if (contrast(tk.get('--toolbar-fg') as string, toolbar) < 4.5) low.push(`${id}: the projector toolbar`);
+  }
+  // The SENS header is deep green in both themes; its lights (lime, amber, pink) are drawn there.
+  const lights = ['#91FF00', '#FBBF24', '#FF7A7A'].filter((c) => contrast(c, '#0C5118') < 3);
+  t.check('UNIT-THEME-02', 'every text pair of the design\'s contrast table is 4.5:1 or better in all four themes (older captions, the caret and the focus ring 3:1); the projector toolbar 4.5:1; the SENS header lights 3:1 on deep green',
+    !low.length && !lights.length, low.concat(lights.map((c) => `header light ${c}`)).join('; ') || `${PAIRS.length + 1} pairs × 4 themes, the closest at ${lowest.toFixed(2)}× its minimum`);
+
+  // index.html sets the theme before the first paint with its own copy of the rule; it must accept the four ids
+  // (web/theme.ts THEMES) and nothing else, e.g. the projector's old colour names.
+  const boot = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8').match(/\/(\^\(simple\|sens\)[^/]*)\/\.test\(theme\)/)?.[1];
+  const ids = [...fs.readFileSync(path.join(ROOT, 'web', 'theme.ts'), 'utf8').matchAll(/^ {2}'([\w-]+)': '[^']+',$/gm)].map((m) => m[1]);
+  const pattern = boot ? new RegExp(boot) : null;
+  const others = ['dark', 'contrast', 'light', 'sens-darker', 'simple', ''];
+  t.check('UNIT-THEME-03', 'the theme index.html sets before the first paint is one of web/theme.ts\'s THEMES: all four accepted, nothing else (not the projector\'s old dark, contrast or light)',
+    Boolean(pattern) && ids.join() === THEME_IDS.join() && ids.every((id) => pattern?.test(id)) && !others.some((x) => pattern?.test(x)), `${boot ?? 'no boot script found'}; THEMES ${ids.join(', ')}`);
+}
+
+// ---------- the desktop app's port: the same at every launch, so the page keeps what it stored (#77 review) ----------
+{
+  const host = '127.0.0.1';
+  const preferred = await tryPort(0, host); // a port free right now stands in for APP_PORT, which may be in use here
+  const free = await appPort(host, { preferred });
+  const holder = net.createServer();
+  await new Promise<void>((resolve) => holder.listen(preferred, host, resolve));
+  const taken = await appPort(host, { preferred });
+  const takenWorks = await tryPort(taken.port, host).then(() => true, () => false);
+  holder.close();
+  const test = await appPort(host, { test: true, preferred });
+  t.check('UNIT-PORT-01', 'the desktop app serves its page on one fixed port while it is free, so the theme, mics and projector settings are kept between launches; on another free port when it is taken; automated checks always on a free one',
+    free.port === preferred && free.fixed && taken.port !== preferred && !taken.fixed && takenWorks && !test.fixed && APP_PORT > 1024 && APP_PORT < 49152,
+    `free: ${free.port} (fixed ${free.fixed}); taken: ${taken.port} (fixed ${taken.fixed}, usable ${takenWorks}); test: ${test.port}; APP_PORT ${APP_PORT}`);
 }
 
 // ---------- WAV files ----------

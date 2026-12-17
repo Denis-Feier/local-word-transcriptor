@@ -1,7 +1,8 @@
 // Projector view: the last few sentences in large type, centred, plus the sentence being spoken.
 // Used by the main page (Projector button) and by the caption-only window (/?display).
 
-import type { Stage, StagePrefs, Theme } from '../types/page.ts';
+import { nextTheme, setTheme } from './theme.js';
+import type { Stage, StagePrefs } from '../types/page.ts';
 import type { StageSnapshot } from '../types/protocol.ts';
 
 /** Omitted hooks hide their buttons. */
@@ -13,14 +14,15 @@ export interface StageHooks {
 }
 
 const PREFS_KEY = 'stage';
-const DEFAULTS: StagePrefs = { size: 4.5, lines: 3, theme: 'dark' }; // size in % of the screen width
+const DEFAULTS: StagePrefs = { size: 4.5, lines: 3 }; // size in % of the screen width
 export const SIZE = { min: 2.5, max: 10, step: 0.5 };
-export const THEMES = { dark: 'White on black', contrast: 'Yellow on black', light: 'Black on white' };
 const IDLE_MS = 2500;
 
+/** The saved size and lines; a `theme` saved by earlier versions (their own caption colours) is left out: the theme decides now (#77). */
 export function loadPrefs(): StagePrefs {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(PREFS_KEY) as string) }; // nothing saved: null, which parses to null and spreads to nothing
+    const { size, lines } = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(PREFS_KEY) as string) }; // nothing saved: null, which parses to null and spreads to nothing
+    return { size, lines };
   } catch {
     return { ...DEFAULTS };
   }
@@ -38,6 +40,7 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
   const linesEl = root.querySelector('.stage-lines') as HTMLElement;
   const frame = root.querySelector('.stage-frame') as HTMLElement;
   const hint = root.querySelector('.stage-hint') as HTMLElement;
+  const hintText = hint.querySelector('.stage-hint-text') as HTMLElement; // after the logo, which the SENS themes show
   const toolbar = root.querySelector('.stage-toolbar') as HTMLElement;
   const button = (action: string) => toolbar.querySelector(`[data-action="${action}"]`) as HTMLButtonElement;
   let prefs = loadPrefs();
@@ -51,9 +54,7 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
 
   function applyPrefs() {
     root.style.setProperty('--stage-size', `${prefs.size}vw`);
-    root.dataset.theme = prefs.theme;
     button('lines').textContent = `${prefs.lines} ${prefs.lines === 1 ? 'line' : 'lines'}`;
-    button('theme').textContent = THEMES[prefs.theme];
     render();
   }
 
@@ -65,7 +66,7 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
 
   function render() {
     const finals = snap.finals.slice(-prefs.lines);
-    const rows: { key: number | string, text: string, mic?: number | null, kind: string }[] = finals.map((l, i) => ({ ...l, kind: i === finals.length - 1 ? 'latest' : 'older' }));
+    const rows: { key: number | string, text: string, mic?: number | null, who?: string, kind: string }[] = finals.map((l, i) => ({ ...l, kind: i === finals.length - 1 ? 'latest' : 'older' }));
     // Live sentences go underneath (one per mic when people talk at once); an empty row keeps the block from
     // jumping when someone starts talking.
     if (snap.partials.length) rows.push(...snap.partials.map((p) => ({ ...p, kind: 'partial' })));
@@ -84,6 +85,8 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
       el.className = `stage-line ${row.kind}`;
       if (row.mic === null || row.mic === undefined) delete el.dataset.mic;
       else el.dataset.mic = String(row.mic + 1); // with several mics, each speaker's text has the mic's colour
+      if (row.who) el.dataset.who = row.who; // the speaker's name before the sentence (style.css)
+      else delete el.dataset.who;
       if (el.textContent !== row.text) el.textContent = row.text;
       el.setAttribute('aria-hidden', String(row.kind === 'partial' || row.kind === 'placeholder'));
       if (linesEl.children[i] !== el) linesEl.insertBefore(el, linesEl.children[i] ?? null);
@@ -93,7 +96,7 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
 
     const empty = !finals.length && !snap.partials.length;
     hint.hidden = !empty;
-    hint.textContent = snap.waiting
+    hintText.textContent = snap.waiting
       ? 'Waiting for the transcriber window…'
       : !snap.recording ? 'Microphone is off' : 'Listening…';
     root.dataset.state = !snap.recording ? 'off' : snap.speaking ? 'speech' : 'listening';
@@ -131,7 +134,7 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
       '-': () => setPrefs({ size: Math.max(SIZE.min, prefs.size - SIZE.step) }),
       f: toggleFullscreen,
       l: () => setPrefs({ lines: (prefs.lines % 5) + 1 }),
-      t: () => setPrefs({ theme: nextTheme() }),
+      t: () => setTheme(nextTheme()),
       Escape: () => hooks.onClose?.(),
     };
     const action = keys[e.key];
@@ -141,18 +144,12 @@ export function createStage(root: HTMLElement, hooks: StageHooks = {}): Stage {
     wake();
   }
 
-  const nextTheme = (): Theme => {
-    const names = Object.keys(THEMES) as Theme[];
-    return names[(names.indexOf(prefs.theme) + 1) % names.length];
-  };
-
   toolbar.addEventListener('click', (e) => {
     const action = (e.target as Element).closest('button')?.dataset.action;
     if (action === 'toggle') hooks.onToggle?.(); // a button without its hook is hidden (above)
     else if (action === 'smaller') setPrefs({ size: Math.max(SIZE.min, prefs.size - SIZE.step) });
     else if (action === 'bigger') setPrefs({ size: Math.min(SIZE.max, prefs.size + SIZE.step) });
     else if (action === 'lines') setPrefs({ lines: (prefs.lines % 5) + 1 });
-    else if (action === 'theme') setPrefs({ theme: nextTheme() });
     else if (action === 'settings') hooks.onSettings?.();
     else if (action === 'fullscreen') toggleFullscreen();
     else if (action === 'close') hooks.onClose?.();

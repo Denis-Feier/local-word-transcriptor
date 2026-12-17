@@ -16,12 +16,28 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/stage.js': ['stage.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
+  '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/mics.js': ['mics.js', 'text/javascript; charset=utf-8'],
   '/speaker.js': ['speaker.js', 'text/javascript; charset=utf-8'],
   '/backlog.js': ['backlog.js', 'text/javascript; charset=utf-8'],
   '/order.js': ['order.js', 'text/javascript; charset=utf-8'],
   '/pcm-worklet.js': ['pcm-worklet.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  // The SENS themes (#77): the logo and the fonts, served from here so the app stays offline; the fonts' licences ship with them.
+  '/logo.svg': ['logo.svg', 'image/svg+xml'],
+  '/fonts/oswald-latin-500-normal.woff2': ['fonts/oswald-latin-500-normal.woff2', 'font/woff2'],
+  '/fonts/oswald-latin-ext-500-normal.woff2': ['fonts/oswald-latin-ext-500-normal.woff2', 'font/woff2'],
+  '/fonts/league-spartan-latin-400-normal.woff2': ['fonts/league-spartan-latin-400-normal.woff2', 'font/woff2'],
+  '/fonts/league-spartan-latin-ext-400-normal.woff2': ['fonts/league-spartan-latin-ext-400-normal.woff2', 'font/woff2'],
+  '/fonts/league-spartan-latin-600-normal.woff2': ['fonts/league-spartan-latin-600-normal.woff2', 'font/woff2'],
+  '/fonts/league-spartan-latin-ext-600-normal.woff2': ['fonts/league-spartan-latin-ext-600-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-400-normal.woff2': ['fonts/jetbrains-mono-latin-400-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-ext-400-normal.woff2': ['fonts/jetbrains-mono-latin-ext-400-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-500-normal.woff2': ['fonts/jetbrains-mono-latin-500-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-ext-500-normal.woff2': ['fonts/jetbrains-mono-latin-ext-500-normal.woff2', 'font/woff2'],
+  '/fonts/OFL-oswald.txt': ['fonts/OFL-oswald.txt', 'text/plain; charset=utf-8'],
+  '/fonts/OFL-league-spartan.txt': ['fonts/OFL-league-spartan.txt', 'text/plain; charset=utf-8'],
+  '/fonts/OFL-jetbrains-mono.txt': ['fonts/OFL-jetbrains-mono.txt', 'text/plain; charset=utf-8'],
 };
 
 const readSettings = (): Settings => {
