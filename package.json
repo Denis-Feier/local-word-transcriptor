@@ -22,6 +22,7 @@
     "watch:web": "node --watch-path=web --watch-path=types scripts/build-web.ts",
     "benchmark": "node scripts/benchmark.ts",
     "benchmark:suite": "node scripts/benchmark-suite.ts",
+    "benchmark:denoise": "node scripts/denoise-bench.ts",
     "manual": "node scripts/manual.ts",
     "app": "electron .",
     "dist:mac": "node scripts/bundle.ts --mac && electron-builder --mac",

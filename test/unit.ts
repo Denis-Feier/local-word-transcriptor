@@ -3,6 +3,7 @@
 //
 //   node test/unit.ts
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { createRequire } from 'node:module';
@@ -29,12 +30,14 @@ import { config, ROOT, modelFile } from '../lib/config.ts';
 import { MODELS, findModel, isAvailable, modelPath } from '../lib/models.ts';
 import { pythonShipped } from '../lib/python-env.ts';
 import { liveSteadiness, sumSteadiness } from '../lib/benchmark/metrics.ts';
-import { withNoise, withGain, inRoom, silence as benchSilence, joinClips, rms, db } from '../lib/benchmark/audio.ts';
+import { withNoise, withGain, inRoom, silence as benchSilence, joinClips, rms, db, withVoice, medianPitch } from '../lib/benchmark/audio.ts';
 import { machineInfo, describeMachine } from '../lib/benchmark/machine.ts';
 import { loadClips, selectClips, clipSamples } from '../lib/benchmark/dataset.ts';
 import { runModel, planStages, STAGES, CONDITIONS, SILENCE_INPUTS } from '../lib/benchmark/suite.ts';
 import { renderReport } from '../lib/benchmark/report.ts';
 import { parseArgs } from '../scripts/benchmark-suite.ts';
+import { DEEP_FILTER, VARIANTS, audioDir, batches, cleanInputs, runProgram, deepFilterArgs, deepFilterBuild, ensureDeepFilter, exportInputs, judgeGate, parseTimings, pickVoices, renderDenoiseReport, scoreTranscripts, transcribeAll } from '../lib/benchmark/denoise.ts';
+import { parseArgs as denoiseArgs, GATE_MODELS, runSizes } from '../scripts/denoise-bench.ts';
 import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '../scripts/bundle.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { spokenOrder } from '../web/order.ts';
@@ -2039,6 +2042,302 @@ if (!silero) {
     ['## Accuracy and speed', '## Live text', '## Noise, a quiet speaker', '## Silence and noise alone', '## Models that could not run', model.label, describeMachine(info), 'side by side', 'cannot load'].every((x) => report.includes(x))
       && args.minutes === 120 && args.parallel === 1 && JSON.stringify(args.models) === '["a","b"]' && args.sizes.accuracy === 10 && args.sizes.live === STAGES.live.full && args.label === 'My-Laptop-1' && parseArgs([]).minutes === 60,
     `${report.length} chars; ${JSON.stringify({ minutes: args.minutes, parallel: args.parallel, label: args.label })}`);
+}
+
+// ---------- the noise-removal measurement (#75, scripts/denoise-bench.ts): its audio, DeepFilterNet's build, a whole run on stand-ins ----------
+{
+  // UNIT-DENOISE-01: another person talking under the speech, and the pitch that tells two people apart.
+  const sine = (hz: number, seconds: number, level = 0.3) => Float32Array.from({ length: Math.round(seconds * SR) }, (_, i) => level * Math.sin((2 * Math.PI * hz * i) / SR) + (level / 2) * Math.sin((4 * Math.PI * hz * i) / SR));
+  const speech = sine(220, 3);
+  const voice = sine(140, 1, 0.5);
+  const mixed = withVoice(speech, [voice], 10);
+  const under = Float32Array.from(mixed, (v, i) => v - speech[i]);
+  const voiceSnr = db(rms(speech) / rms(under));
+  const pause = under.subarray(Math.round(1.05 * SR), Math.round(1.25 * SR)); // the voice is 1 s, then the 0.3 s pause of joinClips
+  const again = withVoice(speech, [voice], 10);
+  const pitches = [110, 150, 220].map((hz) => medianPitch(sine(hz, 1)));
+  const fixturePitch = medianPitch(loadWav(FIXTURE));
+  t.check('UNIT-DENOISE-01', 'another person 10 dB under the speech measures 10 dB (±0.5), repeated with a pause to last the whole clip; the same audio every time; no voice adds nothing; the pitch of 110, 150 and 220 Hz voices is found (±3 %), silence has none',
+    Math.abs(voiceSnr - 10) < 0.5 && mixed.length === speech.length && pause.every((v) => Math.abs(v) < 1e-6) && rms(under.subarray(2 * SR)) > 0
+      && mixed.every((v, i) => v === again[i]) && withVoice(speech, [], 10).every((v, i) => Math.abs(v - speech[i]) < 1e-6)
+      && pitches.every((p, i) => p !== null && Math.abs(p / [110, 150, 220][i] - 1) < 0.03) && medianPitch(benchSilence(1)) === null && fixturePitch !== null && fixturePitch > 60 && fixturePitch < 400,
+    `SNR ${voiceSnr.toFixed(2)} dB; pitches ${pitches.map((p) => p?.toFixed(1)).join(' / ')} Hz; the fixture's voice ${fixturePitch?.toFixed(0)} Hz`);
+
+  // Who talks under each clip: other sentences, by a voice pitched 20 % apart, as long as the clip.
+  const clip = (file: string, id: string, seconds = 4) => ({ file, ref: `sentence ${id}`, seconds, id });
+  const targets = [clip('t1.wav', '1', 7), clip('t2.wav', '2')];
+  const pool = [clip('a.wav', '1'), clip('b.wav', '3'), clip('c.wav', '4'), clip('d.wav', '5'), clip('e.wav', '6')];
+  const hz: Record<string, number> = { 't1.wav': 100, 't2.wav': 140, 'a.wav': 140, 'b.wav': 105, 'c.wav': 130, 'd.wav': 125, 'e.wav': 101 };
+  const picked = pickVoices(targets, pool, (c) => hz[c.file]);
+  const fallback = pickVoices([clip('t3.wav', '7', 2)], pool, () => null);
+  const files = (list) => list.map((c) => c.file).join();
+  t.check('UNIT-DENOISE-01', 'the other voice: never the same sentence (a.wav reads t1\'s), only voices pitched at least 20 % apart (not b, e at 100 Hz), as many as it takes to last the clip, each target from its own place in the pool; without pitches, any other sentence',
+    files(picked[0]) === 'c.wav,d.wav' && files(picked[1]) === 'e.wav' && files(fallback[0]) === 'a.wav',
+    `t1 (100 Hz, 7 s) ← ${files(picked[0])}; t2 (140 Hz) ← ${files(picked[1])}; no pitch ← ${files(fallback[0])}`);
+
+  // UNIT-DENOISE-02..04: the inputs, the cleaning and the scoring of a whole measurement over six clips cut from the fixture.
+  const set = scratch('denoise-set');
+  const dir = scratch('denoise-run');
+  fs.mkdirSync(path.join(set, 'test'));
+  const fixture = loadWav(FIXTURE);
+  const cuts: [number, number, string][] = [[0, 3.4, 'Bună ziua dragi colegi'], [3.4, 6.8, 'astăzi vorbim despre munții noștri'], [7.3, 9.2, 'Vremea este frumoasă'], [9.2, 11.2, 'la munte'],
+    [11.2, 13.5, 'Cabana avea ferestre'], [13.5, 15.9, 'mari spre vale']];
+  const rows = cuts.map(([from, to, ref], i) => ({ file: `clip-${i}.wav`, ref, samples: fixture.subarray(Math.round(from * SR), Math.round(to * SR)) }));
+  for (const r of rows) saveWav(path.join(set, 'test', r.file), r.samples);
+  fs.writeFileSync(path.join(set, 'test.tsv'), rows.map((r, i) => [100 + i, r.file, r.ref, r.ref.toLowerCase(), '', r.samples.length, 'MALE'].join('\t')).join('\n'));
+  const clips = loadClips(set);
+  const load = (c) => clipSamples(c, set);
+  const pitchOf = (c) => 100 + 30 * Number(c.file.match(/\d/)?.[0]); // 100, 130, 160… Hz: every clip another person
+  const lines: string[] = [];
+  let inputs;
+  let rerun;
+  try {
+    inputs = exportInputs({ clips, load, dir, sizes: { accuracy: 4, robustness: 2 }, pitch: pitchOf, log: (l) => lines.push(l) });
+    const before = fs.readdirSync(audioDir(dir, 'input', 'noise10')).map((f) => fs.statSync(path.join(audioDir(dir, 'input', 'noise10'), f)).mtimeMs);
+    rerun = exportInputs({ clips, load, dir, sizes: { accuracy: 4, robustness: 2 }, pitch: pitchOf, log: (l) => lines.push(l) });
+    const after = fs.readdirSync(audioDir(dir, 'input', 'noise10')).map((f) => fs.statSync(path.join(audioDir(dir, 'input', 'noise10'), f)).mtimeMs);
+    const ids = inputs.conditions.map((c) => c.id);
+    const chosen = inputs.conditions[0].clips.map((c) => c.file);
+    const decoded = (cond, file) => decodeWav(fs.readFileSync(path.join(audioDir(dir, 'input', cond), file)));
+    const robustFiles = inputs.conditions[1].clips.map((c) => c.file);
+    const noisy = decoded('noise10', robustFiles[0]);
+    const room = decoded('room', robustFiles[0]);
+    const clean = decoded('clean', robustFiles[0]);
+    const voices = inputs.conditions.find((c) => c.id === 'voice10').clips.map((c) => c.voices);
+    t.check('UNIT-DENOISE-02', 'the inputs: the clean clips and the suite\'s conditions plus another person on the robustness clips, as 16 kHz WAVs with their references in inputs.json; the voices are clips outside the robustness selection; a second export rewrites nothing',
+      ids.join() === 'clean,noise20,noise10,quiet,room,voice10' && inputs.conditions[0].clips.length === 4 && inputs.conditions.slice(1).every((c) => c.clips.length === 2 && c.clips.every((x) => chosen.includes(x.file)))
+        && JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, 'inputs.json'), 'utf8'))) === JSON.stringify(inputs)
+        && noisy.sampleRate === SR && noisy.samples.length === clean.samples.length && room.samples.length === clean.samples.length + 1072 && Math.abs(db(rms(clean.samples) / rms(Float32Array.from(noisy.samples, (v, i) => v - clean.samples[i]))) - 10) < 0.6
+        && voices.every((v) => v.length > 0 && v.every((f) => !robustFiles.includes(f))) && /14 files written/.test(lines[0]) && /0 files written/.test(lines[1]) && before.join() === after.join(),
+      `${inputs.conditions.map((c) => `${c.id} ${c.clips.length}`).join(', ')}; voices ${JSON.stringify(voices)}; ${lines.join(' / ')}`);
+  } catch (err: any) {
+    t.check('UNIT-DENOISE-02', 'the inputs are made', false, err.stack);
+  }
+
+  // UNIT-DENOISE-03: DeepFilterNet's own build: the release asset for each computer, its SHA-256 checked, its command line.
+  const bins = scratch('denoise-bin');
+  const fetched: string[] = [];
+  const fake = Buffer.from('#!/bin/sh\necho deep-filter\n');
+  DEEP_FILTER.builds['test-x64'] = { asset: 'deep-filter-test', sha256: crypto.createHash('sha256').update(fake).digest('hex') };
+  let good;
+  let refused;
+  let reused;
+  let mode = 0;
+  try {
+    good = await ensureDeepFilter(bins, { platform: 'test', arch: 'x64', fetchTo: async (url, file) => { fetched.push(url); fs.writeFileSync(file, fake); } });
+    mode = fs.statSync(good).mode;
+    reused = await ensureDeepFilter(bins, { platform: 'test', arch: 'x64', fetchTo: async (url) => { fetched.push(url); } });
+    fs.rmSync(good);
+    await ensureDeepFilter(bins, { platform: 'test', arch: 'x64', fetchTo: async (_url, file) => fs.writeFileSync(file, 'tampered') }).catch((err) => (refused = err.message));
+  } finally {
+    delete DEEP_FILTER.builds['test-x64'];
+  }
+  const log = 'INFO  deep_filter] Enhanced audio file /a/b c.wav in 0.91 (RTF: 0.25)\nWARN clipping\nINFO  deep_filter] Enhanced audio file d.wav in 0.5 (RTF: 0.05)';
+  const timings = parseTimings(log);
+  t.check('UNIT-DENOISE-03', 'deep-filter 0.5.6: a build for Apple silicon, Intel Macs, Windows and Linux from DeepFilterNet\'s release, none for others; downloaded once into the given folder and executable; a file that does not match its SHA-256 is deleted, not run; the delay compensated, the 12 dB variant limits the attenuation; its timings read from its log',
+    deepFilterBuild('darwin', 'arm64')?.asset === 'deep-filter-0.5.6-aarch64-apple-darwin' && deepFilterBuild('win32', 'x64')?.asset.endsWith('.exe') && deepFilterBuild('linux', 'x64') !== null && deepFilterBuild('darwin', 'x64') !== null && deepFilterBuild('sunos', 'x64') === null
+      && Object.values(DEEP_FILTER.builds).every((b) => /^[0-9a-f]{64}$/.test(b.sha256)) && good === path.join(bins, 'deep-filter-0.5.6') && reused === good && fetched.length === 1 && fetched[0] === `${DEEP_FILTER.release}deep-filter-test`
+      && (process.platform === 'win32' || (mode & 0o100) !== 0) && /does not match its SHA-256/.test(refused ?? '') && !fs.existsSync(good)
+      && deepFilterArgs(VARIANTS[0], 'out', ['a.wav', 'b.wav']).join(' ') === '--compensate-delay -v -o out a.wav b.wav' && deepFilterArgs(VARIANTS[1], 'out', ['a.wav']).join(' ') === '--compensate-delay -v --atten-lim-db 12 -o out a.wav'
+      && timings.length === 2 && timings[0].file === '/a/b c.wav' && Math.abs(timings[0].audioSec - 3.64) < 1e-9 && timings[1].seconds === 0.5,
+    `downloaded ${fetched.length}× (${fetched[0]}); tampered: ${refused}; timings ${JSON.stringify(timings)}`);
+  fs.rmSync(bins, { recursive: true, force: true });
+
+  // UNIT-DENOISE-04: a whole measurement on stand-ins. The perfect cleaner gives back each clip's clean recording; the
+  // useless one copies its input. The stand-in model writes the reference for a clean recording, and for anything else
+  // the reference with every other word wrong.
+  const runs: string[][] = [];
+  const cleaner = (perfect: boolean) => async (_bin, args) => {
+    runs.push(args);
+    const out = args[args.indexOf('-o') + 1];
+    const files = args.slice(args.indexOf('-o') + 2);
+    for (const f of files) fs.copyFileSync(perfect ? path.join(audioDir(dir, 'input', 'clean'), path.basename(f)) : f, path.join(out, path.basename(f)));
+    return files.map((f) => `Enhanced audio file ${f} in 0.10 (RTF: 0.01)`).join('\n');
+  };
+  const cleanSamples = (inputs?.conditions[0].clips ?? []).map((c) => ({ ref: c.ref, samples: decodeWav(fs.readFileSync(path.join(audioDir(dir, 'input', 'clean'), c.file))).samples }));
+  const model = async (samples: Float32Array) => {
+    const hit = cleanSamples.find((c) => c.samples.length === samples.length && c.samples.every((v, i) => v === samples[i]));
+    if (hit) return { hyp: hit.ref, ms: 5 };
+    const near = cleanSamples.reduce((a, b) => (Math.abs(b.samples.length - samples.length) < Math.abs(a.samples.length - samples.length) ? b : a));
+    return { hyp: near.ref.split(' ').map((w, i) => (i % 2 ? 'xx' : w)).join(' '), ms: 5 };
+  };
+  let measured;
+  let useless;
+  let partial;
+  let missingFile;
+  let report = '';
+  let resumed: string[][] = [];
+  try {
+    const perfect = [VARIANTS[0]];
+    const stats = await cleanInputs({ dir, inputs, bin: 'deep-filter', variants: perfect, run: cleaner(true) });
+    const first = runs.length;
+    await cleanInputs({ dir, inputs, bin: 'deep-filter', variants: perfect, run: cleaner(true) });
+    resumed = runs.slice(first);
+    const saves: number[] = [];
+    const tr = await transcribeAll({ dir, inputs, transcribe: model, variants: perfect, save: (x) => saves.push(Object.keys(x).length) });
+    partial = judgeGate([{ id: 'm', label: 'Stand-in', scores: scoreTranscripts(inputs, { input: tr.input }) }], perfect);
+    measured = { stats, tr, saves, scores: scoreTranscripts(inputs, tr) };
+    const gate = judgeGate([{ id: 'm', label: 'Stand-in', scores: measured.scores }], perfect);
+    report = renderDenoiseReport({ schema: 1, name: 'unit', startedAt: new Date().toISOString(), machine: await machineInfo(), deepFilter: { version: DEEP_FILTER.version, build: 'stand-in', variants: perfect }, inputs, clean: stats, models: [{ id: 'm', label: 'Stand-in', scores: measured.scores }, { id: 'x', label: 'Broken', error: 'cannot load' }], gate });
+    measured.gate = gate;
+    const copy = { id: 'copy', label: 'copies its input', args: [] };
+    await cleanInputs({ dir, inputs, bin: 'deep-filter', variants: [copy], run: cleaner(false) });
+    const tc = await transcribeAll({ dir, inputs, transcribe: model, variants: [copy] });
+    useless = judgeGate([{ id: 'm', label: 'Stand-in', scores: scoreTranscripts(inputs, tc) }], [copy]);
+    fs.rmSync(path.join(audioDir(dir, 'copy', 'room'), inputs.conditions[4].clips[0].file));
+    await transcribeAll({ dir, inputs, transcribe: model, variants: [copy], done: {} }).catch((err) => (missingFile = err.message));
+  } catch (err: any) {
+    t.check('UNIT-DENOISE-04', 'a whole measurement on stand-ins runs', false, err.stack);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  if (measured) {
+    const s = measured.scores;
+    const v = measured.gate.variants[0].models[0];
+    t.check('UNIT-DENOISE-04', 'a whole run on stand-ins: one deep-filter per condition, none again when resumed, its timings kept; before cleaning the stand-in misses half the words under every condition and none clean; after the perfect cleaner none anywhere, so gate G75 passes (noise −100 %, clean ±0, the other voice −100 %)',
+      runs.length >= 6 && resumed.length === 0 && measured.stats.dfn3.files === 14 && Math.abs(measured.stats.dfn3.audioSec - 140) < 1e-6 && Math.abs(measured.stats.dfn3.computeSec - 1.4) < 1e-6
+        && s.input.clean.wer === 0 && s.input.clean25.clips === 2 && s.input.clean25.wer === 0 && ['noise20', 'noise10', 'quiet', 'room', 'voice10'].every((c) => s.input[c].wer > 30 && s.dfn3[c].wer === 0)
+        && s.dfn3.clean.wer === 0 && measured.gate.pass && measured.gate.variant === 'dfn3' && measured.gate.complete && v.noise.cut === 1 && v.clean.change === 0 && v.voice.ok && measured.saves.length >= 1,
+      `${runs.length} runs (${resumed.length} on resume); before ${JSON.stringify(Object.fromEntries(Object.entries(s.input).map(([k, x]: [string, any]) => [k, Math.round(x.wer)])))}; after ${JSON.stringify(Object.fromEntries(Object.entries(s.dfn3).map(([k, x]: [string, any]) => [k, Math.round(x.wer)])))}`);
+    t.check('UNIT-DENOISE-04', 'a cleaner that changes nothing fails the gate on noise and on the other voice, not on the clean clips; an unfinished run is not complete and cannot pass; a cleaned file that is missing stops the scoring and names it',
+      !useless.pass && useless.complete && !useless.variants[0].models[0].noise.ok && useless.variants[0].models[0].clean.ok && !useless.variants[0].models[0].voice.ok
+        && !partial.complete && !partial.pass && /audio\/copy\/room\/clip-\d\.wav is missing|audio\\copy\\room\\clip-\d\.wav is missing/.test(missingFile ?? ''),
+      `useless: ${JSON.stringify(useless.variants[0].models[0])}; partial complete ${partial.complete}; missing: ${missingFile}`);
+    t.check('UNIT-DENOISE-04', 'the report opens with the verdict and the numbers each check needs, gives every condition before and after for each model, names a model that could not run, the cleaner\'s speed, and says where a setting would run: before the final pass, never before voice detection',
+      ['# Noise removal before transcription (#75): unit', '## Gate G75: PASS (DeepFilterNet 3)', 'needs −33 %', 'at most +0.5', '### Stand-in', '| noise, SNR 10 dB | 2 |', 'another person talking, 10 dB quieter', 'clean, the same clips as below', 'Could not run: cannot load', '100× real time', 'before the final pass', 'Never before voice detection', '#78']
+        .every((x) => report.includes(x)),
+      `${report.length} chars; ${report.split('\n').find((l) => l.startsWith('## Gate'))}`);
+  }
+
+  // UNIT-DENOISE-05: the command line.
+  const d = denoiseArgs([]);
+  const some = denoiseArgs(['--steps', 'score, export', '--models', 'canary-1b-v2', '--label', 'Mac M5/1', '--clips', '2', '--jobs', '0']);
+  let unknown = '';
+  try {
+    denoiseArgs(['--steps', 'export,denoise']);
+  } catch (err: any) {
+    unknown = err.message;
+  }
+  t.check('UNIT-DENOISE-05', 'the command line: by default Canary and Parakeet Ultra through every step on the suite\'s 100 / 25 clips; steps run in their own order whatever the order typed; an unknown step is refused; the label is made safe for a folder name; sizes and jobs are kept in range',
+    d.models.join() === 'canary-1b-v2,parakeet-ultra' && GATE_MODELS.every((id) => findModel(id)) && d.steps.join() === 'export,clean,score' && d.sizes.accuracy === 100 && d.sizes.robustness === 25 && d.jobs >= 1
+      && some.steps.join() === 'export,score' && some.models.join() === 'canary-1b-v2' && some.label === 'Mac-M5-1' && some.sizes.accuracy === 5 && some.jobs === 1 && /Unknown step "denoise"/.test(unknown),
+    `${JSON.stringify({ models: d.models, steps: d.steps, jobs: d.jobs })}; ${JSON.stringify({ steps: some.steps, label: some.label })}; ${unknown}`);
+
+  // UNIT-DENOISE-06..10: what the review of #80 found: a stopped run, every clip selected, a resumed run, long command
+  // lines, audio made again. Each on the same six clips, in a run folder of its own.
+  const fresh = (sizes = { accuracy: 4, robustness: 2 }) => {
+    const at = scratch('denoise-run');
+    return { at, inputs: exportInputs({ clips, load, dir: at, sizes, pitch: pitchOf }) };
+  };
+  const copier = (calls: string[][], { failAfter = Infinity } = {}) => async (_bin, args) => {
+    calls.push(args);
+    const out = args[args.indexOf('-o') + 1];
+    const files = args.slice(args.indexOf('-o') + 2);
+    files.forEach((f, i) => {
+      if (i >= failAfter) throw new Error('deep-filter was stopped'); // as Ctrl-C: some files written, the rest not
+      fs.copyFileSync(f, path.join(out, path.basename(f)));
+    });
+    return files.map((f) => `Enhanced audio file ${f} in 0.10 (RTF: 0.01)`).join('\n');
+  };
+  const runDirs: string[] = [];
+  try {
+    // UNIT-DENOISE-06: a stopped run leaves no half file that a resumed run would take as done.
+    const r6 = fresh();
+    runDirs.push(r6.at);
+    const variant = [VARIANTS[0]];
+    const stopped = await cleanInputs({ dir: r6.at, inputs: r6.inputs, bin: 'deep-filter', variants: variant, jobs: 1, run: copier([], { failAfter: 1 }) }).then(() => 'went on', (err) => err.message);
+    const cleanOut = audioDir(r6.at, 'dfn3', 'clean');
+    const leftAfterStop = fs.readdirSync(cleanOut);
+    const calls6: string[][] = [];
+    await cleanInputs({ dir: r6.at, inputs: r6.inputs, bin: 'deep-filter', variants: variant, jobs: 1, run: copier(calls6) });
+    const leftAfterResume = fs.readdirSync(cleanOut);
+    const inputFile = path.join(audioDir(r6.at, 'input', 'quiet'), r6.inputs.conditions[1].clips[0].file);
+    const whole = fs.readFileSync(inputFile);
+    fs.rmSync(inputFile);
+    fs.writeFileSync(`${inputFile}.part`, whole.subarray(0, 44)); // an export stopped mid-file
+    exportInputs({ clips, load, dir: r6.at, sizes: { accuracy: 4, robustness: 2 }, pitch: pitchOf });
+    const rewritten = fs.readFileSync(inputFile);
+    const big = 'x'.repeat(60);
+    const output = await runProgram(process.execPath, ['-e', `for (let i = 0; i < 20000; i++) process.stderr.write('line ' + i + ' ${big}\\n'); console.log('last line');`]);
+    const printed = output.split('\n').filter((l) => l.startsWith('line ')).length;
+    // Output that comes after the program's exit, through a process that shares its pipes: 'exit' would miss it, 'close' waits for it.
+    const late = await runProgram(process.execPath, ['-e', `require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => console.error("late line"), 300)'], { stdio: 'inherit' }).unref()`]);
+    t.check('UNIT-DENOISE-06', 'a stopped run leaves no half file: deep-filter writes into a temporary folder and only a finished batch moves into place, so after a stop the clean folder has none of the batch, and the resumed run removes the leftover and cleans every file; an export writes through a temporary name; a program\'s whole output is kept, its last line too (read at close, not at exit)',
+      stopped === 'deep-filter was stopped' && leftAfterStop.every((f) => f.startsWith('.part-')) && calls6.length >= 6 && leftAfterResume.length === 4 && !leftAfterResume.some((f) => f.startsWith('.part-'))
+        && rewritten.equals(whole) && !fs.existsSync(`${inputFile}.part`) && printed === 20000 && output.includes('last line') && late.includes('late line'),
+      `stopped: ${stopped}, left ${JSON.stringify(leftAfterStop)}; resumed: ${calls6.length} runs, ${leftAfterResume.length} files; export rewrote ${rewritten.length} bytes (${whole.length} whole); output ${printed} of 20000 lines, the line after exit ${late.includes('late line') ? 'kept' : 'lost'}`);
+
+    // UNIT-DENOISE-07: with every clip in the accuracy selection the other voice is still there; with every clip in the robustness selection there is none, and the export says so.
+    const r7 = fresh({ accuracy: 6, robustness: 2 });
+    runDirs.push(r7.at);
+    const voiced = (r7.inputs.conditions.find((c) => c.id === 'voice10') as (typeof r7.inputs.conditions)[number]).clips;
+    const same = voiced.filter((c) => fs.readFileSync(path.join(audioDir(r7.at, 'input', 'voice10'), c.file)).equals(fs.readFileSync(path.join(audioDir(r7.at, 'input', 'clean'), c.file))));
+    const r7b = scratch('denoise-run');
+    runDirs.push(r7b);
+    let noVoice = '';
+    try {
+      exportInputs({ clips, load, dir: r7b, sizes: { accuracy: 6, robustness: 6 }, pitch: pitchOf });
+    } catch (err: any) {
+      noVoice = err.message;
+    }
+    t.check('UNIT-DENOISE-07', 'every clip in the accuracy selection (--clips 883 on FLEURS): the other voice comes from outside the robustness clips, so no voice10 file equals its clean one; every clip in the robustness selection: no other voice exists and the export stops with an error, not a clean file under the other voice\'s name',
+      voiced.length === 2 && voiced.every((c) => (c.voices ?? []).length > 0 && (c.voices ?? []).every((v) => !voiced.some((x) => x.file === v))) && same.length === 0 && /No other voice for clip-/.test(noVoice),
+      `voices ${JSON.stringify(voiced.map((c) => c.voices))}; ${same.length} equal to clean; all robust: ${noVoice}`);
+
+    // UNIT-DENOISE-08: a resumed run keeps its own clip counts (one made with --clips 20 --robust 8).
+    const clipsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ file: `${i}.wav`, ref: 'x', seconds: 1 }));
+    const had = { schema: 1 as const, dataset: 'x', conditions: [{ id: 'clean', label: 'clean', clips: clipsOf(20) }, { id: 'noise20', label: 'noise', clips: clipsOf(8) }] };
+    const resumedSizes = runSizes(had, denoiseArgs(['--name', 'x']));
+    let refusedSizes = '';
+    try {
+      runSizes(had, denoiseArgs(['--name', 'x', '--clips', '100']));
+    } catch (err: any) {
+      refusedSizes = err.message;
+    }
+    const sameSizes = runSizes(had, denoiseArgs(['--clips', '20', '--robust', '8']));
+    const newRun = runSizes(null, denoiseArgs(['--clips', '30', '--robust', '10']));
+    t.check('UNIT-DENOISE-08', 'resuming with --name alone keeps the run\'s own clips (20 / 8, not the default 100 / 25); asking a run for other sizes is refused; the same sizes again are fine; a new run takes the sizes asked for',
+      resumedSizes.accuracy === 20 && resumedSizes.robustness === 8 && /made with --clips 20 --robust 8/.test(refusedSizes) && sameSizes.accuracy === 20 && sameSizes.robustness === 8 && newRun.accuracy === 30 && newRun.robustness === 10,
+      `resumed ${JSON.stringify(resumedSizes)}; --clips 100: ${refusedSizes}; new ${JSON.stringify(newRun)}`);
+
+    // UNIT-DENOISE-09: long command lines go out in batches.
+    const paths = Array.from({ length: 300 }, (_, i) => `C:\\Users\\someone\\Documents\\local_word_transcriptor\\benchmarks\\denoise\\2026-12-17_14-00_win\\audio\\input\\clean\\${String(i).padStart(20, '0')}.wav`);
+    const groups = batches(paths, 8000);
+    const r9 = fresh();
+    runDirs.push(r9.at);
+    const calls9: string[][] = [];
+    await cleanInputs({ dir: r9.at, inputs: r9.inputs, bin: 'deep-filter', variants: [VARIANTS[0]], jobs: 2, run: copier(calls9), maxChars: 1 });
+    const cleaned9 = r9.inputs.conditions.every((c) => c.clips.every((x) => fs.existsSync(path.join(audioDir(r9.at, 'dfn3', c.id), x.file))));
+    t.check('UNIT-DENOISE-09', '300 Windows paths of ~130 characters (39,000 in all, over the 32,767 a Windows command line holds) go out in groups of at most 8,000 characters, every path once and in order; a path longer than the limit goes alone; cleaning with a tiny limit runs one deep-filter per file and cleans them all',
+      groups.length > 1 && groups.every((g) => g.reduce((n, f) => n + f.length + 1, 0) <= 8000) && groups.flat().join() === paths.join() && batches(['a'.repeat(50)], 10).length === 1 && batches([], 10).length === 0
+        && calls9.length === 14 && calls9.every((a) => a.slice(a.indexOf('-o') + 2).length === 1) && cleaned9,
+      `${groups.length} groups of ${groups.map((g) => g.length).join('/')} paths; tiny limit: ${calls9.length} runs, all cleaned ${cleaned9}`);
+
+    // UNIT-DENOISE-10: audio made again is transcribed again.
+    const heard: number[] = [];
+    const counting = async (samples: Float32Array) => {
+      heard.push(samples.length);
+      return { hyp: `${samples.length} samples`, ms: 1 };
+    };
+    const t1 = await transcribeAll({ dir: r9.at, inputs: r9.inputs, transcribe: counting, variants: [VARIANTS[0]] });
+    const firstPass = heard.length;
+    await transcribeAll({ dir: r9.at, inputs: r9.inputs, transcribe: counting, variants: [VARIANTS[0]], done: t1 });
+    const secondPass = heard.length - firstPass;
+    const remade = path.join(audioDir(r9.at, 'dfn3', 'noise10'), r9.inputs.conditions[2].clips[0].file);
+    const oldHyp = t1.dfn3.noise10[path.basename(remade)];
+    saveWav(remade, benchSilence(0.5)); // cleaned again, by another build
+    await transcribeAll({ dir: r9.at, inputs: r9.inputs, transcribe: counting, variants: [VARIANTS[0]], done: t1 });
+    const thirdPass = heard.length - firstPass - secondPass;
+    const newHyp = t1.dfn3.noise10[path.basename(remade)];
+    t.check('UNIT-DENOISE-10', 'each transcript keeps a hash of the audio it heard: a resumed run transcribes nothing again, but a file made again (cleaned by another build) is transcribed again and its new text replaces the old',
+      firstPass === 2 * 14 && secondPass === 0 && thirdPass === 1 && Object.values(t1.dfn3.clean).every((h: any) => /^[0-9a-f]{16}$/.test(h.audio)) && newHyp.hyp === '8000 samples' && newHyp.audio !== oldHyp.audio,
+      `passes: ${firstPass}, ${secondPass}, ${thirdPass}; ${oldHyp.hyp} (${oldHyp.audio}) → ${newHyp.hyp} (${newHyp.audio})`);
+  } catch (err: any) {
+    t.check('UNIT-DENOISE-06', 'the review\'s cases run', false, err.stack);
+  } finally {
+    for (const at of runDirs) fs.rmSync(at, { recursive: true, force: true });
+    fs.rmSync(set, { recursive: true, force: true });
+  }
 }
 
 // ---------- the stress tier's memory check (#48) ----------
