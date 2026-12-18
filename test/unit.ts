@@ -145,18 +145,22 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   };
   const engine = new TranscribeCppEngine({ modelPath: 'Qwen3-ASR-1.7B-Q8_0.gguf', language: 'ro', load: async () => standIn });
   await engine.load();
+  // Through the transcriber, as the session sends a sentence: once with a Qwen3-ASR model loaded, with a prompt made
+  // for another model (a sentence sent again after its model went away), then with a model that takes the prompt.
   const transcriber = new Transcriber(config);
-  transcriber.engine = engine;
-  transcriber.model = big as Model;
+  Object.assign(transcriber, { engine, loaded: big, model: big, state: 'ready' });
   const qwenPrompt = transcriber.supportsPrompt;
+  await transcriber.transcribe(new Float32Array(SR), { prompt: 'textul de dinainte' });
   const { noPrompt: _, ...withPrompt } = big as Model;
-  transcriber.model = { ...withPrompt, id: 'stand-in-with-prompt' } as Model;
+  const other = { ...withPrompt, id: 'stand-in-with-prompt' } as Model;
+  Object.assign(transcriber, { loaded: other, model: other });
   const otherPrompt = transcriber.supportsPrompt;
-  transcriber.engine = null;
-  await engine.transcribe(new Float32Array(SR), { prompt: qwenPrompt ? 'textul de dinainte' : '' });
-  t.check('UNIT-MODEL-05', 'Qwen3-ASR 1.7B and 0.6B: Q8_0 GGUFs from handy-computer on transcribe.cpp, in Other after the measured local models (1.7B first) and before the cloud one, offered in the desktop app; told Romanian, and given no previous text although the engine could take it',
+  await transcriber.transcribe(new Float32Array(SR), { prompt: 'textul de dinainte' });
+  Object.assign(transcriber, { engine: null, loaded: null, model: null, state: 'idle' });
+  t.check('UNIT-MODEL-05', 'Qwen3-ASR 1.7B and 0.6B: Q8_0 GGUFs from handy-computer on transcribe.cpp, in Other after the measured local models (1.7B first) and before the cloud one, offered in the desktop app; told Romanian, and given no previous text although the engine could take it, not even in a sentence whose prompt was made for another model',
     entryOk(big, '2.2 GB') && entryOk(small, '850 MB') && at('qwen3-asr-1.7b') > lastMeasured && at('qwen3-asr-0.6b') === at('qwen3-asr-1.7b') + 1 && at('qwen3-asr-0.6b') < cloudAt
-      && engine.hint === 'ro' && engine.supportsPrompt && !qwenPrompt && otherPrompt && calls.length === 1 && calls[0]?.language === 'ro' && !('prompt' in (calls[0] ?? {})),
+      && engine.hint === 'ro' && engine.supportsPrompt && !qwenPrompt && otherPrompt && calls.length === 2 && calls.every((o) => o.language === 'ro')
+      && !('prompt' in (calls[0] ?? {})) && calls[1]?.prompt === 'textul de dinainte',
     `${qwen.map((m) => `${m?.id}: ${m?.engine} ${m?.file} ${m?.tier}`).join('; ')}; at ${at('qwen3-asr-1.7b')}/${at('qwen3-asr-0.6b')} (last measured ${lastMeasured}, cloud ${cloudAt}); hint ${engine.hint}; prompt: engine ${engine.supportsPrompt}, Qwen ${qwenPrompt}, without noPrompt ${otherPrompt}; sent ${JSON.stringify(calls)}`);
 }
 
