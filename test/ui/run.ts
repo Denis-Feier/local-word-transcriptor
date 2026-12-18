@@ -350,6 +350,7 @@ app.whenReady().then(async () => {
           mics: [...(q('[data-ref="micField"]')?.options ?? [])].map((o) => o.value), mic: q('[data-ref="micField"]')?.value ?? null,
           focus: v.contains(active) ? active.dataset.act ?? active.dataset.lang ?? active.dataset.ref ?? active.tagName : '',
           command: q('[data-ref="command"]')?.textContent ?? '', name: q('[data-ref="nameField"]')?.value ?? null,
+          meter: q('[data-ref="meter"]')?.style.width ?? '', // set by each frame the page hears: '' until its mic sends audio
         };
       })()`);
       const calWait = async (cond: (v: any) => boolean, ms = 8000) => {
@@ -401,6 +402,10 @@ app.whenReady().then(async () => {
       await k(`document.querySelector('#calibrate [data-lang="en"]').click()`);
       const english = await calWait((x) => x.lang === 'en');
       await k(`document.querySelector('#calibrate [data-lang="ro"]').click()`);
+      // The menu can list the mics before the page hears its mic (a slow computer, or a devicechange while it opens): a
+      // voice before that is never heard. The meter moves with each frame the page gets, so speak once it has.
+      const listening = await calWait((x) => x.lang === 'ro' && x.meter !== '', 8000);
+      const openedFirst = (await k('window.__mics.map((m) => m.id)') as string[]).join(' ');
       await say(0.8);
       const heard = await calWait((x) => x.check.startsWith('Se aude clar'), 4000);
       await k(`window.__fake.silent = ['mic-b']`);
@@ -417,7 +422,7 @@ app.whenReady().then(async () => {
       const lastOpened = async () => (await k('window.__mics.map((m) => m.id)') as string[]).slice(-2).join(' ');
       for (let i = 0; i < 30 && (await lastOpened()) !== 'mic-a mic-cue'; i++) await sleep(100);
       const picked = await lastOpened();
-      await calWait((x) => x.mic === 'mic-cue' && !x.check.startsWith('Niciun'), 3000);
+      await calWait((x) => x.mic === 'mic-cue' && !x.check.startsWith('Niciun') && x.meter !== '', 3000);
       await say(0.8);
       const pickedHeard = await calWait((x) => x.check.startsWith('Se aude clar'), 4000);
       await setField('nameField', 'Ana');
@@ -428,10 +433,10 @@ app.whenReady().then(async () => {
         !first.hidden && !first.mainShown && first.lang === 'ro' && first.title === 'Calibrarea unei persoane' && first.mic === 'mic-cue'
           && ['', 'mic-a', 'mic-b', 'mic-c', 'mic-cue'].every((id) => first.mics.includes(id)) && first.acts.includes('start:off')
           && english.lang === 'en' && english.title === 'Calibrate a speaker' && english.acts.includes('start:off')
-          && heard.check === 'Se aude clar la acest microfon.' && silent.check.startsWith('Niciun sunet de la acest microfon')
+          && listening.meter !== '' && heard.check === 'Se aude clar la acest microfon.' && silent.check.startsWith('Niciun sunet de la acest microfon')
           && picked === 'mic-a mic-cue' && pickedHeard.mic === 'mic-cue' && pickedHeard.check === 'Se aude clar la acest microfon.'
           && v.lang === 'ro' && v.acts.includes('start') && v.intro === 'Calibrare · cam 4 minute',
-        `${first.title} / ${english.title}; mics ${first.mics.join(' ')} (${first.mic}); check: "${heard.check}", silent mic: "${silent.check.slice(0, 40)}…"; `
+        `${first.title} / ${english.title}; mics ${first.mics.join(' ')} (${first.mic}); opened ${openedFirst}, meter ${listening.meter || 'still'}, check: "${heard.check}", silent mic: "${silent.check.slice(0, 40)}…"; `
           + `mic-a then mic-cue at once: opened ${picked}, menu ${pickedHeard.mic}, "${pickedHeard.check}"; start ${first.acts.find((a) => a.startsWith('start'))} → ${v.acts.find((a) => a.startsWith('start'))}`);
 
       // The quiet part: someone speaks once (it starts again), then again (it runs out and is called noisy).
@@ -498,9 +503,14 @@ app.whenReady().then(async () => {
       await sleep(6000); // R7 waits 6 s before it is read: only the last 3 s of that quiet are kept (UI-PREP-12)
       for (let i = 0; i < 3; i++) await read(0.5); // R7, R8, R9
       const r10 = await calWait((x) => x.id === 'R10', 2000);
+      const r10Said = Date.now();
       await say(5.5);
       const long = await calWait((x) => x.banner?.title?.startsWith('Propoziția 10') ?? false, 10000);
       await shot('cal-too-long', kw);
+      // The banner comes about 4.5 s into the voice: It was fine once the voice is over, as a person would. Pressed while
+      // it still plays, R10's mark ends before its voice does and the rest lands in R11 (UI-PREP-12 counts both).
+      await sleep(r10Said + 5500 + 600 - Date.now());
+      const fineAt = (Date.now() - r10Said) / 1000;
       await act('fine');
       const r11 = await calWait((x) => x.id === 'R11', 2000);
       // A key held down: the keydowns after the first (repeat) do nothing, so R11 stays, not skipped or taken back to R10.
@@ -511,7 +521,7 @@ app.whenReady().then(async () => {
         r5.id === 'R5' && none.banner?.title === 'Nu am auzit această propoziție' && none.banner?.role === 'status' && noneSec >= 9.5 && noneSec < 12
           && stillR6.id === 'R6' && stillR6.banner?.title === none.banner?.title && r10.short
           && long.banner?.buttons.join() === 'A fost în regulă,Repetă' && long.focus === 'fine' && r11.id === 'R11',
-        `nothing heard on R6: "${none.banner?.title}" after ${noneSec.toFixed(1)} s, still on ${stillR6.id}; R10: "${long.banner?.title}" (${long.banner?.buttons.join(' / ')}), focus on ${long.focus}`);
+        `nothing heard on R6: "${none.banner?.title}" after ${noneSec.toFixed(1)} s, still on ${stillR6.id}; R10: "${long.banner?.title}" (${long.banner?.buttons.join(' / ')}), focus on ${long.focus}, It was fine ${fineAt.toFixed(1)} s after the voice began`);
 
       // Pause (Esc) in R12, with a voice while paused; then the mic stops in R13.
       await read(0.5);
@@ -609,6 +619,10 @@ app.whenReady().then(async () => {
         const inside = islands.filter((i) => i.start < m.end && i.end > m.start);
         return inside.length === 1 && inside[0].start - m.start > -0.05 && inside[0].start - m.start < 0.65 && m.end - inside[0].end > -0.05 && m.end - inside[0].end < 2.1;
       });
+      const misfits = read_.filter((_, i) => !fits[i]).map((m) => {
+        const inside = islands.filter((i) => i.start < m.end && i.end > m.start);
+        return `${m.id} ${m.start}–${m.end} around ${inside.map((i) => `${i.start.toFixed(3)}–${i.end.toFixed(3)}`).join(' + ') || 'no voice'}`;
+      });
       const byId = Object.fromEntries(sent.map((m) => [m.id, m]));
       const order = 'S R1 R2 R3 R4 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R5 M1 E1 F';
       t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
@@ -617,7 +631,7 @@ app.whenReady().then(async () => {
           && islands.length === 19 && fits.every(Boolean) && byId.S.start === 0 && Math.abs(byId.S.end - 10) < 0.2 && Math.abs(byId.F.end - byId.F.start - 60) < 0.3
           && byId.R12.start - byId.R11.end < 1.5 && byId.R7.start - byId.R4.end > 2 && byId.R7.start - byId.R4.end < 3.2 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou'
           && done.banner?.title === 'Înregistrare salvată: Ana' && copied === done.command,
-        `${posts.length} saves (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}; `
+        `${posts.length} saves (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}${misfits.length ? ` (not: ${misfits.join(', ')})` : ''}; `
           + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; R4 end ${byId.R4?.end} → R7 start ${byId.R7?.start}; ${desk.connections()} WebSocket connections; "${done.banner?.title}"`);
 
       // The server's limit on a recording (GET /calibrate/script's maxSec): 16 s on this stand-in. The page stops 1 s
