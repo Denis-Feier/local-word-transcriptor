@@ -545,7 +545,16 @@ app.whenReady().then(async () => {
       await act('continue');
       const back13 = await calWait((x) => x.id === 'R13' && !x.banner, 3000);
       await read(0.6);
-      for (let i = 0; i < 3; i++) await read(0.5); // R14, R15, R16
+      await read(0.5); // R14
+      // R15, then R16's voice from the moment Space ends R15 (someone who reads on as they press it): the page ends R15's
+      // mark at the audio it has, so that voice is R16's however close it comes (UI-PREP-12).
+      await say(0.5);
+      await sleep(1200);
+      await k(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })); window.__say(0.5)`);
+      await calWait((x) => x.id === 'R16', 2000);
+      await sleep(1200);
+      await calKey(' '); // R16 read
+      await calWait((x) => x.id === 'R17', 3000);
       for (let i = 0; i < 4; i++) await skip(); // R17…R20
       t.check('UI-PREP-10', 'Esc pauses at the sentence on screen ("Paused at sentence 12 of 20", Continue focused) and nothing is recorded while paused (UI-PREP-12); a mic that stops pauses with its message as an alert; Continue says when it is still gone, and resumes at the same sentence once it is back',
         paused.banner?.title === 'Pauză la propoziția 12 din 20' && paused.banner?.buttons.join() === 'Continuă,De la început,Oprește calibrarea' && paused.focus === 'continue'
@@ -603,35 +612,54 @@ app.whenReady().then(async () => {
       const body = posts[1]?.body ?? Buffer.alloc(0);
       const samples = new Float32Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength - (body.byteLength % 4)));
       const sent: { id: string; start: number; end: number }[] = JSON.parse((posts[1]?.headers['x-marks'] as string) ?? '[]');
-      const islands: { start: number; end: number }[] = []; // where the tone is: frames of 32 ms above -40 dBFS
+      // Where the tone is: runs of at least 3 frames of 32 ms above -40 dBFS, each narrowed to the tone's first and last
+      // sample (|x| > 0.02; the hiss stays under 0.002), also looked for in the frame on either side, which a few of its
+      // samples don't make loud. By whole frames a voice began up to 31 ms early, so one starting just after a mark ended
+      // shared the mark's last frame and seemed to be in it (TESTING.md §12, 2026-12-18).
+      const runs: { from: number; to: number }[] = []; // in samples
       for (let f = 0, from = -1; f <= samples.length / 512; f++) {
         let sum = 0;
         for (let i = f * 512; i < Math.min(samples.length, (f + 1) * 512); i++) sum += samples[i] * samples[i];
         const loud = f < samples.length / 512 && 10 * Math.log10(sum / 512 + 1e-12) > -40;
         if (loud && from < 0) from = f;
         if (!loud && from >= 0) {
-          if (f - from >= 3) islands.push({ start: (from * 512) / SR, end: (f * 512) / SR });
+          if (f - from >= 3) runs.push({ from: from * 512, to: f * 512 });
           from = -1;
         }
       }
+      const tone = (i: number) => Math.abs(samples[i]) > 0.02;
+      const islands: { start: number; end: number }[] = [];
+      for (const [n, r] of runs.entries()) {
+        let a = Math.max(r.from - 512, n ? Math.round(islands[n - 1].end * SR) : 0);
+        while (a < r.to && !tone(a)) a++;
+        let b = Math.min(r.to + 512, runs[n + 1]?.from ?? samples.length) - 1;
+        while (b > a && !tone(b)) b--;
+        islands.push({ start: a / SR, end: (b + 1) / SR });
+      }
+      // A mark's times are rounded to 1 ms: a voice within that of its edge is not in it.
+      const holds = (m: { start: number; end: number }) => islands.filter((i) => i.start < m.end - 0.001 && i.end > m.start + 0.001);
       const read_ = sent.filter((m) => /^[RME]\d/.test(m.id));
       const fits = read_.map((m) => {
-        const inside = islands.filter((i) => i.start < m.end && i.end > m.start);
+        const inside = holds(m);
         return inside.length === 1 && inside[0].start - m.start > -0.05 && inside[0].start - m.start < 0.65 && m.end - inside[0].end > -0.05 && m.end - inside[0].end < 2.1;
       });
       const misfits = read_.filter((_, i) => !fits[i]).map((m) => {
-        const inside = islands.filter((i) => i.start < m.end && i.end > m.start);
-        return `${m.id} ${m.start}–${m.end} around ${inside.map((i) => `${i.start.toFixed(3)}–${i.end.toFixed(3)}`).join(' + ') || 'no voice'}`;
+        const inside = holds(m);
+        return `${m.id} ${m.start}–${m.end} around ${inside.map((i) => `${i.start.toFixed(4)}–${i.end.toFixed(4)}`).join(' + ') || 'no voice'}`;
       });
       const byId = Object.fromEntries(sent.map((m) => [m.id, m]));
+      // R16's voice began with the Space that ended R15: how long after R15's mark it is.
+      const onSpace = byId.R15 && islands.find((i) => i.end > byId.R15.end);
+      const onSpaceMs = onSpace ? Math.round((onSpace.start - byId.R15.end) * 1000) : NaN;
       const order = 'S R1 R2 R3 R4 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R5 M1 E1 F';
-      t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
+      t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after), also when the next voice starts with the Space that ends it (R15); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
         posts.length === 2 && posts[0].body.equals(body) && posts[1].query.mixed === '1' && posts[1].query.name === 'Ana' && posts[1].headers['content-type'] === 'application/octet-stream'
           && sent.map((m) => m.id).join(' ') === order && sent.every((m) => Object.keys(m).join() === 'id,start,end')
           && islands.length === 19 && fits.every(Boolean) && byId.S.start === 0 && Math.abs(byId.S.end - 10) < 0.2 && Math.abs(byId.F.end - byId.F.start - 60) < 0.3
           && byId.R12.start - byId.R11.end < 1.5 && byId.R7.start - byId.R4.end > 2 && byId.R7.start - byId.R4.end < 3.2 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou'
           && done.banner?.title === 'Înregistrare salvată: Ana' && copied === done.command,
         `${posts.length} saves (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}${misfits.length ? ` (not: ${misfits.join(', ')})` : ''}; `
+          + `R16's voice, begun with the Space that ended R15, ${onSpaceMs} ms after R15's end; `
           + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; R4 end ${byId.R4?.end} → R7 start ${byId.R7?.start}; ${desk.connections()} WebSocket connections; "${done.banner?.title}"`);
 
       // The server's limit on a recording (GET /calibrate/script's maxSec): 16 s on this stand-in. The page stops 1 s
