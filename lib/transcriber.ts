@@ -168,10 +168,13 @@ export class Transcriber extends EventEmitter {
       const { engine, loaded: model } = this;
       // During a switch the old model is still loaded: it transcribes the sentences queued before the switch.
       if (!engine || this.state === 'error') throw Object.assign(new Error(this.message), { modelLost: this.state === 'loading' });
+      // A model that takes no previous text gets none, also in a sentence whose prompt was made for another model: one
+      // sent again after its model went away (#transcribe), which may land on the model picked meanwhile.
+      const options = model?.noPrompt && opts.prompt ? { ...opts, prompt: '' } : opts;
       const t0 = performance.now();
       let result;
       try {
-        result = await engine.transcribe(samples, opts);
+        result = await engine.transcribe(samples, options);
       } catch (err: any) {
         // Its process died while it worked on this sentence (#recover dropped it): the sentence is not at fault.
         if (this.engine !== engine) err.modelLost = true;

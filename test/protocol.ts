@@ -239,7 +239,16 @@ try {
   await sleep(2500);
   const ids = c.finals().map((m) => m.id);
   t.check('PROT-MIC-01', 'switching between one and two mics mid-recording keeps transcribing', before >= 2 && c.finals().length > before, `${before} then ${c.finals().length} sentences`);
-  t.check('PROT-MIC-02', 'sentence ids are unique and follow the order speech started', new Set(ids).size === ids.length && ids.every((id, i) => !i || id > ids[i - 1]), ids.join(','));
+  // The mics share one id sequence, given out as speech starts, frame by frame across the mics: a sentence that began
+  // after another had ended has the higher id, also across the layout changes. Not the order the finals arrive in: a
+  // line that cannot be a copy is published at once (#47, UNIT-WAIT-01), so a later sentence on the other mic can
+  // come first (B's first sentence in the second layout can: it starts with A's and is shorter). The page and the
+  // .txt sort by web/order.ts.
+  const finals = c.finals();
+  const backwards = finals.flatMap((a) => finals.filter((b) => a.end <= b.start && a.id >= b.id).map((b) => `#${a.id} ${a.start}–${a.end} s before #${b.id} ${b.start}–${b.end} s`));
+  t.check('PROT-MIC-02', 'sentence ids are unique and follow the order speech started: a sentence that began after another ended has the higher id, across mics and layouts',
+    new Set(ids).size === ids.length && !backwards.length,
+    `arrived ${ids.join(',')}; by start ${[...finals].sort((a, b) => a.start - b.start || a.id - b.id).map((m) => `#${m.id} mic${m.mic + 1} ${m.start}–${m.end} s`).join(', ')}${backwards.length ? `; going back: ${backwards.join('; ')}` : ''}`);
   const lastStart = Math.max(...c.finals().map((m) => m.start));
   const tailMics = new Set(c.finals().filter((m) => m.start > lastStart - 4).map((m) => m.mic));
   t.check('PROT-MIC-03', 'Stop while both mics are talking finishes both', tailMics.has(0) && tailMics.has(1), [...tailMics].map((m) => `mic${m + 1}`).join(' '));

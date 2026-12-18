@@ -122,6 +122,48 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     `Nemotron ${nemotron?.engine} --lang ${langArg(cmd(nemotron))}; Redux ${redux?.engine}: ${reduxFiles.join(', ')}; tiers ${[nemotron, redux].map((m) => m?.tier).join('/')}`);
 }
 
+// Qwen3-ASR 0.6B and 1.7B: Q8_0 GGUFs from handy-computer on transcribe.cpp, in Other until the benchmark suite places
+// them (after the measured local models, by their published WER, before the cloud model), offered in the desktop app.
+// A stand-in that lists Romanian and takes a context prompt, as Qwen3-ASR does: the engine tells it 'ro', and the
+// transcriber gives it no previous text (noPrompt), while a model without noPrompt on the same engine gets it.
+{
+  const qwen = ['qwen3-asr-1.7b', 'qwen3-asr-0.6b'].map(findModel);
+  const ids = MODELS.map((m) => m.id);
+  const at = (id: string) => ids.indexOf(id);
+  const lastMeasured = Math.max(...MODELS.filter((m) => !m.cloud && !m.id.startsWith('qwen3-asr-')).map((m) => at(m.id)));
+  const cloudAt = at((MODELS.find((m) => m.cloud) as Model).id);
+  const entryOk = (m: Model | undefined, size: string) => m?.engine === 'transcribe.cpp' && m.tier === 'other' && m.noPrompt === true && !m.python
+    && m.size === size && /^Qwen3-ASR-(0\.6|1\.7)B-Q8_0\.gguf$/.test(m.file)
+    && m.url === `https://huggingface.co/handy-computer/${m.file.replace('-Q8_0.gguf', '-gguf')}/resolve/main/${m.file}`
+    && isAvailable(m, { python: false });
+  const [big, small] = qwen;
+  const calls: { language?: string; prompt?: string }[] = [];
+  const standIn = {
+    backend: 'Metal', device: { deviceType: 'gpu', name: 'Metal' }, capabilities: { languages: ['en', 'ro', 'zh'] },
+    supports: (f: string) => f === 'context_prompt', dispose() {},
+    transcribe: async (_: Float32Array, options: { language?: string; prompt?: string }) => (calls.push(options), { text: 'Bună ziua.' }),
+  };
+  const engine = new TranscribeCppEngine({ modelPath: 'Qwen3-ASR-1.7B-Q8_0.gguf', language: 'ro', load: async () => standIn });
+  await engine.load();
+  // Through the transcriber, as the session sends a sentence: once with a Qwen3-ASR model loaded, with a prompt made
+  // for another model (a sentence sent again after its model went away), then with a model that takes the prompt.
+  const transcriber = new Transcriber(config);
+  Object.assign(transcriber, { engine, loaded: big, model: big, state: 'ready' });
+  const qwenPrompt = transcriber.supportsPrompt;
+  await transcriber.transcribe(new Float32Array(SR), { prompt: 'textul de dinainte' });
+  const { noPrompt: _, ...withPrompt } = big as Model;
+  const other = { ...withPrompt, id: 'stand-in-with-prompt' } as Model;
+  Object.assign(transcriber, { loaded: other, model: other });
+  const otherPrompt = transcriber.supportsPrompt;
+  await transcriber.transcribe(new Float32Array(SR), { prompt: 'textul de dinainte' });
+  Object.assign(transcriber, { engine: null, loaded: null, model: null, state: 'idle' });
+  t.check('UNIT-MODEL-05', 'Qwen3-ASR 1.7B and 0.6B: Q8_0 GGUFs from handy-computer on transcribe.cpp, in Other after the measured local models (1.7B first) and before the cloud one, offered in the desktop app; told Romanian, and given no previous text although the engine could take it, not even in a sentence whose prompt was made for another model',
+    entryOk(big, '2.2 GB') && entryOk(small, '850 MB') && at('qwen3-asr-1.7b') > lastMeasured && at('qwen3-asr-0.6b') === at('qwen3-asr-1.7b') + 1 && at('qwen3-asr-0.6b') < cloudAt
+      && engine.hint === 'ro' && engine.supportsPrompt && !qwenPrompt && otherPrompt && calls.length === 2 && calls.every((o) => o.language === 'ro')
+      && !('prompt' in (calls[0] ?? {})) && calls[1]?.prompt === 'textul de dinainte',
+    `${qwen.map((m) => `${m?.id}: ${m?.engine} ${m?.file} ${m?.tier}`).join('; ')}; at ${at('qwen3-asr-1.7b')}/${at('qwen3-asr-0.6b')} (last measured ${lastMeasured}, cloud ${cloudAt}); hint ${engine.hint}; prompt: engine ${engine.supportsPrompt}, Qwen ${qwenPrompt}, without noPrompt ${otherPrompt}; sent ${JSON.stringify(calls)}`);
+}
+
 // ---------- what the installers carry: plug and play (scripts/bundle.ts) ----------
 {
   // The installed app reads the default model and the voice detector from its own resources; a model downloaded into

@@ -232,6 +232,8 @@ the same 100 FLEURS Romanian clips, through the app itself; the ranking rules ar
 | Other | Parakeet Romanian 110M (Politehnica)⁴: fastest, lowercase, no punctuation | 12.6 % / 11.9 % | 10.6 % | 216× | 0.31 | 18 % | 0 / 4 | 135 MB | GPU, transcribe.cpp |
 | Other | Apple on-device dictation (macOS 26)⁵: collapses in noise, no punctuation | 16.7 % / 16.4 % | none | 62× | 0.04 | 53 % | 1 / 4 | kept by macOS | Mac only, Apple's Speech framework |
 | Other | Whisper small Romanian (readerbench)³: invents text on silence, fails on long sentences | 19.4 % / 19.1 % | 10.9 % | 26× | 0.31 | 50 % | 4 / 4 | 260 MB | GPU, whisper.cpp |
+| Other | Qwen3-ASR 1.7B (Alibaba)⁹: not measured here yet | not measured yet | 20.5 % (transcribe.cpp) | — | — | — | — | 2.2 GB | GPU, transcribe.cpp |
+| Other | Qwen3-ASR 0.6B (Alibaba)⁹: smaller and faster; not measured here yet | not measured yet | 40.7 % (transcribe.cpp) | — | — | — | — | 850 MB | GPU, transcribe.cpp |
 | Other | ElevenLabs Scribe v2 Realtime (cloud)⁷: costs money, the audio leaves | not measured | ≤ 5 % (ElevenLabs' group) | ~150 ms per sentence (ElevenLabs) | — | — | — | nothing | ElevenLabs' servers, over the internet |
 
 ¹ Measured on this M5 on 2026-11-02 with `npm run benchmark:suite` (one hour, open audio): WER = word error rate on 100 FLEURS Romanian clips (read, close-mic speech; lower is better; the 883-clip numbers in `benchmarks/results/fleurs-ro.md` agree within a point). Speed = seconds of audio per second of compute on the GPU. Live text rewrites = words shown as live text and then taken back, per word of the final line, with Steady live text on (0 = never; raw guesses rewrite 5–10× more). Noise = WER (diacritics ignored) with white noise at 10 dB SNR. Silence = of 4 inputs with no speech, how many got invented text. A room with several speakers will score worse for every model.
@@ -242,6 +244,7 @@ the same 100 FLEURS Romanian clips, through the app itself; the ranking rules ar
 ⁶ `upb-nlp/ro-fast-conformer`, a NeMo FastConformer fine-tuned on Romanian (MDPI Applied Sciences 16(4):1928). The authors report 3.0 % WER on their own test sets, but no FLEURS score; on FLEURS Romanian (883 sentences, `npm run benchmark`) it scored 11.6 % here, about the same as Parakeet Romanian 110M, against 6.6 % for Canary. Some of that is numbers written as words ("o sută" for "100"): without the sentences that have digits, 8.0 % against Canary's 6.2 %. Like Parakeet Romanian 110M it writes lowercase without punctuation. Its RNNT decoder is used; its CTC head scored 13.7 %. Needs Python (installed with it, like Jackrabbit), so the desktop app does not offer it.
 ⁷ The only model that sends audio off the computer, and only offered when you add your own API key. See *ElevenLabs, in the cloud*.
 ⁸ Added in November 2026 ([#60](https://github.com/Denis-Feier/local-word-transcriptor/issues/60)) and measured on 2026-11-08 with the same suite and clips (`benchmarks/runs/2026-11-08_17-28_mac-m5/report.md`; Canary and Parakeet Ultra, run again beside them, scored exactly as on 11-02). **Nemotron unified 0.6B** (`nvidia/nemotron-labs-unified-asr-0.6b`) is NVIDIA's one checkpoint for offline and streaming recognition in 25 languages; the app runs it offline and tells it the audio is Romanian (NeMo's `target_lang="ro"`). NVIDIA's 9.4 % is averaged over FLEURS, Common Voice and MLS. It matches Parakeet Ultra's accuracy and shows more of each sentence in steady live text (88 % against 79 %), but it needs Python, like Jackrabbit, and takes ~11 s to load. **Parakeet Redux** (`moondream/parakeet-redux`) is Parakeet TDT v3 compressed to 1.58 bits; the app uses its fp32 sherpa-onnx export (`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux`), which stores the weights unpacked, so it is as big as Parakeet v3 in fp32 and takes ~2.7 GB of memory (the int8 export is much less accurate). sherpa-onnx runs it on the CPU, inside the app; in heavy noise it holds up better than Parakeet Ultra (23 % against 27 %).
+⁹ Added in December 2026 and not measured here yet: their place in the menu is provisional until the benchmark suite runs on them (`npm run benchmark:suite -- --models canary-1b-v2,parakeet-ultra,qwen3-asr-1.7b,qwen3-asr-0.6b`). Alibaba's **Qwen3-ASR** (`Qwen/Qwen3-ASR-1.7B` and `Qwen/Qwen3-ASR-0.6B`, Apache-2.0) is an audio encoder feeding a Qwen3 language model that writes the transcript, in 30 languages. The app runs transcribe.cpp's Q8_0 conversions (`handy-computer/Qwen3-ASR-1.7B-gguf` and `-0.6B-gguf`) inside the app, on the GPU, like Canary, and tells them the audio is Romanian. The published column is transcribe.cpp's own FLEURS Romanian test of those files: 20.5 % for the 1.7B and 40.7 % for the 0.6B, against 6.6 % for Canary. They get no previous-text context: it would go into their instructions, and transcribe.cpp notes that the 0.6B tends to copy that text into its output.
 
 ### ElevenLabs, in the cloud
 
@@ -279,7 +282,7 @@ What to know before using it:
 
 ### Where models come from and where they live
 
-Everything is stored in the project's `models/` folder (ignored by git; about 12 GB with every model). Files are downloaded from public links, with no account or token:
+Everything is stored in the project's `models/` folder (ignored by git; about 15 GB with every model). Files are downloaded from public links, with no account or token:
 
 | Model | Source | Stored as |
 |---|---|---|
@@ -293,6 +296,7 @@ Everything is stored in the project's `models/` folder (ignored by git; about 12
 | FastConformer Romanian 114M | Hugging Face `upb-nlp/ro-fast-conformer` | `models/ro-fast-conformer/` |
 | Nemotron unified 0.6B | Hugging Face `nvidia/nemotron-labs-unified-asr-0.6b` | `models/nemotron-unified-0.6b/` |
 | Parakeet Redux | Hugging Face `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux` (fp32) | `models/parakeet-redux/` |
+| Qwen3-ASR 1.7B / 0.6B | Hugging Face `handy-computer/Qwen3-ASR-1.7B-gguf`, `handy-computer/Qwen3-ASR-0.6B-gguf` | `models/Qwen3-ASR-1.7B-Q8_0.gguf`, `models/Qwen3-ASR-0.6B-Q8_0.gguf` |
 | Parakeet TDT v3 | Hugging Face `handy-computer/parakeet-tdt-0.6b-v3-gguf` | `models/parakeet-tdt-0.6b-v3-Q8_0.gguf` (the older CPU build in `models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/` is no longer used and can be deleted) |
 | Apple on-device dictation | built on this Mac from `native/apple-speech/` (nothing downloaded); macOS keeps the language model | `models/apple-speech-server` |
 | ElevenLabs Scribe v2 Realtime | ElevenLabs' servers, with your API key (nothing downloaded) | nothing; the key in `.env.local` |
@@ -300,12 +304,12 @@ Everything is stored in the project's `models/` folder (ignored by git; about 12
 
 Each model is downloaded once and then used from disk; nothing is fetched while transcribing, so the app works offline. To remove a model, delete its file or folder; the menu then offers it for download again. Download from the command line with `npm run setup -- <id>`, all at once with `npm run setup -- --all`, and see the list with `npm run setup -- --list`.
 
-Licenses: Whisper, BuzzASR: MIT. readerbench, Parakeet Romanian 110M: Apache-2.0. Canary, Parakeet v3, Parakeet Ultra, Parakeet Redux: CC-BY-4.0. Orukeet: CC-BY-SA-4.0. Nemotron unified: OpenMDW-1.1 (NVIDIA: commercial and non-commercial use). All allow commercial use. The FastConformer Romanian 114M has no license on Hugging Face (no model card), so it is not clear that it may be used at all; ask its authors before using it for work.
+Licenses: Whisper, BuzzASR: MIT. readerbench, Parakeet Romanian 110M, Qwen3-ASR: Apache-2.0. Canary, Parakeet v3, Parakeet Ultra, Parakeet Redux: CC-BY-4.0. Orukeet: CC-BY-SA-4.0. Nemotron unified: OpenMDW-1.1 (NVIDIA: commercial and non-commercial use). All allow commercial use. The FastConformer Romanian 114M has no license on Hugging Face (no model card), so it is not clear that it may be used at all; ask its authors before using it for work.
 
 Not included, as of November 2026:
 - **Meta Seamless M4T v2** (8.9 %): only available as PyTorch weights (~9 GB), so it would need a Python runtime; non-commercial license; less accurate than Canary.
 - **Other cloud services**: need an API key and send the audio off the machine, like ElevenLabs (which is included, as an option).
-- **Qwen3-ASR** (20–44 %) and **NVIDIA Nemotron 3.5 streaming** (26–32 %): much worse on Romanian. **Meta Omnilingual**: its strong variant is a 7B model with no Mac runtime.
+- **NVIDIA Nemotron 3.5 streaming** (26–32 %): much worse on Romanian. **Meta Omnilingual**: its strong variant is a 7B model with no Mac runtime.
 - **Alibaba Fun-ASR-MLT-Nano** (Romanian among its 31 languages): 67 % WER here on 2026-11-08 (100 FLEURS clips), before its decoder started repeating itself and the run stopped. Through transcribe.cpp it writes Romanian-sounding gibberish ("Bunazīvā, monumesskai…" for "Bună ziua! Mă numesc…"), with or without the language hint. Its license (FunASR Model License v1.1) is also unclear about commercial use.
 - **NVIDIA Nemotron 3.5 Transcribe 30B** (6.0 % on FLEURS Romanian): 34B parameters, offline only, for data-center GPUs. **Microsoft VibeVoice-ASR**: 9B, and its live version has no Romanian.
 - **Voxtral (also Realtime), Phi-4, Granite Speech, Kyutai, Moonshine, Cohere Transcribe**: no Romanian.
