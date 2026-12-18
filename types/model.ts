@@ -89,7 +89,10 @@ export interface ModelBase {
   downloadSize?: string;
   /** Too slow for live use on Docker's CPU: the menu says so. */
   dockerSlow?: boolean;
-  /** Previous-text context makes this model invent words: it gets no prompt. */
+  /**
+   * The model gets no previous-text prompt: it made the readerbench Whisper invent words, and Qwen3-ASR would get it in
+   * its system message, which the benchmark does not measure.
+   */
   noPrompt?: boolean;
 }
 

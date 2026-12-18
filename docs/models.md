@@ -17,6 +17,8 @@ All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwi
 - **Everything else is under *Other models*** with a one-line reason, ranked by the #28 rules: within ~1.5 WER points
   of the best local model, steady live text with the default setting, fast enough for a live guess every ~0.5 s, and
   a licence that allows the use.
+- **Added on request, not measured yet: Qwen3-ASR 1.7B and 0.6B** (December 2026), see below. In *Other* by their
+  published FLEURS Romanian numbers until the benchmark suite places them.
 - **One cloud option:** ElevenLabs Scribe v2 Realtime, only with the user's own API key, never the default, never in the
   benchmark (it bills and sends the audio away).
 
@@ -41,6 +43,27 @@ All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwi
 
 Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md` and `benchmarks/runs/2026-11-08_17-28_mac-m5/report.md`.
 
+## Added, waiting for the benchmark: Qwen3-ASR (December 2026)
+
+Alibaba's [Qwen3-ASR](https://huggingface.co/collections/Qwen/qwen3-asr) 1.7B and 0.6B (Apache-2.0): an audio encoder
+feeding a Qwen3 language model that writes the transcript, 30 languages, Romanian among them. Earlier ruled out
+without running it ("20–44 % on Romanian"); added in December 2026 because the user asked for both sizes, to be
+measured here before anyone picks them.
+
+- **Runtime:** transcribe.cpp, already in the app (0.4.1 has the `qwen3_asr` family), with handy-computer's Q8_0
+  GGUFs (`handy-computer/Qwen3-ASR-1.7B-gguf`, 2.19 GB; `-0.6B-gguf`, 850 MB). So: GPU first, CPU fallback, in the
+  desktop app too, and nothing new to ship. The official `qwen-asr` Python package (transformers or vLLM) was not
+  needed.
+- **Published numbers** (transcribe.cpp's own runs of the Q8_0 files, FLEURS test): Romanian 20.46 % WER for the
+  1.7B and 40.65 % for the 0.6B (English 3.2 / 4.2 %, Italian 2.7 / 5.2 %). Speed on an M4 Max with Metal: 1.7B 45×,
+  0.6B 75× real time on an 11 s clip.
+- **How the app runs them:** told the audio is Romanian (transcribe.cpp renders `language Romanian<asr_text>` as the
+  start of the answer) instead of auto-detecting among 30 languages. No previous-text prompt (`noPrompt`): it would
+  go into the system message, transcribe.cpp notes that the 0.6B echoes that text into its output, and the
+  benchmark measures every model without one.
+- **Next:** `npm run benchmark:suite -- --models canary-1b-v2,parakeet-ultra,qwen3-asr-1.7b,qwen3-asr-0.6b` on
+  `main`, then place them by the #28 rules (or drop them) and fill in the README row.
+
 ## Models tried and not added
 
 | Model | What we did | Result | Why not |
@@ -58,7 +81,7 @@ Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md` and `benchmark
 | **Microsoft VibeVoice-ASR** (evaluated 2026-11-07) | 9B parameters, and its live (realtime) version has no Romanian |
 | NVIDIA Nemotron 3.5 Transcribe 30B-A4B | 6.0 % on FLEURS Romanian, a tie with Canary, but 34B parameters and offline only. mlx-audio does run it on Apple silicon (so "data-center GPUs only" is not quite right), but its 4-bit export is 19.3 GB, too big for the 24 GB M5. NVIDIA lists Romanian code-switching as production-ready for it, so it is the model to try on a Mac with 32 GB or more if mixing English inside sentences turns out to matter (#73) |
 | NVIDIA Nemotron 3.5 streaming 0.6B | 26–32 % on Romanian |
-| Qwen3-ASR (and Qwen3.5-Omni) | 20–44 % on Romanian |
+| Qwen3.5-Omni | 20–44 % on Romanian, like Qwen3-ASR (which was added later, see above) |
 | Meta Seamless M4T v2 / MMS | 8.9 % but PyTorch only (~9 GB), non-commercial licence, less accurate than Canary |
 | Voxtral (and Voxtral Realtime), Phi-4-multimodal, Granite Speech, Canary-Qwen, Kyutai, Moonshine, Cohere Transcribe | no Romanian |
 | TransferRapid whisper-large-v3-turbo_ro | 4.7 % on its own Common Voice test, no FLEURS number, non-commercial licence |
@@ -69,7 +92,7 @@ Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md` and `benchmark
 
 | Runtime | Models | How it runs | Lessons |
 |---|---|---|---|
-| **transcribe.cpp** (`transcribe-cpp` npm, 0.4.1) | Canary, Parakeet Ultra / v3 / Romanian 110M, Orukeet | in the Node process, GGUF Q8_0; picks the GPU itself (Metal on a Mac, Vulkan on Windows, so NVIDIA cards back to the GTX 600 series) | The best runtime we have: one engine, Mac and Windows, no Python, GPU by default. It also has language ID (VoxLingua107), diarization (Sortformer) and Canary translation, which the open issues #72–#74 build on. It throws `OutputRepetition` / `OutputTruncated` when a decode runs away; those are **not** GPU faults (see GPU below) |
+| **transcribe.cpp** (`transcribe-cpp` npm, 0.4.1) | Canary, Parakeet Ultra / v3 / Romanian 110M, Orukeet, Qwen3-ASR 1.7B / 0.6B | in the Node process, GGUF Q8_0; picks the GPU itself (Metal on a Mac, Vulkan on Windows, so NVIDIA cards back to the GTX 600 series) | The best runtime we have: one engine, Mac and Windows, no Python, GPU by default. It also has language ID (VoxLingua107), diarization (Sortformer) and Canary translation, which the open issues #72–#74 build on. It throws `OutputRepetition` / `OutputTruncated` when a decode runs away; those are **not** GPU faults (see GPU below) |
 | **whisper.cpp** (`whisper-server`) | the four Whisper models | a separate process, GPU by default, `--no-gpu` as the fallback | Fine-tunes on Hugging Face have no whisper.cpp files, so the app converts them itself (`lib/convert-whisper.ts`, a JavaScript port of the converter, no Python) and quantizes to q8_0. The readerbench model needed the previous-text context turned off, which then made it invent words on silence. Known silence hallucinations ("Mulțumim pentru vizionare!") are filtered in `lib/text.ts` |
 | **NeMo in Python** (`python/nemo_server.py`, its own `python/.venv`, ~1.4 GB) | Jackrabbit, ro-fast-conformer, Nemotron unified | a small local HTTP server; `--device auto` (MPS on a Mac, `PYTORCH_ENABLE_MPS_FALLBACK=1`), `--lang` for Nemotron | MPS works for all three and the text is the same as on the CPU. Jackrabbit's 4-gram language-model search stays on the CPU. Pure RNNT models must not get `change_decoding_strategy(decoder_type=…)` (hybrid RNNT/CTC only), or they fail to load. Python models cannot ship in the installers, so the desktop app does not offer them. Loading takes 7–12 s |
 | **sherpa-onnx** (`sherpa-onnx-node`) | the Silero voice detector; Parakeet Redux | in process, CPU | The only engine without a GPU path. Its `Vad` has no `free()`, only `reset()`, and each detector holds ~3 MB of native memory V8 cannot see, so detectors are pooled and reused (#4). Its macOS build has the CoreML provider, never tried |
