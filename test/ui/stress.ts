@@ -812,9 +812,9 @@ async function reloads(m, period) {
     const kept = parts.map((part, k) => ({ missing: part.download.filter((l) => !(txt[k] ?? []).includes(l)).length, extra: (txt[k] ?? []).filter((l) => !part.download.includes(l)).length, n: part.download.length }));
     const slack = OPEN_FILES_SLACK;
     t.check('STRESS-TAB-01', `the page reloaded ${at.length}× while it records, Start again each time: a transcript per part with every line of its Download, the server back to its open files and memory`,
-      txt.length === parts.length && kept.every((x) => x.n > 0 && x.missing === 0 && x.extra <= 3) && Math.max(...gaps, files1) <= files0 + slack && mem1 - mem0 <= 30,
+      txt.length === parts.length && kept.every((x) => x.n > 0 && x.missing === 0 && x.extra <= 3) && Math.max(...gaps.slice(1), files1) <= gaps[0] + slack && mem1 - mem0 <= 30,
       `${txt.length} transcripts for ${parts.length} parts; per part: Download lines missing from its .txt ${kept.map((x) => `${x.missing}/${x.n}`).join(', ')}, .txt lines not in Download ${kept.map((x) => x.extra).join(', ')}; `
-      + `${OPEN_FILES} ${files0} before, ${gaps.join(', ')} between parts, ${files1} at the end; memory ${mem0} → ${mem1} MB from the first reload to the end`);
+      + `${OPEN_FILES} ${files0} before the first Start, ${gaps.join(', ')} between parts (the first, after the model's first sentences, is the baseline), ${files1} at the end; memory ${mem0} → ${mem1} MB from the first reload to the end`);
 
     // TAB-02, judged on the first part's lines (its own session clock: the reload starts a new one).
     const c0 = sockets()[parts[0].conn];

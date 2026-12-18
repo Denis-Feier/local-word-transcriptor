@@ -648,7 +648,9 @@ async function concurrent() {
   const server = await startServer({ model: MODEL });
   try {
     const sets = await Promise.all([0, 1, 2].map((k) => voices({ people: 3, keep: (i) => i % 3 === k })));
-    const bank = sets.map((v) => v.people[0].filter((c) => !c.short).map((c) => c.text));
+    // Each client's sentences, whoever says them: with Ioana every person says the whole set, but FLEURS readings are
+    // dealt out among the people (test/meeting.ts), so one person holds only a third of them.
+    const bank = sets.map((v) => v.people.flat().filter((c) => !c.short).map((c) => c.text));
     const minutes = short ? 4 : 20;
     const meetings = sets.map((v, k) => meeting(v, { minutes: { R: minutes }, seed: k + 1 }));
     // Each client is compared with its own meeting played alone (#49). Most of the delay p95 is lines said over the

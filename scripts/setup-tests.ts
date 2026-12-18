@@ -29,7 +29,9 @@ const label = option('--label')?.replace(/[^\w.-]+/g, '-').slice(0, 40) ?? null;
 const BENCH_DEFAULT = ['canary-1b-v2', 'parakeet-ultra', 'qwen3-asr-1.7b', 'qwen3-asr-0.6b'];
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const step = (text: string) => console.log(`\n▸ ${text}`);
-const sh = (cmd: string, list: string[]) => spawnSync(cmd, list, { cwd: ROOT, stdio: 'inherit', shell: process.platform === 'win32' }).status ?? 1;
+// Windows runs npm.cmd only through its shell; Node itself goes without one, since the shell would split a path with a
+// space in it (C:\Program Files\nodejs, the installer's default) at the space.
+const sh = (cmd: string, list: string[]) => spawnSync(cmd, list, { cwd: ROOT, stdio: 'inherit', shell: process.platform === 'win32' && cmd === npm }).status ?? 1;
 process.env.ENV_FILE ??= os.devNull; // like the tests, never the user's .env.local (TESTING.md §2 rule 9)
 
 // 1. Node: it runs the .ts files itself from 22.18.
