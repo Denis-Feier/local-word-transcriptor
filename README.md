@@ -377,19 +377,28 @@ Speaker profiles ([#78](https://github.com/Denis-Feier/local-word-transcriptor/i
 speech-detection settings. Before any of that is built, `npm run calibrate` measures whether a person's own settings
 would beat the room's, from about 3 minutes of them reading on their own mic. Nothing leaves the computer.
 
-1. Print the script and have the person read it, alone on their own mic, with **Save audio** ticked:
+1. Record the script in the app. In the desktop app: **Help → Record a speaker calibration…**; from source, open
+   <http://localhost:3000/?calibrate> while `npm start` runs. The screens (Romanian or English) check the mic, then lead
+   the person through 10 s of quiet, 20 sentences shown one at a time, and a minute of free talk (about a minute more
+   with **mixes Romanian and English**). Esc pauses; R reads a sentence again, S skips it. Saving is refused while a
+   meeting is recording. The recording and its marks go to `calibration/` (in the desktop app, the data folder's
+   `calibration/`: **Help → Open calibration folder**), and the last screen shows the command for step 2.
+2. Analyse the recording, with the command the app showed:
    ```bash
-   npm run calibrate -- --script            # add --mixed for people who mix Romanian and English
+   npm run calibrate -- calibration/2026-12-18_15-00-00_Ana.wav --marks calibration/2026-12-18_15-00-00_Ana.marks.json
    ```
-   10 s of quiet, 20 sentences with about 3 s between them, then a minute of free talk.
-2. Analyse the recording:
-   ```bash
-   npm run calibrate -- transcripts/2026-12-18_15-00-00.wav
-   ```
-   It finds the script's items in the recording by level and writes `<name>.marks.json` and `<name>.marks.txt` beside
-   it. If some look wrong (a sentence skipped, split or read twice), it stops there and names them: open the WAV in
-   Audacity, import the `.marks.txt` labels (File → Import → Labels), correct them, export them, and run again with
-   `--marks <labels.txt>` (or `--marks <name>.marks.json` if they were right).
+   The app's marks say where each sentence was read, so nothing needs correcting by hand.
+
+Without the app's screens, print the script, have the person read it on their own mic with **Save audio** ticked,
+and let the tool find the sentences:
+```bash
+npm run calibrate -- --script                               # add --mixed for people who mix Romanian and English
+npm run calibrate -- transcripts/2026-12-18_15-00-00.wav    # --mixed if part 3 was read
+```
+It finds the script's items in the recording by level and writes `<name>.marks.json` and `<name>.marks.txt` beside it.
+If some look wrong (a sentence skipped, split or read twice), it stops there and names them: open the WAV in Audacity,
+import the `.marks.txt` labels (File → Import → Labels), correct them, export them, and run again with
+`--marks <labels.txt>` (or `--marks <name>.marks.json` if they were right).
 
 It runs the voice detector at thresholds 0.30 to 0.70, replays each through the app's own segmenter at pauses of 0.5
 to 1.5 s and shortest speeches of 0.15 to 0.35 s, counts sentences cut in two, merged and missed (short replies such as

@@ -320,6 +320,344 @@ app.whenReady().then(async () => {
     for (const w of [narrow, cw, tw]) w.destroy();
     nativeTheme.themeSource = 'system';
 
+    {
+      // ---------- a speaker's calibration: the reading screens (#83, phase 2a), on a stand-in server ----------
+      // A cue mic speaks when the test says so (window.__say: a tone the page hears as speech); the stand-in records what
+      // the page saves. The page finds each sentence by the level, so the timings below are real seconds.
+      const desk = await fakeServer();
+      fakes.push(desk);
+      const kw = newWindow(1280, 800);
+      const k = (code: string) => js(code, kw);
+      const calView = () => k(`(() => {
+        const v = document.getElementById('calibrate');
+        const q = (sel) => v.querySelector(sel);
+        const sentence = q('[data-ref="sentence"]');
+        const banner = q('[data-ref="banner"]');
+        const active = document.activeElement;
+        return {
+          hidden: v.hidden, lang: v.lang, mainShown: getComputedStyle(document.querySelector('main')).display !== 'none',
+          title: q('.cal-title')?.textContent ?? '', count: q('.cal-count')?.textContent ?? '', big: q('.cal-big')?.textContent ?? '',
+          sentence: sentence?.textContent ?? '', id: sentence?.dataset.id ?? '', sentenceLang: sentence?.lang ?? '', live: sentence?.getAttribute('aria-live') ?? '',
+          short: sentence?.classList.contains('short') ?? false, font: sentence ? parseFloat(getComputedStyle(sentence).fontSize) : 0,
+          sameSentence: sentence ? (window.__sentence ??= sentence) === sentence : false,
+          tag: q('.cal-lang')?.textContent ?? '', hint: q('.cal-hint')?.textContent ?? '',
+          state: q('[data-ref="listen"]')?.dataset.state ?? '', stateText: q('[data-ref="state"]')?.textContent ?? '',
+          banner: banner ? { title: banner.querySelector('strong').textContent, text: banner.querySelector('p').textContent, role: banner.getAttribute('role'), buttons: [...banner.querySelectorAll('button')].map((b) => b.textContent) } : null,
+          check: q('[data-ref="check"]')?.textContent ?? '', intro: q('.cal-card > .cal-count')?.textContent ?? '',
+          steps: [...v.querySelectorAll('.cal-steps li')].map((li) => (li.getAttribute('aria-current') === 'step' ? '>' : li.classList.contains('done') ? '+' : '') + li.textContent),
+          acts: [...v.querySelectorAll('button[data-act]')].map((b) => b.dataset.act + (b.disabled ? ':off' : '')),
+          keys: [...v.querySelectorAll('.cal-actions button')].map((b) => b.getAttribute('aria-keyshortcuts') ?? ''),
+          mics: [...(q('[data-ref="micField"]')?.options ?? [])].map((o) => o.value), mic: q('[data-ref="micField"]')?.value ?? null,
+          focus: v.contains(active) ? active.dataset.act ?? active.dataset.lang ?? active.dataset.ref ?? active.tagName : '',
+          command: q('[data-ref="command"]')?.textContent ?? '', name: q('[data-ref="nameField"]')?.value ?? null,
+          meter: q('[data-ref="meter"]')?.style.width ?? '', // set by each frame the page hears: '' until its mic sends audio
+        };
+      })()`);
+      const calWait = async (cond: (v: any) => boolean, ms = 8000) => {
+        const t0 = Date.now();
+        for (;;) {
+          const v = await calView();
+          if (cond(v) || Date.now() - t0 > ms) return v;
+          await sleep(100);
+        }
+      };
+      const act = (a: string) => k(`document.querySelector('#calibrate [data-act="${a}"]').click()`);
+      /** A key pressed; with repeat, one of the keydowns a key held down sends after the first. */
+      const calKey = (key: string, repeat = false) => k(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, repeat: ${repeat}, bubbles: true }))`);
+      const say = (sec: number) => k(`window.__say(${sec})`);
+      /** Reads the sentence on screen (a tone of `sec`), then Space a moment after it: on to the next one. */
+      const read = async (sec = 0.6) => {
+        const id = (await calView()).id;
+        await say(sec);
+        await sleep(sec * 1000 + 700);
+        await calKey(' ');
+        return calWait((v) => v.id !== id || Boolean(v.banner), 3000);
+      };
+      const skip = async () => {
+        const id = (await calView()).id;
+        await calKey('s');
+        return calWait((v) => v.id !== id || Boolean(v.banner), 3000);
+      };
+      const setField = (refName: string, value: string | boolean) => k(`(() => {
+        const el = document.querySelector('#calibrate [data-ref="${refName}"]');
+        if (el.type === 'checkbox') el.checked = ${JSON.stringify(value)}; else el.value = ${JSON.stringify(value)};
+        el.dispatchEvent(new Event(el.tagName === 'INPUT' && el.type === 'text' ? 'input' : 'change', { bubbles: true }));
+      })()`);
+
+      /** The reading screens of a stand-in, fresh, with the cue mic plugged in and chosen as the main page's Mic 1. */
+      const openCalibration = async (stand: FakeServer) => {
+        await kw.loadURL(`${stand.url}?calibrate`);
+        await k(`localStorage.clear(); sessionStorage.clear(); (() => {
+          const f = window.__fake;
+          f.devices.push({ deviceId: 'mic-cue', label: 'Reading mic', groupId: 'g-q', audio: 'cue' });
+          f.present.push('mic-cue');
+          f.persist();
+          localStorage.setItem('mics', JSON.stringify([{ id: 'mic-cue', label: 'Reading mic' }])); // the main page's Mic 1
+        })()`);
+        await kw.loadURL(`${stand.url}?calibrate`);
+      };
+      await openCalibration(desk);
+      let v = await calWait((x) => x.mics.includes('mic-cue') && x.acts.includes('start:off'));
+      const first = v;
+      await k(`document.querySelector('#calibrate [data-lang="en"]').click()`);
+      const english = await calWait((x) => x.lang === 'en');
+      await k(`document.querySelector('#calibrate [data-lang="ro"]').click()`);
+      // The menu can list the mics before the page hears its mic (a slow computer, or a devicechange while it opens): a
+      // voice before that is never heard. The meter moves with each frame the page gets, so speak once it has.
+      const listening = await calWait((x) => x.lang === 'ro' && x.meter !== '', 8000);
+      const openedFirst = (await k('window.__mics.map((m) => m.id)') as string[]).join(' ');
+      await say(0.8);
+      const heard = await calWait((x) => x.check.startsWith('Se aude clar'), 4000);
+      await k(`window.__fake.silent = ['mic-b']`);
+      await setField('micField', 'mic-b');
+      const silent = await calWait((x) => x.check.startsWith('Niciun sunet'), 6000);
+      // Two picks in a row, the second while the first mic still opens: the mic shown is the one recorded.
+      await k(`(() => {
+        const el = document.querySelector('#calibrate [data-ref="micField"]');
+        for (const id of ['mic-a', 'mic-cue']) {
+          el.value = id;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      })()`);
+      const lastOpened = async () => (await k('window.__mics.map((m) => m.id)') as string[]).slice(-2).join(' ');
+      for (let i = 0; i < 30 && (await lastOpened()) !== 'mic-a mic-cue'; i++) await sleep(100);
+      const picked = await lastOpened();
+      await calWait((x) => x.mic === 'mic-cue' && !x.check.startsWith('Niciun') && x.meter !== '', 3000);
+      await say(0.8);
+      const pickedHeard = await calWait((x) => x.check.startsWith('Se aude clar'), 4000);
+      await setField('nameField', 'Ana');
+      await setField('mixedField', true);
+      v = await calWait((x) => x.acts.includes('start') && x.intro.includes('4 minute'), 3000);
+      await shot('cal-intro', kw);
+      t.check('UI-PREP-02', 'Before you start (/?calibrate): the view instead of the transcript, in Romanian with lang="ro"; English changes every string and the lang; the mic menu lists the page\'s mics with the main page\'s Mic 1 chosen; the mic check says Heard clearly after a voice and No sound for a silent mic; a mic picked while another still opens is the one recorded; Start disabled until a name is typed; mixed adds about a minute',
+        !first.hidden && !first.mainShown && first.lang === 'ro' && first.title === 'Calibrarea unei persoane' && first.mic === 'mic-cue'
+          && ['', 'mic-a', 'mic-b', 'mic-c', 'mic-cue'].every((id) => first.mics.includes(id)) && first.acts.includes('start:off')
+          && english.lang === 'en' && english.title === 'Calibrate a speaker' && english.acts.includes('start:off')
+          && listening.meter !== '' && heard.check === 'Se aude clar la acest microfon.' && silent.check.startsWith('Niciun sunet de la acest microfon')
+          && picked === 'mic-a mic-cue' && pickedHeard.mic === 'mic-cue' && pickedHeard.check === 'Se aude clar la acest microfon.'
+          && v.lang === 'ro' && v.acts.includes('start') && v.intro === 'Calibrare · cam 4 minute',
+        `${first.title} / ${english.title}; mics ${first.mics.join(' ')} (${first.mic}); opened ${openedFirst}, meter ${listening.meter || 'still'}, check: "${heard.check}", silent mic: "${silent.check.slice(0, 40)}…"; `
+          + `mic-a then mic-cue at once: opened ${picked}, menu ${pickedHeard.mic}, "${pickedHeard.check}"; start ${first.acts.find((a) => a.startsWith('start'))} → ${v.acts.find((a) => a.startsWith('start'))}`);
+
+      // The quiet part: someone speaks once (it starts again), then again (it runs out and is called noisy).
+      await act('start');
+      const quiet = await calWait((x) => x.title === 'Liniște, vă rog');
+      await sleep(1600);
+      await say(0.6);
+      const restarted = await calWait((x) => x.banner?.title === 'Cineva a vorbit în partea de liniște', 3000);
+      await sleep(1600);
+      await say(0.6);
+      const noisyAt = Date.now();
+      const noisyView = await calWait((x) => x.banner?.title === 'E prea mult zgomot pentru o calibrare bună', 13000);
+      const noisySec = (Date.now() - noisyAt) / 1000;
+      await shot('cal-quiet-noisy', kw);
+      t.check('UI-PREP-04', 'the quiet part: a 10 s count; a voice restarts it with "Someone spoke"; a second voice lets it run out into "Too noisy" with Try the quiet part again and Continue anyway',
+        quiet.count === 'Liniște · 10 secunde' && quiet.steps[0] === '>Liniște' && restarted.banner?.role === 'status' && Number(restarted.big) >= 9
+          && noisyView.banner?.buttons.join() === 'Reia partea de liniște,Continuă oricum' && noisySec > 6 && noisySec < 11,
+        `${quiet.count}; after a voice: "${restarted.banner?.title}" at ${restarted.big} s left; second voice: "${noisyView.banner?.title}" ${noisySec.toFixed(1)} s later, ${noisyView.banner?.buttons.join(' / ')}`);
+
+      // The sentences. R1 moves on by itself, 2 s after the voice.
+      await act('anyway');
+      const r1 = await calWait((x) => x.id === 'R1');
+      const spokenAt = Date.now();
+      await say(1.2);
+      const hearing = await calWait((x) => x.state === 'speech', 2500);
+      const gotIt = await calWait((x) => x.state === 'done', 3500);
+      const r2 = await calWait((x) => x.id === 'R2', 6000);
+      const movedAfter = (Date.now() - spokenAt) / 1000 - 1.2;
+      await shot('cal-sentence', kw);
+      // Read again: a slip on R2; then R pressed on R3 before speaking takes R2 again.
+      await say(0.6);
+      await sleep(1300);
+      await calKey('r');
+      const second = await calWait((x) => x.count.includes('a doua încercare'), 2000);
+      await read(0.8);
+      const r3 = await calWait((x) => x.id === 'R3', 2000);
+      await calKey('r');
+      const back = await calWait((x) => x.id === 'R2', 2000);
+      await read(0.8);
+      await read(0.8);
+      const r4 = await calWait((x) => x.id === 'R4', 2000);
+      await read(0.3);
+      t.check('UI-PREP-05', 'the sentences one at a time (R1… of 20, Romanian, in one live region), the short replies larger; hearing the voice, then "Got it", and the next one about 2 s after the voice stops',
+        r1.count === 'Propoziția 1 din 20' && r1.steps.slice(0, 2).join() === '+Liniște,>Propoziții' && r1.sentenceLang === 'ro' && r1.live === 'polite'
+          && hearing.stateText === 'Vă aud' && gotIt.stateText === 'Gata · vine următoarea' && r2.id === 'R2' && r2.sameSentence && movedAfter > 1.6 && movedAfter < 3.6
+          && r4.short && r4.sentence === 'Da.' && r4.font > 1.5 * r1.font,
+        `${r1.count}; "${hearing.stateText}" → "${gotIt.stateText}" → R2 ${movedAfter.toFixed(1)} s after the voice; R4 "${r4.sentence}" at ${r4.font} px (R1 ${r1.font} px)`);
+      t.check('UI-PREP-06', 'Read again (R): the sentence once more as "second try" with its hint; R on the next sentence before speaking goes back to the one before (what was dropped is checked in UI-PREP-12)',
+        second.id === 'R2' && second.count === 'Propoziția 2 din 20 · a doua încercare' && second.hint.startsWith('Citiți-o din nou') && r3.id === 'R3'
+          && back.id === 'R2' && back.count.endsWith('a doua încercare'),
+        `${second.count}; from R3: ${back.id} (${back.count})`);
+
+      // Skip, nothing heard, much too long.
+      const r5 = await calWait((x) => x.id === 'R5', 2000);
+      await say(0.6); // read, then skipped: its voice leaves the recording with its mark (UI-PREP-12)
+      await sleep(900);
+      await skip();
+      const r6At = Date.now();
+      const none = await calWait((x) => Boolean(x.banner), 12500);
+      const noneSec = (Date.now() - r6At) / 1000;
+      await sleep(1500);
+      const stillR6 = await calView();
+      await skip();
+      await sleep(6000); // R7 waits 6 s before it is read: only the last 3 s of that quiet are kept (UI-PREP-12)
+      for (let i = 0; i < 3; i++) await read(0.5); // R7, R8, R9
+      const r10 = await calWait((x) => x.id === 'R10', 2000);
+      const r10Said = Date.now();
+      await say(5.5);
+      const long = await calWait((x) => x.banner?.title?.startsWith('Propoziția 10') ?? false, 10000);
+      await shot('cal-too-long', kw);
+      // The banner comes about 4.5 s into the voice: It was fine once the voice is over, as a person would. Pressed while
+      // it still plays, R10's mark ends before its voice does and the rest lands in R11 (UI-PREP-12 counts both).
+      await sleep(r10Said + 5500 + 600 - Date.now());
+      const fineAt = (Date.now() - r10Said) / 1000;
+      await act('fine');
+      const r11 = await calWait((x) => x.id === 'R11', 2000);
+      // A key held down: the keydowns after the first (repeat) do nothing, so R11 stays, not skipped or taken back to R10.
+      for (const key of [' ', 's', 'r', ' ', 'r']) await calKey(key, true);
+      await sleep(300);
+      const held = await calView();
+      t.check('UI-PREP-07', 'Skip (S) after a voice moves on without a mark (and without the voice, UI-PREP-12); 10 s without a voice shows "I didn\'t hear this one" once and stays; a short reply read for 5.5 s asks, It was fine keeps it',
+        r5.id === 'R5' && none.banner?.title === 'Nu am auzit această propoziție' && none.banner?.role === 'status' && noneSec >= 9.5 && noneSec < 12
+          && stillR6.id === 'R6' && stillR6.banner?.title === none.banner?.title && r10.short
+          && long.banner?.buttons.join() === 'A fost în regulă,Repetă' && long.focus === 'fine' && r11.id === 'R11',
+        `nothing heard on R6: "${none.banner?.title}" after ${noneSec.toFixed(1)} s, still on ${stillR6.id}; R10: "${long.banner?.title}" (${long.banner?.buttons.join(' / ')}), focus on ${long.focus}, It was fine ${fineAt.toFixed(1)} s after the voice began`);
+
+      // Pause (Esc) in R12, with a voice while paused; then the mic stops in R13.
+      await read(0.5);
+      await calWait((x) => x.id === 'R12', 2000);
+      await say(0.4);
+      await sleep(700);
+      await calKey('Escape');
+      const paused = await calWait((x) => x.banner?.title?.startsWith('Pauză') ?? false, 2000);
+      await say(1);
+      await sleep(2500);
+      await act('continue');
+      const resumed = await calWait((x) => x.id === 'R12' && !x.banner, 2000);
+      await read(0.6);
+      await calWait((x) => x.id === 'R13', 2000);
+      await k(`(() => { const f = window.__fake; f.present = f.present.filter((x) => x !== 'mic-cue'); const t = f.tracks['mic-cue']; if (t && t.readyState === 'live') { t.stop(); t.dispatchEvent(new Event('ended')); } navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`);
+      const lost = await calWait((x) => x.banner?.title === 'Microfonul nu mai trimite sunet', 3000);
+      await shot('cal-mic-lost', kw);
+      await act('continue');
+      const still = await calWait((x) => x.banner?.text?.startsWith('Microfonul tot nu') ?? false, 3000);
+      await k(`(() => { const f = window.__fake; f.present.push('mic-cue'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`);
+      await act('continue');
+      const back13 = await calWait((x) => x.id === 'R13' && !x.banner, 3000);
+      await read(0.6);
+      for (let i = 0; i < 3; i++) await read(0.5); // R14, R15, R16
+      for (let i = 0; i < 4; i++) await skip(); // R17…R20
+      t.check('UI-PREP-10', 'Esc pauses at the sentence on screen ("Paused at sentence 12 of 20", Continue focused) and nothing is recorded while paused (UI-PREP-12); a mic that stops pauses with its message as an alert; Continue says when it is still gone, and resumes at the same sentence once it is back',
+        paused.banner?.title === 'Pauză la propoziția 12 din 20' && paused.banner?.buttons.join() === 'Continuă,De la început,Oprește calibrarea' && paused.focus === 'continue'
+          && resumed.id === 'R12' && lost.banner?.role === 'alert' && lost.banner?.text.includes('la propoziția 13') && Boolean(still.banner) && back13.id === 'R13',
+        `"${paused.banner?.title}" (${paused.banner?.buttons.join(' / ')}, focus ${paused.focus}); back at ${resumed.id}; mic gone: "${lost.banner?.title}" (${lost.banner?.role}); still gone: "${still.banner?.text.slice(0, 40)}…"; back at ${back13.id}`);
+
+      // 14 sentences read: too few. Read the missing ones: R5 now, the rest skipped again.
+      const short = await calWait((x) => x.banner?.title === 'Încă nu e destul pentru calibrare', 3000);
+      await shot('cal-too-short', kw);
+      await act('missed');
+      const missed5 = await calWait((x) => x.id === 'R5', 2000);
+      await read(0.6);
+      for (let i = 0; i < 5; i++) await skip(); // R6, R17…R20
+      const m1 = await calWait((x) => x.id === 'M1', 3000);
+      t.check('UI-PREP-08', 'fewer than 15 sentences read: "Not enough to calibrate yet" with Read the missing 6 and Start over; reading them goes through only those, and at 15 the calibration goes on',
+        short.banner?.text === 'S-au citit doar 14 propoziții (sunt necesare 15).' && short.banner?.buttons.join() === 'Citește cele 6 rămase,De la început'
+          && missed5.count === 'Propoziția 5 din 20' && m1.id === 'M1',
+        `"${short.banner?.text}" (${short.banner?.buttons.join(' / ')}); then ${missed5.id}, …, ${m1.id}`);
+
+      // The mixed part: M1 and E1 read, the rest skipped.
+      await read(0.6);
+      for (let i = 0; i < 9; i++) await skip(); // M2…M10
+      const e1 = await calWait((x) => x.id === 'E1', 2000);
+      await read(0.6);
+      for (let i = 0; i < 4; i++) await skip(); // E2…E5
+      // The free talk: Finish only from 0:30, Enter before that does nothing, the part ends by itself at 1:00.
+      const talk = await calWait((x) => x.title === 'Vorbiți liber un minut', 3000);
+      await say(3);
+      await calWait((x) => x.count.includes('0:28'), 32000);
+      await calKey('Enter');
+      await sleep(300);
+      const before30 = await calView();
+      const after30 = await calWait((x) => x.count.includes('0:31'), 5000);
+      const talkAt = Date.now();
+      desk.answers.push({ status: 409, body: { error: 'busy', message: 'A meeting is being recorded. Stop it first.' } });
+      const busy = await calWait((x) => x.banner?.title === 'Opriți mai întâi înregistrarea', 34000);
+      const endedAfter = (Date.now() - talkAt) / 1000;
+      await act('save');
+      const done = await calWait((x) => x.title === '' && x.command.startsWith('npm run calibrate'), 5000);
+      await shot('cal-done', kw);
+      await act('copy');
+      await sleep(200);
+      const copied = await k('window.__clipboard');
+      t.check('UI-PREP-11', 'free talk: the prompt and a clock counting up; Finish disabled and Enter ignored before 0:30; the part ends by itself at 1:00',
+        talk.count.startsWith('Vorbire liberă · 0:0') && talk.count.endsWith('din 1:00') && before30.acts.includes('finish:off') && before30.title === 'Vorbiți liber un minut'
+          && after30.acts.includes('finish') && endedAfter > 26 && endedAfter < 33,
+        `${talk.count}; at 0:28 ${before30.acts.find((a) => a.startsWith('finish'))}, at 0:31 ${after30.acts.find((a) => a.startsWith('finish'))}; ended ${endedAfter.toFixed(1)} s after 0:31`);
+      t.check('UI-PREP-09', 'keyboard and screen readers: R, S, Space, Esc and Enter drove every step above, and a key held down (repeat) acts once; each action button names its key (aria-keyshortcuts); the current part is aria-current="step"; the sentence a polite live region, English ones lang="en"; failures are alerts; nothing behind the view shows',
+        r2.keys.join() === 'R,S,Space' && held.id === 'R11' && held.count === 'Propoziția 11 din 20' && e1.sentenceLang === 'en' && e1.tag === 'Engleză' && m1.tag === 'Română cu cuvinte englezești' && m1.count === 'Mixte · 1 din 15'
+          && m1.steps.includes('>Mixte') && e1.live === 'polite' && lost.banner?.role === 'alert' && !e1.mainShown,
+        `keys ${r2.keys.join(' ')}; Space, S and R repeating on R11: ${held.count}; M1 "${m1.tag}" (${m1.count}), E1 lang=${e1.sentenceLang} "${e1.tag}"; steps ${m1.steps.join(' ')}`);
+
+      // What the page sent: the recording without the dropped tries, the marks, nothing on /ws.
+      const posts = desk.posts;
+      const body = posts[1]?.body ?? Buffer.alloc(0);
+      const samples = new Float32Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength - (body.byteLength % 4)));
+      const sent: { id: string; start: number; end: number }[] = JSON.parse((posts[1]?.headers['x-marks'] as string) ?? '[]');
+      const islands: { start: number; end: number }[] = []; // where the tone is: frames of 32 ms above -40 dBFS
+      for (let f = 0, from = -1; f <= samples.length / 512; f++) {
+        let sum = 0;
+        for (let i = f * 512; i < Math.min(samples.length, (f + 1) * 512); i++) sum += samples[i] * samples[i];
+        const loud = f < samples.length / 512 && 10 * Math.log10(sum / 512 + 1e-12) > -40;
+        if (loud && from < 0) from = f;
+        if (!loud && from >= 0) {
+          if (f - from >= 3) islands.push({ start: (from * 512) / SR, end: (f * 512) / SR });
+          from = -1;
+        }
+      }
+      const read_ = sent.filter((m) => /^[RME]\d/.test(m.id));
+      const fits = read_.map((m) => {
+        const inside = islands.filter((i) => i.start < m.end && i.end > m.start);
+        return inside.length === 1 && inside[0].start - m.start > -0.05 && inside[0].start - m.start < 0.65 && m.end - inside[0].end > -0.05 && m.end - inside[0].end < 2.1;
+      });
+      const misfits = read_.filter((_, i) => !fits[i]).map((m) => {
+        const inside = islands.filter((i) => i.start < m.end && i.end > m.start);
+        return `${m.id} ${m.start}–${m.end} around ${inside.map((i) => `${i.start.toFixed(3)}–${i.end.toFixed(3)}`).join(' + ') || 'no voice'}`;
+      });
+      const byId = Object.fromEntries(sent.map((m) => [m.id, m]));
+      const order = 'S R1 R2 R3 R4 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R5 M1 E1 F';
+      t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
+        posts.length === 2 && posts[0].body.equals(body) && posts[1].query.mixed === '1' && posts[1].query.name === 'Ana' && posts[1].headers['content-type'] === 'application/octet-stream'
+          && sent.map((m) => m.id).join(' ') === order && sent.every((m) => Object.keys(m).join() === 'id,start,end')
+          && islands.length === 19 && fits.every(Boolean) && byId.S.start === 0 && Math.abs(byId.S.end - 10) < 0.2 && Math.abs(byId.F.end - byId.F.start - 60) < 0.3
+          && byId.R12.start - byId.R11.end < 1.5 && byId.R7.start - byId.R4.end > 2 && byId.R7.start - byId.R4.end < 3.2 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou'
+          && done.banner?.title === 'Înregistrare salvată: Ana' && copied === done.command,
+        `${posts.length} saves (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}${misfits.length ? ` (not: ${misfits.join(', ')})` : ''}; `
+          + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; R4 end ${byId.R4?.end} → R7 start ${byId.R7?.start}; ${desk.connections()} WebSocket connections; "${done.banner?.title}"`);
+
+      // The server's limit on a recording (GET /calibrate/script's maxSec): 16 s on this stand-in. The page stops 1 s
+      // before it, in R2, sends nothing (the server would refuse it, 413) and starts again from Before you start.
+      const tight = await fakeServer({ calibrationMaxSec: 16 });
+      fakes.push(tight);
+      await openCalibration(tight);
+      await calWait((x) => x.mic === 'mic-cue' && x.acts.includes('start:off'));
+      await setField('nameField', 'Ana');
+      await calWait((x) => x.acts.includes('start'), 3000);
+      await act('start');
+      await calWait((x) => x.id === 'R1', 14000);
+      await say(1.2);
+      const limit = await calWait((x) => Boolean(x.banner), 8000);
+      await shot('cal-too-long-recording', kw);
+      await sleep(500);
+      const postsAtLimit = tight.posts.length;
+      await act('stop');
+      const again = await calWait((x) => x.title === 'Calibrarea unei persoane', 3000);
+      t.check('UI-PREP-24', 'a recording that reaches the server\'s limit (maxSec, 16 s on a stand-in): the page stops recording 1 s before it with "The recording is too long to save" (an alert) and Start again (focused), sends nothing, and Start again goes back to Before you start with the name kept',
+        limit.banner?.title === 'Înregistrarea e prea lungă pentru a fi salvată' && limit.banner?.role === 'alert' && limit.banner?.buttons.join() === 'Reîncepe'
+          && limit.focus === 'stop' && postsAtLimit === 0 && again.name === 'Ana' && again.acts.includes('start'),
+        `"${limit.banner?.title}" (${limit.banner?.role}; ${limit.banner?.buttons.join(' / ')}, focus ${limit.focus}); ${postsAtLimit} saves; then "${again.title}", name ${again.name}`);
+      kw.destroy();
+    }
+
     server = await serve();
     // ---------- one mic: the page as before ----------
     let s = await open();

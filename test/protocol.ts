@@ -4,11 +4,16 @@
 //   node test/protocol.ts
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import { ROOT, SR, startServer, speakers, sleep, suite, fakeElevenLabs, pageRoutes, publicFiles } from './helpers.ts';
 import { fmtTime } from '../lib/session.ts';
+import { decodeWav } from '../lib/wav.ts';
+import { parseMarks } from '../lib/calibrate.ts';
+import { calibrationScript } from '../lib/calibration-script.ts';
+import { MAX_BYTES } from '../lib/calibration-recording.ts';
 import type { TestServer } from '../types/test.ts';
 
 const t = suite('protocol');
@@ -46,6 +51,106 @@ async function connect(server: TestServer, { mono = false }: { mono?: boolean } 
     last: (type: string) => msgs.filter((m) => m.type === type).at(-1),
     close: () => new Promise((r) => (ws.readyState === WebSocket.CLOSED ? r() : (ws.once('close', r as () => void), ws.close()))) as Promise<void>,
   };
+}
+
+// ---------- a speaker's calibration: the reading screens' routes (#83, phase 2a) ----------
+// First, on a server of their own that needs no model: they only save files.
+const cal = await startServer({ until: 'listening' });
+const calRan = new Set<string>(); // which of the three got to their check, so a crash fails the others by name
+const calCheck: typeof t.check = (id, ...rest) => (calRan.add(id), t.check(id, ...rest));
+try {
+  const audio = new Float32Array(14 * SR); // 10 s quiet, a "sentence" (a tone) at 10.5–12 s, then quiet
+  for (let i = 10.5 * SR; i < 12 * SR; i++) audio[i] = 0.1 * Math.sin(i / 4);
+  const marks = [{ id: 'S', start: 0, end: 10 }, { id: 'R1', start: 10, end: 13 }, { id: 'F', start: 13, end: 14 }];
+  const own = { Origin: cal.url }; // what the page sends: its own origin
+  const save = (body: Float32Array | Uint8Array, { m = marks as object, query = 'name=Ana%20Maria&mixed=1', headers = own as Record<string, string> } = {}) =>
+    fetch(`${cal.url}/calibrate/recording?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(m), ...headers }, body });
+  const files = () => (fs.existsSync(cal.calibration) ? fs.readdirSync(cal.calibration).sort() : []);
+
+  const foreign = await save(audio, { headers: { Origin: 'http://evil.example' } });
+  const foreignBody: any = await foreign.json();
+  calCheck('PROT-CAL-01', 'POST /calibrate/recording from another website: 403, nothing written',
+    foreign.status === 403 && foreignBody.error === 'forbidden' && files().length === 0, `${foreign.status} ${foreignBody.error}; ${files().length} files`);
+
+  const plain: any = await (await fetch(`${cal.url}/calibrate/script`)).json();
+  const withMixed: any = await (await fetch(`${cal.url}/calibrate/script?mixed=1`)).json();
+  const ids = (x: { items: { id: string }[] }) => x.items.map((i) => i.id).join(' ');
+  const ok = await save(audio);
+  const saved: any = await ok.json();
+  const first = files();
+  const wav = first.find((f) => f.endsWith('.wav')) ?? '';
+  const header = wav ? fs.readFileSync(path.join(cal.calibration, wav)) : Buffer.alloc(0);
+  const decoded = wav ? decodeWav(header) : { sampleRate: 0, samples: new Float32Array(0) };
+  const sameAudio = decoded.samples.length === audio.length && decoded.samples.every((x, i) => Math.abs(x - audio[i]) < 2 / 32768);
+  const marksFile = first.find((f) => f.endsWith('.marks.json')) ?? '';
+  const back = marksFile ? parseMarks(fs.readFileSync(path.join(cal.calibration, marksFile), 'utf8'), calibrationScript({ mixed: true })) : [];
+  const stem = wav.replace(/\.wav$/, '');
+  const pathsOk = [saved.wav, saved.marks].every((p: string) => fs.existsSync(path.resolve(ROOT, p.replace(/^"|"$/g, ''))));
+  // A meeting recording on another connection: the save waits for its Stop.
+  const meeting = await connect(cal);
+  await meeting.audio([null], 1);
+  await sleep(300);
+  const busy = await save(audio);
+  const busyBody: any = await busy.json();
+  const duringMeeting = files().length;
+  meeting.json({ type: 'flush' });
+  await sleep(300);
+  const after = await save(audio, { query: 'name=Ana%20Maria' });
+  const afterBody: any = await after.json();
+  await meeting.close();
+  const firstStill = fs.readFileSync(path.join(cal.calibration, wav)).equals(header);
+  calCheck('PROT-CAL-06', 'GET /calibrate/script gives the script (S, R1…R20, F; M1…M10 and E1…E5 with mixed=1) and the 8-minute limit; POST /calibrate/recording saves a 16 kHz mono 16-bit WAV of the body and the marks under calibration/ (named by time and person) and answers where, with the command; 409 while a meeting records, saved again after its Stop, never over the first files',
+    plain.silenceSec === 10 && plain.freeTalkSec === 60 && plain.maxSec === 480 && ids(plain) === ['S', ...Array.from({ length: 20 }, (_, i) => `R${i + 1}`), 'F'].join(' ')
+      && withMixed.items.length === 37 && withMixed.items.some((i: { id: string; lang: string }) => i.id === 'E1' && i.lang === 'en')
+      && ok.status === 200 && first.length === 2 && /^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_Ana-Maria$/.test(stem) && first.includes(`${stem}.marks.json`)
+      && header.readUInt16LE(22) === 1 && header.readUInt32LE(24) === 16000 && header.readUInt16LE(34) === 16 && sameAudio
+      && back.map((m) => `${m.id} ${m.start}-${m.end}`).join(', ') === marks.map((m) => `${m.id} ${m.start}-${m.end}`).join(', ') && back[1].text === calibrationScript()[1].text
+      && saved.command === `npm run calibrate -- ${saved.wav} --marks ${saved.marks} --mixed` && pathsOk
+      && busy.status === 409 && busyBody.error === 'busy' && duringMeeting === 2
+      && after.status === 200 && !afterBody.command.endsWith('--mixed') && files().length === 4 && firstStill
+      && !(fs.existsSync(cal.transcripts) && fs.readdirSync(cal.transcripts).some((f) => f.endsWith('.wav'))),
+    `script ${plain.items.length}/${withMixed.items.length} items; saved ${ok.status} ${first.join(' ')} (${decoded.sampleRate} Hz, ${decoded.samples.length} samples, same audio: ${sameAudio}); `
+      + `command: ${saved.command}; while recording ${busy.status} ${busyBody.error}; after Stop ${after.status}, ${files().length} files`);
+
+  const before = files().length;
+  const refusals = {
+    unknown: await save(audio, { m: [...marks, { id: 'X1', start: 1, end: 2 }] }),
+    noSentence: await save(audio, { m: [marks[0], marks[2]] }),
+    pastTheEnd: await save(audio, { m: [marks[0], { id: 'R1', start: 10, end: 20 }] }),
+    twice: await save(audio, { m: [...marks, { id: 'R1', start: 12, end: 13 }] }),
+    notJson: await save(audio, { headers: { ...own, 'X-Marks': 'R1 10 13' } }),
+    oddBody: await save(new Uint8Array(3)),
+    empty: await save(new Uint8Array(0)),
+  };
+  const statuses = Object.entries(refusals).map(([k, r]) => `${k} ${r.status}`);
+  // Over 8 minutes: refused from the Content-Length, before the body is read; sent without one, once it passes the limit.
+  const tooLong = (chunked: boolean) => new Promise<{ status: number; ms: number }>((resolve) => {
+    const t0 = Date.now();
+    const req = http.request(`${cal.url}/calibrate/recording`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(marks), ...own, ...(chunked ? {} : { 'Content-Length': String(MAX_BYTES + 4) }) },
+    }, (res) => {
+      res.resume();
+      resolve({ status: res.statusCode as number, ms: Date.now() - t0 });
+      req.destroy();
+    });
+    req.on('error', () => {}); // the server closes the connection once it has answered
+    setTimeout(() => resolve({ status: 0, ms: Date.now() - t0 }), 10000);
+    if (chunked) {
+      const piece = Buffer.alloc(1 << 20);
+      const send = (left: number): unknown => (left > 0 && !req.destroyed ? req.write(piece, () => send(left - piece.length)) : undefined);
+      send(MAX_BYTES + piece.length);
+    } else req.write(Buffer.alloc(64 * 1024));
+  });
+  const declared = await tooLong(false);
+  const streamed = await tooLong(true);
+  calCheck('PROT-CAL-08', 'POST /calibrate/recording refuses what is not a calibration, writing nothing: 400 for marks the script lacks, none of its sentences, a mark past the end, an item twice, marks that are not JSON, a body that is not Float32 samples; 413 over 8 minutes, before the body is read',
+    Object.values(refusals).every((r) => r.status === 400) && declared.status === 413 && declared.ms < 2000 && streamed.status === 413 && files().length === before,
+    `${statuses.join(', ')}; over 8 min: ${declared.status} in ${declared.ms} ms, sent without a length ${streamed.status}; ${files().length - before} files written`);
+} catch (err: any) {
+  for (const id of ['PROT-CAL-01', 'PROT-CAL-06', 'PROT-CAL-08'].filter((id) => !calRan.has(id))) t.check(id, 'the calibration routes\' checks ran', false, err.stack);
+} finally {
+  await cal.stop();
 }
 
 const server = await startServer();

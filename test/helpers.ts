@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { decodeWav, encodeWav } from '../lib/wav.ts';
-import type { FakeConnection, FakeElevenLabs, FakeServer, StartServerOptions, StreamResult, Suite, TestCase, TestServer } from '../types/test.ts';
+import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from '../lib/calibration-script.ts';
+import type { FakeCalibrationPost, FakeConnection, FakeElevenLabs, FakeServer, StartServerOptions, StreamResult, Suite, TestCase, TestServer } from '../types/test.ts';
 import type { ServerMessage } from '../types/protocol.ts';
 
 /** serverMemory(): MB, as the system charges it (and its resident size) and as the server reports its parts (#48). */
@@ -38,6 +39,8 @@ export interface FakeElevenLabsOptions {
 export interface FakeServerOptions {
   /** Sent to the page after the ready status, before the mics limit. */
   greet?: ServerMessage[];
+  /** The longest calibration recording the stand-in takes (GET /calibrate/script's maxSec): the real server's by default. */
+  calibrationMaxSec?: number;
 }
 
 export interface TwoMicsOptions {
@@ -112,6 +115,7 @@ export async function startServer({ model = process.env.TEST_MODEL ?? 'parakeet-
     DEBUG: '1',
     SETTINGS_FILE: path.join(dir, 'settings.json'),
     TRANSCRIPTS_DIR: path.join(dir, 'transcripts'),
+    CALIBRATION_DIR: path.join(dir, 'calibration'),
     ENV_FILE: os.devNull,
     ELEVENLABS_API_KEY: undefined,
     ELEVENLABS_BASE_URL: undefined,
@@ -160,6 +164,7 @@ export async function startServer({ model = process.env.TEST_MODEL ?? 'parakeet-
     log: () => log,
     transcripts: path.join(dir, 'transcripts'),
     settingsFile: path.join(dir, 'settings.json'),
+    calibration: path.join(dir, 'calibration'),
     async stop() {
       const running = () => child.exitCode === null && child.signalCode === null; // a killed server has only a signal
       if (running()) {
@@ -384,17 +389,38 @@ export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propozi»
  * sends the page whatever the test wants. On connecting the page gets a ready fake model, then `greet` (e.g. the
  * tuning message), then a limit of two mics. send() goes to the newest connection.
  */
-export async function fakeServer({ greet = [] }: FakeServerOptions = {}): Promise<FakeServer> {
+export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }: FakeServerOptions = {}): Promise<FakeServer> {
   const routes = Object.fromEntries(pageRoutes().map(({ route, file, type }) => [route, [file, type]] as [string, [string, string]]));
+  const posts: FakeCalibrationPost[] = [];
+  const answers: { status: number; body: object }[] = [];
+  let connections = 0;
   const server = http.createServer((req, res) => {
-    const entry = routes[new URL(req.url as string, 'http://x').pathname];
-    if (!entry) return res.writeHead(404).end();
+    const url = new URL(req.url as string, 'http://x');
+    // The calibration's reading screens (#83): the script, as the real server gives it, and the save, recorded.
+    if (req.method === 'GET' && url.pathname === '/calibrate/script') {
+      const mixed = url.searchParams.get('mixed') === '1';
+      return res.writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ items: calibrationScript({ mixed }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC, maxSec: calibrationMaxSec }));
+    }
+    if (req.method === 'POST' && url.pathname === '/calibrate/recording') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        posts.push({ query: Object.fromEntries(url.searchParams), headers: req.headers, body: Buffer.concat(chunks) });
+        const answer = answers.shift() ?? { status: 200, body: { wav: 'calibration/fake.wav', marks: 'calibration/fake.marks.json', command: 'npm run calibrate -- calibration/fake.wav --marks calibration/fake.marks.json' } };
+        res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
+      });
+      return;
+    }
+    const entry = routes[url.pathname];
+    if (!entry || req.method !== 'GET') return res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': entry[1] }).end(fs.readFileSync(path.join(ROOT, 'public', entry[0])));
   });
   const wss = new WebSocketServer({ server, path: '/ws' });
   let client: import('ws').WebSocket | null = null;
   wss.on('connection', (ws) => {
     client = ws;
+    connections++;
     const send = (msg: object) => ws.send(JSON.stringify(msg));
     send({ type: 'models', active: 'fake', models: [{ id: 'fake', label: 'Fake model', engine: 'fake', size: '0 MB', download: '0 MB', notes: 'Stand-in for the tests.', installed: true, progress: null }] });
     send({ type: 'status', state: 'ready', message: 'Fake model ready', model: 'fake', detector: 'silero', language: 'ro' });
@@ -405,6 +431,9 @@ export async function fakeServer({ greet = [] }: FakeServerOptions = {}): Promis
   return {
     url: `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/`,
     send: (msg) => (client as import('ws').WebSocket).send(JSON.stringify(msg)), // the page has connected
+    connections: () => connections,
+    posts,
+    answers,
     close: () => new Promise((resolve) => {
       for (const ws of wss.clients) ws.terminate();
       wss.close();

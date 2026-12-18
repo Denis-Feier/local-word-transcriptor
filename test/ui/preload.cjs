@@ -1,5 +1,6 @@
 // Loaded into the page by test/ui/run.ts: fake microphones that play the test speakers instead of a real mic, and
-// fake audio outputs. The test changes window.__fake to plug devices in and out, re-pair one under a new id, or make
+// fake audio outputs. A device with audio 'cue' is a mic the test makes speak: window.__say(seconds) plays a tone on it
+// (the calibration's reading screens, #83, which find each sentence by the mic's level). The test changes window.__fake to plug devices in and out, re-pair one under a new id, or make
 // a mic record at 8 kHz or send only digital silence. Clipboard writes and downloads are captured instead of performed. Nothing is played out
 // loud: an output the page picks is silent, and window.__speakerLevel() measures what it would have played.
 //
@@ -34,6 +35,35 @@ window.__fake = saved ?? {
 };
 window.__fake.tracks = {};
 window.__fake.persist = () => sessionStorage.setItem('__fake', JSON.stringify({ ...window.__fake, tracks: undefined }));
+// The cue mics: a 220 Hz tone at -20 dBFS while the test "speaks" (window.__say), over noise at about -60 dBFS.
+window.__cues = [];
+window.__say = (sec) => {
+  for (const gain of window.__cues) {
+    const t0 = gain.context.currentTime;
+    gain.gain.setValueAtTime(0.14, t0);
+    gain.gain.setValueAtTime(0, t0 + sec);
+  }
+};
+const cueSource = async (ctx, dest) => {
+  const noise = ctx.createBuffer(1, 2 * 16000, 16000);
+  const data = noise.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.0017;
+  const hiss = ctx.createBufferSource();
+  hiss.buffer = noise;
+  hiss.loop = true;
+  const tone = ctx.createOscillator();
+  tone.frequency.value = 220;
+  const gain = ctx.createGain();
+  gain.gain.value = 0;
+  tone.connect(gain).connect(dest);
+  hiss.connect(dest);
+  hiss.start();
+  tone.start();
+  window.__cues.push(gain);
+  // Live before the page gets it: a context that starts late (a busy computer) would play a cue seconds after __say.
+  await ctx.resume();
+  while (ctx.currentTime === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 window.__clipboard = null;
 window.__download = null;
 window.__mics = []; // every mic the page opened: { id, autoGainControl }
@@ -56,16 +86,19 @@ md.getUserMedia = async ({ audio }) => {
   if (!dev || kind(dev) !== 'audioinput' || !f.present.includes(id)) throw Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' });
   window.__mics.push({ id, autoGainControl: audio.autoGainControl });
   const ctx = new AudioContext({ sampleRate: 16000 });
-  // A mic in f.silent sends digital silence: muted, or a Bluetooth headset whose mic macOS has stopped.
-  const pcm = f.silent?.includes(id) ? new Float32Array(10 * 16000) : AUDIO[dev.audio];
-  const buffer = ctx.createBuffer(1, pcm.length, 16000);
-  buffer.copyToChannel(pcm, 0);
-  const src = ctx.createBufferSource();
-  src.buffer = buffer;
-  src.loop = LOOP;
   const dest = ctx.createMediaStreamDestination();
-  src.connect(dest);
-  src.start();
+  if (dev.audio === 'cue' && !f.silent?.includes(id)) await cueSource(ctx, dest);
+  else {
+    // A mic in f.silent sends digital silence: muted, or a Bluetooth headset whose mic macOS has stopped.
+    const pcm = f.silent?.includes(id) ? new Float32Array(10 * 16000) : AUDIO[dev.audio];
+    const buffer = ctx.createBuffer(1, pcm.length, 16000);
+    buffer.copyToChannel(pcm, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = LOOP;
+    src.connect(dest);
+    src.start();
+  }
   const [track] = dest.stream.getAudioTracks();
   const settings = track.getSettings.bind(track);
   track.getSettings = () => ({ ...settings(), sampleRate: f.rates[id] ?? 48000 });

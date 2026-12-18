@@ -1,6 +1,7 @@
 // A speaker's calibration (#78, phase 0): the read-aloud script, the marks a recording of it carries, the settings
 // tried and what they did. lib/calibrate.ts analyses a recording; `npm run calibrate` runs it on a WAV. The page's
-// calibration screen and the server's POST /calibrate (phase 2) will share these shapes.
+// reading screens (/?calibrate, phase 2a, #83) and the server's calibration routes share the shapes at the end; the
+// server's POST /calibrate (phase 2) will share the rest.
 
 /** The script's parts, in the order they are recorded. */
 export type MarkKind = 'silence' | 'read' | 'mixed' | 'english' | 'free';
@@ -107,4 +108,37 @@ export interface CalibrationResult {
   /** What the model wrote for each read item with the picked settings, told Romanian; null when nothing was transcribed. */
   said: Record<string, string> | null;
   language: LanguageReport | null;
+}
+
+// ---------- the reading screens and the server (phase 2a, #83) ----------
+
+/** GET /calibrate/script: the script the page reads out, how long its two timed parts last, and the longest recording saved. */
+export interface ScriptResponse {
+  items: ScriptItem[];
+  silenceSec: number;
+  freeTalkSec: number;
+  /** POST /calibrate/recording refuses a longer recording (413): the page stops before it gets there. */
+  maxSec: number;
+}
+
+/** A mark as the page sends it (the X-Marks header of POST /calibrate/recording): the script names the rest. */
+export interface MarkTimes {
+  id: string;
+  start: number;
+  end: number;
+}
+
+/** POST /calibrate/recording saved the recording: the two files, and the command that analyses them. */
+export interface SavedRecording {
+  /** The WAV (16 kHz mono 16-bit) and the marks, as paths a person types: under the app's folder, relative to it. */
+  wav: string;
+  marks: string;
+  /** `npm run calibrate -- <wav> --marks <marks>`, with --mixed when the mixed part was read. */
+  command: string;
+}
+
+/** Why a calibration route refused a request: 403, 409, 400, 413, or 500 when the files could not be written. */
+export interface CalibrationRefusal {
+  error: 'forbidden' | 'busy' | 'bad-request' | 'too-large' | 'failed';
+  message: string;
 }

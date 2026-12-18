@@ -34,6 +34,7 @@ export const config: Config = {
   inDocker: env.IN_DOCKER === '1',
   transcriptsDir: env.TRANSCRIPTS_DIR ?? path.join(ROOT, 'transcripts'),
   settingsFile: env.SETTINGS_FILE ?? path.join(ROOT, '.settings.json'),
+  calibrationDir: env.CALIBRATION_DIR ?? path.join(ROOT, 'calibration'), // speakers' recordings of the script (#83): git ignores it
 
   defaultModel: env.MODEL ?? 'canary-1b-v2',
   autoInstall: env.AUTO_INSTALL === '1', // download the starting model if it's missing (desktop app first run)
