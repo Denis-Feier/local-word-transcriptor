@@ -57,6 +57,10 @@ measured here before anyone picks them.
 - **Published numbers** (transcribe.cpp's own runs of the Q8_0 files, FLEURS test): Romanian 20.46 % WER for the
   1.7B and 40.65 % for the 0.6B (English 3.2 / 4.2 %, Italian 2.7 / 5.2 %). Speed on an M4 Max with Metal: 1.7B 45×,
   0.6B 75× real time on an 11 s clip.
+- **First look on the M5** (2026-12-18, `ENG-09`, not the benchmark): both load on Metal in under 0.3 s; per sentence
+  through the app, median 732 ms for the 1.7B and 288 ms for the 0.6B (Canary 259 ms). On the synthetic fixture the
+  1.7B made 13 % WER, the 0.6B 45 %, and the 0.6B wrote the same voice differently from run to run, enough to fail
+  the scenarios' text check (`SCN-01`, `SCN-04`) while keeping every sentence on the right mic.
 - **How the app runs them:** told the audio is Romanian (transcribe.cpp renders `language Romanian<asr_text>` as the
   start of the answer) instead of auto-detecting among 30 languages. No previous-text prompt (`noPrompt`): it would
   go into the system message, transcribe.cpp notes that the 0.6B echoes that text into its output, and the
