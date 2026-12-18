@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { decodeWav, encodeWav } from '../lib/wav.ts';
 import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from '../lib/calibration-script.ts';
+import { residentMemory } from './system.ts';
 import type { FakeCalibrationPost, FakeConnection, FakeElevenLabs, FakeServer, StartServerOptions, StreamResult, Suite, TestCase, TestServer } from '../types/test.ts';
 import type { ServerMessage } from '../types/protocol.ts';
 
@@ -189,18 +190,19 @@ export function parseTopMem(out: string, pid: number): number | null {
   return row ? Math.round(Number(row[2]) * (UNITS[row[3]] as number)) : null;
 }
 
-const resident = async (pid: number | undefined) => Math.round(Number((await promisify(execFile)('ps', ['-o', 'rss=', '-p', String(pid)])).stdout) / 1024);
 
 /**
  * A process's memory in MB, as the system charges it to the process. On macOS that is its physical footprint (what
  * Activity Monitor shows), not its resident size: V8 and malloc hand freed memory back to macOS as "reusable"
  * (MADV_FREE_REUSABLE), which stays resident, and counted by `ps`, until the system needs it. So the resident size
  * stayed up after the server's heap shrank by 124 MB, and fell by 80 MB whenever another process needed memory
- * (the stress run of 2026-11-08: STRESS-MEET-08 and -SOAK-06 failed on that alone). Elsewhere, and if `top` gives no
- * answer, the resident size. `rss` is the resident size, for comparison.
+ * (the stress run of 2026-11-08: STRESS-MEET-08 and -SOAK-06 failed on that alone). On Windows its private bytes,
+ * the memory only it holds (Windows trims a working set when it likes). Elsewhere, and if `top` gives no answer, the
+ * resident size. `rss` is the resident size (the working set on Windows), for comparison.
  */
 export async function processMemory(pid: number | undefined): Promise<{ mb: number, rss: number, footprint: boolean }> {
-  const rss = await resident(pid);
+  const { rss, private: own } = await residentMemory(pid);
+  if (own !== null) return { mb: own, rss, footprint: false };
   if (process.platform !== 'darwin') return { mb: rss, rss, footprint: false };
   try {
     const { stdout } = await promisify(execFile)('top', ['-l', '1', '-pid', String(pid), '-stats', 'pid,mem'], { timeout: 10000 });

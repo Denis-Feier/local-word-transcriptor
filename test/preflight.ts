@@ -54,15 +54,35 @@ export function modelWhole(model: ModelLike, where: string): { ok: boolean, deta
 }
 
 /** Another test run going on: it would slow this one (and the 2026-12-18 benchmark waited for one). */
-function otherRuns(): string[] {
-  if (process.platform === 'win32') return [];
-  const out = tryRun('ps', ['-A', '-o', 'pid=,command=']) ?? '';
-  return out.split('\n').map((l) => l.trim()).filter((l) => /test\/run-all\.ts|scripts\/benchmark(-suite)?\.ts/.test(l))
-    .filter((l) => Number(l.split(/\s+/)[0]) !== process.pid && Number(l.split(/\s+/)[0]) !== process.ppid);
+async function otherRuns(): Promise<string[]> {
+  const { processRows } = await import('./system.ts');
+  let rows: { pid: number, cmd: string }[] = [];
+  try {
+    rows = processRows();
+  } catch {
+    return [];
+  }
+  return rows.filter((r) => /test[\\/]run-all\.ts|scripts[\\/]benchmark(-suite)?\.ts/.test(r.cmd) && r.pid !== process.pid && r.pid !== process.ppid)
+    .map((r) => `${r.pid} ${r.cmd}`);
+}
+
+/** The readings the stress tier takes of its servers, tried on this process: a system that cannot give them fails every group. */
+async function readings(): Promise<{ ok: boolean, detail: string }> {
+  const { OPEN_FILES, openFiles, processRows } = await import('./system.ts');
+  const { processMemory } = await import('./helpers.ts');
+  try {
+    const mem = await processMemory(process.pid);
+    const files = await openFiles(process.pid);
+    const listed = processRows().some((r) => r.pid === process.pid);
+    const ok = mem.mb > 0 && files > 0 && listed;
+    return { ok, detail: `this process: ${mem.mb} MB${mem.footprint ? ' (footprint)' : process.platform === 'win32' ? ' (private bytes)' : ' (resident)'}, ${files} ${OPEN_FILES}, ${listed ? 'in' : 'missing from'} the process list` };
+  } catch (err) {
+    return { ok: false, detail: `cannot read processes here: ${(err as Error).message.split('\n')[0]}` };
+  }
 }
 
 /**
- * The checks. `stress`: for the stress tier (needs macOS or Linux, its tools, its models, Electron, disk); otherwise
+ * The checks. `stress`: for the stress tier (macOS, Windows or Linux, its tools, its models, Electron, disk); otherwise
  * for a benchmark. `allowBattery`: run on battery or in Low Power Mode anyway (the report says so).
  */
 export async function preflight({ stress = true, allowBattery = false, root = process.cwd(), models = [] as string[] } = {}): Promise<Finding[]> {
@@ -75,14 +95,20 @@ export async function preflight({ stress = true, allowBattery = false, root = pr
 
   const platform = process.platform;
   if (stress) {
-    if (platform === 'win32') add('System', false, 'Windows: the stress tier reads processes with ps and lsof, which Windows lacks; run the benchmark here, the stress tier on a Mac or Linux');
+    if (platform === 'win32') add('System', false, `Windows ${os.release()}: readings through PowerShell (memory is private bytes, open files are handles), no thermal readings, STRESS-DISK-01 and -02 skipped`, false);
     else if (platform === 'darwin') add('System', true, `macOS ${os.release()}`);
-    else add('System', true, 'Linux: memory is the resident size (no physical footprint), no thermal readings, STRESS-DISK-01 skipped (needs hdiutil)', false);
-    for (const tool of platform === 'win32' ? [] : ['ps', 'lsof']) add(`Tool: ${tool}`, tryRun('which', [tool]) !== null, tryRun('which', [tool])?.trim() || `${tool} not found`);
+    else add('System', false, 'Linux: memory is the resident size (no physical footprint), no thermal readings, STRESS-DISK-01 skipped (needs hdiutil)', false);
+    for (const tool of platform === 'win32' ? ['powershell.exe'] : ['ps', 'lsof']) {
+      const where = tryRun(platform === 'win32' ? 'where' : 'which', [tool])?.trim().split(/\r?\n/)[0];
+      add(`Tool: ${tool}`, Boolean(where), where || `${tool} not found`);
+    }
+    const read = await readings();
+    add('Readings', read.ok, read.detail);
+    const fleurs = fs.existsSync(path.join(root, 'benchmarks', 'data', 'fleurs-ro', 'test.tsv'));
     if (platform === 'darwin') {
       const ioana = /^Ioana\s/m.test(tryRun('say', ['-v', '?']) ?? '');
-      add('Voice', ioana, ioana ? 'say -v Ioana (the meetings\' voices)' : 'no Ioana voice: the meetings use the fixture\'s 3 sentences. Add it in System Settings › Accessibility › Spoken Content › System voice › Manage Voices (Romanian, Ioana)', false);
-    } else add('Voice', false, 'no macOS Ioana voice here: the meetings use the fixture\'s 3 sentences, so their accuracy and attribution are weaker evidence than a Mac\'s', false);
+      add('Voice', ioana, ioana ? 'say -v Ioana (the meetings\' voices)' : `no Ioana voice: the meetings use ${fleurs ? 'FLEURS readings' : 'the fixture\'s 3 sentences'}. Add it in System Settings › Accessibility › Spoken Content › System voice › Manage Voices (Romanian, Ioana)`, false);
+    } else add('Voice', fleurs, fleurs ? 'FLEURS Romanian readings (real voices; a Mac uses its Ioana voice, so the two are not compared line for line)' : 'no FLEURS set yet: the meetings would use the fixture\'s 3 sentences, weak evidence for accuracy and attribution. npm run setup:tests downloads it', false);
     let electron = '';
     try {
       electron = (await import('electron')).default as unknown as string;
@@ -90,6 +116,12 @@ export async function preflight({ stress = true, allowBattery = false, root = pr
     add('Electron', Boolean(electron) && fs.existsSync(electron), electron ? `Electron at ${path.relative(root, electron)}` : 'Electron not installed: npm ci');
   }
 
+  if (platform === 'win32') {
+    const { windowsPower } = await import('./system.ts');
+    const { onAc, saver } = await windowsPower();
+    add('Power', onAc !== false || allowBattery, onAc === null ? 'not readable' : onAc ? 'on mains power' : `on battery${allowBattery ? ' (allowed by --allow-battery: speeds not comparable)' : ': plug the computer in, or pass --allow-battery (speeds not comparable)'}`);
+    add('Power plan', !saver || allowBattery, saver === null ? 'not readable' : saver ? `Power saver: it holds the CPU back${allowBattery ? ' (allowed by --allow-battery)' : '; pick Balanced or High performance, or pass --allow-battery'}` : 'not Power saver');
+  }
   if (platform === 'darwin') {
     const batt = tryRun('pmset', ['-g', 'batt']) ?? '';
     const onAc = /'AC Power'/.test(batt);
@@ -105,7 +137,7 @@ export async function preflight({ stress = true, allowBattery = false, root = pr
   const needGb = stress ? 3 : 1;
   add('Disk', freeGb >= needGb, `${freeGb.toFixed(1)} GB free (${needGb} GB needed${stress ? ': WAVs of up to 4 h per mic' : ''})`);
 
-  const others = otherRuns();
+  const others = await otherRuns();
   add('Other runs', others.length === 0, others.length ? `another test or benchmark is running: ${others.map((l) => l.slice(0, 80)).join('; ')}` : 'none');
 
   // The models: the stress tier's own, then whatever the caller names (a benchmark's).

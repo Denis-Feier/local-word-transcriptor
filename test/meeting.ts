@@ -110,16 +110,89 @@ function pieces(file) {
   return out;
 }
 
+// ---------- FLEURS voices: a computer without the Ioana voice (Windows, Linux) ----------
+
+const FLEURS = path.join(ROOT, 'benchmarks', 'data', 'fleurs-ro'); // lib/benchmark/dataset.ts; npm run setup:tests downloads it
+const fleursReady = () => fs.existsSync(path.join(FLEURS, 'test.tsv')) && fs.existsSync(path.join(FLEURS, 'test'));
+const db = (x: number) => 20 * Math.log10(Math.max(x, 1e-9));
+const FRAME = 512;
+const frameLevels = (x: Float32Array) => {
+  const out: number[] = [];
+  for (let i = 0; i + FRAME <= x.length; i += FRAME) {
+    let sum = 0;
+    for (let k = 0; k < FRAME; k++) sum += x[i + k] * x[i + k];
+    out.push(db(Math.sqrt(sum / FRAME)));
+  }
+  return out;
+};
+const percentile = (xs: number[], q: number) => [...xs].sort((a, b) => a - b)[Math.floor(q * (xs.length - 1))];
+
+/**
+ * A FLEURS clip as a voice of the meeting (issue #3's harness): its own room noise gated away (it would come and go
+ * with the voice: the meeting adds the room itself), cut to its speech (60 ms kept) and its loud part (p90) at -14 dBFS.
+ */
+function fleursClip(c: { file: string, text: string, p05: number, p90: number }) {
+  const x = loadWav(path.join(FLEURS, 'test', c.file));
+  const lv = frameLevels(x);
+  const target = lv.map((v) => (v >= c.p05 + 12 ? 1 : v <= c.p05 + 4 ? 0.02 : 0.02 + (0.98 * (v - c.p05 - 4)) / 8));
+  const g = target.map((v, i) => Math.max(v, target[i + 1] ?? 0, 0.6 * (target[i - 1] ?? 0), 0.3 * (target[i - 2] ?? 0))); // open early, close slowly
+  const gated = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const f = i / FRAME - 0.5;
+    const a = Math.max(0, Math.min(g.length - 1, Math.floor(f)));
+    const b = Math.min(g.length - 1, a + 1);
+    const w = Math.min(1, Math.max(0, f - a));
+    gated[i] = x[i] * ((g[a] ?? 0.02) * (1 - w) + (g[b] ?? 0.02) * w);
+  }
+  const loud = c.p05 + 12;
+  const first = Math.max(0, lv.findIndex((v) => v > loud) * FRAME - 960);
+  const last = Math.min(x.length, (lv.length - [...lv].reverse().findIndex((v) => v > loud)) * FRAME + 960);
+  const gain = 10 ** ((-14 - c.p90) / 20);
+  return clip(c.text, Float32Array.from(gated.subarray(first, last), (v) => v * gain));
+}
+
+/**
+ * Each person's voice from FLEURS Romanian: the clean readings (noise under -50 dB, 22 dB of speech above it, under
+ * 14 s), one per sentence so nobody repeats anyone, dealt in turn to the people. Their levels are measured once and
+ * kept in the temp folder.
+ */
+function fleursVoices(people: number, keep: (i: number) => boolean) {
+  const statsFile = path.join(CACHE, `fleurs-${fs.statSync(path.join(FLEURS, 'test.tsv')).mtimeMs}.json`);
+  let stats: { id: string, file: string, text: string, p05: number, p90: number, sec: number }[];
+  if (fs.existsSync(statsFile)) stats = JSON.parse(fs.readFileSync(statsFile, 'utf8'));
+  else {
+    stats = fs.readFileSync(path.join(FLEURS, 'test.tsv'), 'utf8').trim().split('\n').map((l) => l.split('\t'))
+      .filter(([, file]) => file && fs.existsSync(path.join(FLEURS, 'test', file)))
+      .sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))
+      .map(([id, file, text]) => {
+        const x = loadWav(path.join(FLEURS, 'test', file));
+        const lv = frameLevels(x);
+        return { id, file, text: text.replace(/[„”«»"]/g, '').trim(), p05: percentile(lv, 0.05), p90: percentile(lv, 0.9), sec: x.length / SR };
+      });
+    fs.mkdirSync(CACHE, { recursive: true });
+    fs.writeFileSync(`${statsFile}.${process.pid}.tmp`, JSON.stringify(stats));
+    fs.renameSync(`${statsFile}.${process.pid}.tmp`, statsFile); // parallel lanes share the cache
+  }
+  const once = new Map<string, (typeof stats)[number]>();
+  for (const c of stats) if (c.p05 < -50 && c.p90 - c.p05 > 22 && c.sec < 14 && !once.has(c.id)) once.set(c.id, c);
+  const list = [...once.values()].filter((_, i) => keep(i));
+  const out: ReturnType<typeof clip>[][] = Array.from({ length: people }, () => []);
+  list.forEach((c, i) => out[i % people].push(fleursClip(c)));
+  return { source: `FLEURS Romanian (${list.length} sentences, real voices; no Ioana voice here)`, people: out };
+}
+
 /**
  * Each person's voice: a list of clips { text, samples, roomed, short }. The sentence bank spoken by macOS
- * `say -v Ioana` at the person's pace (cached in the temp folder); without that voice, the fixture's three sentences;
- * with recordings, pieces of those (text null until the caller fills it in). keep(i) picks sentences from the bank.
+ * `say -v Ioana` at the person's pace (cached in the temp folder); without that voice (Windows, Linux), real people
+ * reading FLEURS sentences, once the benchmark's set is downloaded (npm run setup:tests), else the fixture's three
+ * sentences; with recordings, pieces of those (text null until the caller fills it in). keep(i) picks sentences.
  */
 export async function voices({ people = 3, recordings = null, keep = () => true }: { people?: number, recordings?: string | null, keep?: (i: number) => boolean } = {}) {
   if (recordings) {
     const files = recordings.split(',');
     return { source: 'recordings', people: Array.from({ length: people }, (_, p) => pieces(files[p % files.length])) };
   }
+  if (!hasIoana() && fleursReady()) return fleursVoices(people, keep);
   if (!hasIoana()) {
     const all = loadWav(FIXTURE);
     const clips = FIXTURE_SENTENCES.map(([a, b, text]) => clip(text, all.slice(Math.round(a * SR), Math.round(b * SR))));

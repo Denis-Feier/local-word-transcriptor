@@ -17,6 +17,7 @@ import { wordKey } from '../lib/steady.ts';
 import { TUNING, sanitizeTuning } from '../lib/tuning.ts';
 import { sharedWords } from '../lib/wer.ts';
 import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure } from './helpers.ts';
+import { OPEN_FILES, OPEN_FILES_SLACK, WINDOWS, openFiles, processRows } from './system.ts';
 import { CHUNK, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWords, heavy, hoursScript, judge, keepsUp, meeting, meetingFrom, memoryCheck, memoryWords, quantile, serverMemoryOk, sessionBlocks, table, truth, voices, windows } from './meeting.ts';
 
 /** What play() records: every message with the audio sent when it arrived (sentSec), the probes and the memory samples. */
@@ -48,7 +49,6 @@ const STEP = CHUNK / SR;
 // The server's memory as the system charges it (helpers.ts: its physical footprint on macOS), one reading; checks that
 // compare two moments take settledMemory(), the median of a few.
 const memoryNow = async (pid) => (await processMemory(pid)).mb;
-const openFiles = async (pid) => (await run('lsof', ['-p', String(pid)], { maxBuffer: 1 << 24 })).stdout.trim().split('\n').length - 1;
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -64,8 +64,7 @@ const usable = (id) => {
 
 /** The server and its descendants (a model's own process: whisper-server, Python, the Apple speech helper), with their memory in KB. */
 function family(serverPid) {
-  const rows = (execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=,command=']).toString().trim().split('\n')
-    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean) as RegExpMatchArray[]).map(([, pid, ppid, rss, cmd]) => ({ pid: +pid, ppid: +ppid, rss: +rss, cmd }));
+  const rows = processRows();
   const members = new Set([serverPid]);
   for (let grew = true; grew;) {
     grew = false;
@@ -403,7 +402,7 @@ async function longMeeting(three) {
     const strays = presLines.filter((l) => l.mic === 1 && l.kind !== 'ok').length;
     t.check('STRESS-MEET-11', 'the presentation: pieces ≤ 20 s, nothing on mic 2 but its questions, accuracy kept',
       pres && longest <= 20.5 && strays === 0 && pres.wer[0] <= B.R.wer[0] + 0.03, `longest piece ${p(longest, 1)} s, ${strays} stray lines on mic 2, WER ${pc(pres?.wer[0] ?? NaN, 1)} vs R ${pc(B.R.wer[0], 1)}`);
-    t.check('STRESS-MEET-12', 'open files back to the baseline after the client leaves', filesAfter <= filesBefore + 2, `${filesBefore} → ${filesAfter}`);
+    t.check('STRESS-MEET-12', 'open files back to the baseline after the client leaves', filesAfter <= filesBefore + OPEN_FILES_SLACK, `${OPEN_FILES} ${filesBefore} → ${filesAfter}`);
     const steady = steadyCheck(r.partials);
     t.check('STRESS-MEET-13', 'steady live text for the whole meeting: every live text extends the one before, no word taken back (#26)', steady.broken === 0,
       `${steady.guesses} live texts for ${steady.sentences} sentences; ${steady.broken} sentence(s) with text taken back${steady.example ? `, e.g. ${steady.example}` : ''}`);
@@ -566,8 +565,8 @@ async function connections() {
     const [files1, mem1] = [await openFiles(server.pid), await settledMemory(server.pid)];
     const answers = (await fetch(`${server.url}/`)).status === 200;
     const txt = fs.readdirSync(server.transcripts).filter((n) => n.endsWith('.txt')).flatMap((n) => fs.readFileSync(path.join(server.transcripts, n), 'utf8').split('\n').filter(Boolean));
-    t.check('STRESS-CONN-01', `${cycles} connections opened and closed: open files and memory back, the server answers`, files1 <= files0 + 2 && mem1 - mem0 <= 30 && answers,
-      `after ${warm} connections → after ${cycles}: open files ${files0} → ${files1}; memory ${mem0} → ${mem1} MB; answers ${answers}`);
+    t.check('STRESS-CONN-01', `${cycles} connections opened and closed: open files and memory back, the server answers`, files1 <= files0 + OPEN_FILES_SLACK && mem1 - mem0 <= 30 && answers,
+      `after ${warm} connections → after ${cycles}: ${OPEN_FILES} ${files0} → ${files1}; memory ${mem0} → ${mem1} MB; answers ${answers}`);
     t.check('STRESS-CONN-02', 'every sentence cut off by a closing connection is in a transcript file', txt.length - normal >= cut,
       `${txt.length} .txt lines: ${normal} from finished connections, ${txt.length - normal} from ${cut} cut off`);
   } finally {
@@ -779,6 +778,8 @@ async function disk() {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+  // Windows deletes no folder whose files a process holds open: the person cannot do this there.
+  if (WINDOWS) return t.skip('STRESS-DISK-02', 'the transcripts folder disappears mid-meeting', 'Windows deletes no folder whose files are open');
   const server = await startServer({ model: MODEL });
   try {
     const m = meeting(v, { minutes: { R: 6 } });

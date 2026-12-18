@@ -77,8 +77,9 @@ if (checkOnly) {
   if (sh(process.execPath, ['scripts/setup.ts', ...wanted.filter(runnable)])) console.log('! a download failed: run npm run setup -- <id> again for it');
 }
 
-// 4. The benchmark's audio: the FLEURS Romanian test set (~500 MB, once).
-if (wantBench) {
+// 4. The benchmark's audio: the FLEURS Romanian test set (~500 MB, once). Off a Mac it voices the stress tier's
+// meetings too, in place of macOS's Ioana voice (test/meeting.ts).
+if (wantBench || (wantStress && process.platform !== 'darwin')) {
   const { ensureDataset } = await import('../lib/benchmark/dataset.ts');
   if (checkOnly) console.log(fs.existsSync(path.join(ROOT, 'benchmarks', 'data', 'fleurs-ro', 'test.tsv')) ? '✔ FLEURS Romanian downloaded' : '! FLEURS Romanian not downloaded yet');
   else {
@@ -102,8 +103,8 @@ const benchReady = wantBench && !benchFindings.some((f) => f.blocks);
 const benchArgs = ['--models', benchModels.filter(runnable).join(','), ...(label ? ['--label', label] : [])];
 step('Next');
 if (wantStress) console.log(`  ${stressReady ? '✔' : '✖'} stress tier (~5 h; a cool, idle computer on AC; nothing else running):  npm run test:stress${allowBattery ? ' -- --allow-battery' : ''}`
-  + `\n      to try it first (~40 min):  npm run test:stress -- --short`
-  + `\n      results: test-results/<date>_<commit>/ (report.md, run.json, stress/*.md). Send the whole folder back; the voices are synthetic (no --recordings).`);
+  + `\n      to try it first (~1 h):  npm run test:stress -- --short`
+  + `\n      results: test-results/<date>_<commit>/ (report.md, run.json, stress/*.md). Send the whole folder back; the voices are synthetic or FLEURS readings (no --recordings), nothing personal.`);
 if (wantBench) console.log(`  ${benchReady ? '✔' : '✖'} benchmark (~1 h):  npm run benchmark:suite -- ${benchArgs.join(' ')}`
   + '\n      results: benchmarks/runs/<date>_<label>/ (report.md, run.json). Send the whole folder back; it holds no personal data.');
 if (!args.includes('--run')) process.exit((wantStress && !stressReady) || (wantBench && !benchReady) ? 1 : 0);
