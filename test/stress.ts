@@ -909,6 +909,7 @@ async function engines() {
  */
 async function calibration() {
   const server = await startServer({ model: MODEL });
+  let prober: ReturnType<typeof setInterval> | undefined; // stopped in finally: a group that throws must still end
   try {
     const v = await voices({ people: 3 });
     await warmUp(server, v);
@@ -916,11 +917,12 @@ async function calibration() {
     const audio = new Float32Array(seconds * SR);
     for (let i = 0; i < audio.length; i++) audio[i] = 0.01 * Math.sin(i / 7) + 0.002 * ((i * 7919) % 13 - 6); // any sound will do
     const marks = [{ id: 'S', start: 0, end: 10 }, { id: 'R1', start: 10, end: 13 }, { id: 'F', start: 400, end: seconds - 1 }];
-    const save = (name: string) => fetch(`${server.url}/calibrate/recording?name=${name}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(marks), Origin: server.url }, body: audio,
-    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => ({})) as any }));
+    // A request that fails comes back as status 0 with its error, so the check reports it instead of the group stopping.
+    const save = (name: string, body: Float32Array = audio) => fetch(`${server.url}/calibrate/recording?name=${name}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(marks), Origin: server.url }, body,
+    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => ({})) as any }), (err) => ({ status: 0, body: { error: String(err?.cause?.code ?? err?.message ?? err) } }));
     let slowest = 0;
-    const prober = setInterval(async () => {
+    prober = setInterval(async () => {
       const t0 = Date.now();
       try {
         await (await fetch(`${server.url}/`)).text();
@@ -937,13 +939,15 @@ async function calibration() {
     for (let i = 0; i < 10; i++) statuses.push((await save(`One${i}`)).status);
     statuses.push(...(await Promise.all(['A', 'B', 'C'].map((x) => save(`Together${x}`)))).map((x) => x.status));
     const saved = statuses.filter((x) => x === 200).length;
-    // The second meeting, with a save tried a minute into it.
+    // The second meeting, with a save tried a minute into it: half a second of audio, as the refusal comes before the
+    // body is read. The server answers 409 and closes without reading the rest of a body (server.ts), so a client still
+    // sending a large one can get a reset instead of the answer: Node's fetch did, 7 times in 15, on the Mac (2026-12-18).
     let during: { status: number, body: any } | null = null;
     const second = await play(server, meeting(v, { minutes: { R: 3 } }), {
       speed: 2,
       saveAudio: false,
       async onChunk(i) {
-        if (i === Math.round(60 / STEP)) during = await save('During');
+        if (i === Math.round(60 / STEP)) during = await save('During', audio.slice(0, SR / 2));
       },
     });
     await close(second.ws);
@@ -959,6 +963,7 @@ async function calibration() {
       `${saved} of 13 saved (${statuses.join(', ')}); ${whole.length} of ${wavs.length} WAVs whole (${(audio.length / SR / 60).toFixed(1)} min each); during the meeting ${refused?.status ?? 'not tried'} ${refused?.body?.error ?? ''}; `
       + `memory ${mem0} → ${mem1} MB; slowest page request ${slowest} ms; the second meeting ${second.finals.length} lines`);
   } finally {
+    clearInterval(prober);
     keepLog(server, 'calibration');
     await server.stop();
   }
