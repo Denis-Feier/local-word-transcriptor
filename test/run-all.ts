@@ -3,8 +3,8 @@
 //   npm test                       standard tier (~5 min): static, unit, protocol, smoke, scenarios, ui
 //   npm run test:quick             quick tier (~1 min): static, unit, protocol
 //   npm run test:full              full tier (~15 min): standard + every engine + 10-minute conversation
-//   npm run test:stress            stress tier (~4.5 h, TESTING.md §14): long meetings and failures; --short ~25 min,
-//                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET)
+//   npm run test:stress            stress tier (~5 h, TESTING.md §14): long meetings and failures; --short ~40 min,
+//                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET), --allow-battery
 //   node test/run-all.ts --only ui            one suite: static, unit, protocol, smoke, scenarios, ui, engines, long
 //   node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   also real voices (stay local)
 import { spawn, execFileSync, execSync } from 'node:child_process';
@@ -226,6 +226,18 @@ const electron = require('electron') as unknown as string; // in Node this is th
 
 /** Phase A: lanes in parallel (steady loads); phase B: alone (it measures limits). --only STRESS-<GROUP>: that group. */
 async function stressTier() {
+  // STRESS-PRE: a run on battery, in Low Power Mode, beside another run, without its models or without disk gives
+  // numbers that say nothing about the app (TESTING.md §12: 2026-11-04, -11-11, -12-17); it stops in its first minute.
+  const { preflight, describe } = await import('./preflight.ts');
+  const findings = await preflight({ stress: true, allowBattery: args.includes('--allow-battery'), root: ROOT });
+  const blocking = findings.filter((f) => f.blocks);
+  console.log(`  preflight:\n${describe(findings)}`);
+  const warnings = findings.filter((f) => !f.ok && !f.blocks).map((f) => `${f.name}: ${f.detail}`);
+  results.push({ suite: 'stress-preflight', seconds: 0, code: blocking.length ? 1 : 0, cases: [{
+    id: 'STRESS-PRE', title: 'the computer is ready for a stress run whose numbers are fair', status: blocking.length ? 'fail' : 'pass',
+    detail: [...blocking.map((f) => `${f.name}: ${f.detail}`), ...warnings.map((w) => `warning: ${w}`)].join('; ') || findings.map((f) => `${f.name}: ${f.detail}`).join('; '),
+  }] });
+  if (blocking.length) return;
   const short = args.includes('--short');
   const hours = Number(option('--hours') ?? 4);
   const pass = [...(short ? ['--short'] : []), ...(option('--hours') ? ['--hours', String(hours)] : []), ...(recordings ? ['--recordings', recordings] : [])];
@@ -239,7 +251,7 @@ async function stressTier() {
     meet: server('meet', (short ? 20 : (hours * 60) / 8 + 30) + COOL),
     mic3: server('mic3', 40 + COOL),
     page: page('page', 20 + COOL),
-    'conn,conc,tune,disk': server('conn,conc,tune,disk', short ? 30 : 90),
+    'conn,conc,tune,disk,cal': server('conn,conc,tune,disk,cal', short ? 40 : 100),
     net: page('net', short ? 20 : 100),
     cap: server('cap', 240),
     load: server('load', 90),
@@ -265,7 +277,7 @@ async function stressTier() {
   await Promise.all(lanes.map(async (lane) => {
     for (const g of lane) await groups[g]();
   }));
-  const alone = short ? ['conn,conc,tune,disk', 'load'] : ['conn,conc,tune,disk', 'cap', 'load', 'eng'];
+  const alone = short ? ['conn,conc,tune,disk,cal', 'load'] : ['conn,conc,tune,disk,cal', 'cap', 'load', 'eng'];
   console.log(`  phase B (alone): ${alone.join(' → ')}`);
   for (const g of alone) await groups[g]();
 }

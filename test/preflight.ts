@@ -1,0 +1,130 @@
+// Is this computer ready for a stress run or a benchmark, and would its numbers be fair? Shared by the stress tier's
+// first check (STRESS-PRE, test/run-all.ts) and the setup script for other computers (scripts/setup-tests.ts).
+// Each finding is { name, ok, detail, blocks }: `blocks` stops a stress run (TESTING.md §14.1); the rest are warnings.
+// The app's lib/ is imported only inside preflight(), once the dependencies are installed (the setup script's step 2).
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export type Finding = { name: string; ok: boolean; detail: string; blocks: boolean };
+type ModelLike = { id: string; size: string; file?: string; dir?: string; cloud?: boolean };
+
+/** The models a stress run needs: the tier's model for most groups, Canary for the soak, the overload and capacity. */
+export const STRESS_MODELS = ['parakeet-ro-110m', 'canary-1b-v2'];
+/** Required to keep up in STRESS-CAP-01 (the recommended models): missing, the check cannot judge them. */
+export const STRESS_WANTED = ['parakeet-ultra'];
+/** Used when installed: the engines STRESS-ENG-01/03 kill and switch between. */
+export const STRESS_ENGINES = ['whisper-large-v3-turbo', 'jackrabbit-110m-ro', 'parakeet-redux', 'qwen3-asr-0.6b', 'apple-dictation'];
+
+const tryRun = (cmd: string, args: string[]) => {
+  try {
+    return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+  } catch {
+    return null;
+  }
+};
+
+/** Bytes from a catalogue size such as "1.1 GB" or "850 MB"; null for "kept by macOS" and the like. */
+export function sizeBytes(size: string): number | null {
+  const m = String(size).match(/([\d.]+)\s*(KB|MB|GB)/i);
+  return m ? Number(m[1]) * { KB: 1e3, MB: 1e6, GB: 1e9 }[m[2].toUpperCase() as 'KB' | 'MB' | 'GB'] : null;
+}
+
+const sizeOf = (p: string): number => {
+  const st = fs.statSync(p, { throwIfNoEntry: false });
+  if (!st) return 0;
+  if (!st.isDirectory()) return st.size;
+  return fs.readdirSync(p).reduce((sum, name) => sum + sizeOf(path.join(p, name)), 0);
+};
+
+/**
+ * Whether a model's file or folder is whole: at least 85 % of its catalogue size for one file, 50 % for a folder (the
+ * catalogue rounds, and a folder's size can include a part that is optional). On 2026-11-30 something deleted every
+ * model file over ~129 MB and left the small ones: the folders still looked installed (TESTING.md §12, 2026-12-17).
+ */
+export function modelWhole(model: ModelLike, where: string): { ok: boolean, detail: string } {
+  const want = sizeBytes(model.size);
+  const have = sizeOf(where);
+  if (!have) return { ok: false, detail: `${model.id}: not downloaded (${path.basename(where)})` };
+  if (want === null) return { ok: true, detail: `${model.id}: ${(have / 1e6).toFixed(0)} MB` };
+  const share = have / want;
+  const ok = share >= (model.file ? 0.85 : 0.5);
+  return { ok, detail: `${model.id}: ${(have / 1e6).toFixed(0)} MB of ${model.size}${ok ? '' : ' (incomplete: delete ' + where + ' and run npm run setup -- ' + model.id + ')'}` };
+}
+
+/** Another test run going on: it would slow this one (and the 2026-12-18 benchmark waited for one). */
+function otherRuns(): string[] {
+  if (process.platform === 'win32') return [];
+  const out = tryRun('ps', ['-A', '-o', 'pid=,command=']) ?? '';
+  return out.split('\n').map((l) => l.trim()).filter((l) => /test\/run-all\.ts|scripts\/benchmark(-suite)?\.ts/.test(l))
+    .filter((l) => Number(l.split(/\s+/)[0]) !== process.pid && Number(l.split(/\s+/)[0]) !== process.ppid);
+}
+
+/**
+ * The checks. `stress`: for the stress tier (needs macOS or Linux, its tools, its models, Electron, disk); otherwise
+ * for a benchmark. `allowBattery`: run on battery or in Low Power Mode anyway (the report says so).
+ */
+export async function preflight({ stress = true, allowBattery = false, root = process.cwd(), models = [] as string[] } = {}): Promise<Finding[]> {
+  const out: Finding[] = [];
+  const add = (name: string, ok: boolean, detail: string, blocks = true) => out.push({ name, ok, detail, blocks: blocks && !ok });
+
+  // Node runs the .ts files itself from 22.18 (type stripping on by default).
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  add('Node', major > 22 || (major === 22 && minor >= 18), `Node ${process.versions.node} (22.18 or later needed: it runs the .ts files itself)`);
+
+  const platform = process.platform;
+  if (stress) {
+    if (platform === 'win32') add('System', false, 'Windows: the stress tier reads processes with ps and lsof, which Windows lacks; run the benchmark here, the stress tier on a Mac or Linux');
+    else if (platform === 'darwin') add('System', true, `macOS ${os.release()}`);
+    else add('System', true, 'Linux: memory is the resident size (no physical footprint), no thermal readings, STRESS-DISK-01 skipped (needs hdiutil)', false);
+    for (const tool of platform === 'win32' ? [] : ['ps', 'lsof']) add(`Tool: ${tool}`, tryRun('which', [tool]) !== null, tryRun('which', [tool])?.trim() || `${tool} not found`);
+    if (platform === 'darwin') {
+      const ioana = /^Ioana\s/m.test(tryRun('say', ['-v', '?']) ?? '');
+      add('Voice', ioana, ioana ? 'say -v Ioana (the meetings\' voices)' : 'no Ioana voice: the meetings use the fixture\'s 3 sentences. Add it in System Settings › Accessibility › Spoken Content › System voice › Manage Voices (Romanian, Ioana)', false);
+    } else add('Voice', false, 'no macOS Ioana voice here: the meetings use the fixture\'s 3 sentences, so their accuracy and attribution are weaker evidence than a Mac\'s', false);
+    let electron = '';
+    try {
+      electron = (await import('electron')).default as unknown as string;
+    } catch {}
+    add('Electron', Boolean(electron) && fs.existsSync(electron), electron ? `Electron at ${path.relative(root, electron)}` : 'Electron not installed: npm ci');
+  }
+
+  if (platform === 'darwin') {
+    const batt = tryRun('pmset', ['-g', 'batt']) ?? '';
+    const onAc = /'AC Power'/.test(batt);
+    const low = /lowpowermode\s+1/.test(tryRun('pmset', ['-g']) ?? '');
+    add('Power', onAc || allowBattery, onAc ? 'on AC power' : `on battery${allowBattery ? ' (allowed by --allow-battery: speeds not comparable)' : ': plug the Mac in, or pass --allow-battery (speeds not comparable)'}`);
+    add('Low Power Mode', !low || allowBattery, low ? `on: it holds the CPU and GPU back${allowBattery ? ' (allowed by --allow-battery)' : '; turn it off in System Settings › Battery, or pass --allow-battery'}` : 'off');
+    const level = (tryRun('notifyutil', ['-g', 'com.apple.system.thermalpressurelevel']) ?? '').match(/(\d+)\s*$/)?.[1];
+    add('Heat', !level || Number(level) === 0, level ? `macOS thermal pressure level ${level} (0 is nominal; the speed-judged groups wait up to 15 min for it)` : 'not readable', false);
+  }
+
+  const free = fs.statfsSync(root);
+  const freeGb = (free.bavail * free.bsize) / 1e9;
+  const needGb = stress ? 3 : 1;
+  add('Disk', freeGb >= needGb, `${freeGb.toFixed(1)} GB free (${needGb} GB needed${stress ? ': WAVs of up to 4 h per mic' : ''})`);
+
+  const others = otherRuns();
+  add('Other runs', others.length === 0, others.length ? `another test or benchmark is running: ${others.map((l) => l.slice(0, 80)).join('; ')}` : 'none');
+
+  // The models: the stress tier's own, then whatever the caller names (a benchmark's).
+  const { MODELS, modelPath, SILERO_VAD } = await import('../lib/models.ts');
+  const { MODELS_DIR } = await import('../lib/config.ts');
+  add('Voice detector', fs.existsSync(path.join(MODELS_DIR, SILERO_VAD.file)), SILERO_VAD.file);
+  const check = (id: string, blocks: boolean) => {
+    const m = MODELS.find((x) => x.id === id);
+    if (!m || m.cloud) return add(`Model ${id}`, false, `${id}: not in the catalogue (npm run setup -- --list)`, blocks);
+    const w = modelWhole(m, modelPath(m));
+    add(`Model ${id}`, w.ok, w.detail, blocks);
+  };
+  if (stress) {
+    for (const id of STRESS_MODELS) check(id, true);
+    for (const id of STRESS_WANTED) check(id, false);
+  }
+  for (const id of models.filter((x) => !(stress && STRESS_MODELS.includes(x)))) check(id, true);
+  return out;
+}
+
+/** One line per finding, ✔ / ✖ (stops the run) / ! (a warning). */
+export const describe = (findings: Finding[]) => findings.map((f) => `  ${f.ok ? '✔' : f.blocks ? '✖' : '!'} ${f.name}: ${f.detail}`).join('\n');
