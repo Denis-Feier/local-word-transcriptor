@@ -56,13 +56,23 @@ export function modelWhole(model: ModelLike, where: string): { ok: boolean, deta
 /** Another test run going on: it would slow this one (and the 2026-12-18 benchmark waited for one). */
 async function otherRuns(): Promise<string[]> {
   const { processRows } = await import('./system.ts');
-  let rows: { pid: number, cmd: string }[] = [];
+  let rows: { pid: number, ppid: number, cmd: string }[] = [];
   try {
     rows = processRows();
   } catch {
     return [];
   }
-  return rows.filter((r) => /test[\\/]run-all\.ts|scripts[\\/]benchmark(-suite)?\.ts/.test(r.cmd) && r.pid !== process.pid && r.pid !== process.ppid)
+  // This run's own family is not another run: what started it (`caffeinate -dimsu node test/run-all.ts …` leaves a
+  // helper that names the run, between it and caffeinate; npm's `sh -c`) and what it started.
+  const parent = new Map(rows.map((r) => [r.pid, r.ppid]));
+  const below = new Set([process.pid]); // this process and what it started
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [pid, ppid] of parent) if (below.has(ppid) && !below.has(pid)) below.add(pid), (grew = true);
+  }
+  const above = new Set<number>(); // what started it, up to the first process
+  for (let pid = parent.get(process.pid); pid && !above.has(pid) && !below.has(pid); pid = parent.get(pid)) above.add(pid);
+  return rows.filter((r) => /test[\\/]run-all\.ts|scripts[\\/]benchmark(-suite)?\.ts/.test(r.cmd) && !below.has(r.pid) && !above.has(r.pid))
     .map((r) => `${r.pid} ${r.cmd}`);
 }
 
