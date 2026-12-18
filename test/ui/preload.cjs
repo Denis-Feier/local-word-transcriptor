@@ -97,7 +97,15 @@ md.getUserMedia = async ({ audio }) => {
     src.buffer = buffer;
     src.loop = LOOP;
     src.connect(dest);
-    src.start();
+    // Looping (the stress tier), a mic plugged back in goes on where the meeting is, not from its start, so it stays in
+    // step with the mics that kept playing (STRESS-DEV-01): every mic of the page keeps one clock, the audio clock of
+    // the first one (Date.now() drifts from an audio clock by a fraction of a second in an hour).
+    if (LOOP) {
+      const first = window.__loopClock;
+      const live = first && first.ctx.state !== 'closed';
+      src.start(0, live ? (first.ctx.currentTime - first.at) % buffer.duration : 0);
+      if (!live) window.__loopClock = { ctx, at: ctx.currentTime };
+    } else src.start();
   }
   const [track] = dest.stream.getAudioTracks();
   const settings = track.getSettings.bind(track);

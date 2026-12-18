@@ -122,8 +122,8 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     `Nemotron ${nemotron?.engine} --lang ${langArg(cmd(nemotron))}; Redux ${redux?.engine}: ${reduxFiles.join(', ')}; tiers ${[nemotron, redux].map((m) => m?.tier).join('/')}`);
 }
 
-// Qwen3-ASR 0.6B and 1.7B: Q8_0 GGUFs from handy-computer on transcribe.cpp, in Other until the benchmark suite places
-// them (after the measured local models, by their published WER, before the cloud model), offered in the desktop app.
+// Qwen3-ASR 0.6B and 1.7B: Q8_0 GGUFs from handy-computer on transcribe.cpp, in Other where the benchmark suite placed
+// them (2026-12-18: the highest WER of the local models, so after all of them, before the cloud model), offered in the desktop app.
 // A stand-in that lists Romanian and takes a context prompt, as Qwen3-ASR does: the engine tells it 'ro', and the
 // transcriber gives it no previous text (noPrompt), while a model without noPrompt on the same engine gets it.
 {

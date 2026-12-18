@@ -1,16 +1,18 @@
 // The stress tier, in the page (TESTING.md §14): Chromium (Electron) with the fake mics of preload.cjs.
 //   page: thousands of lines from a fake server: speed, memory, Copy/Download, reading back, projector, Clear
-//   soak: a long meeting recorded in real time through the page, on the default model
-//   net:  the server killed and restarted while the page records
+//   soak: a long meeting recorded in real time through the page, on the default model; its last part with the window hidden
+//   net:  the server killed and restarted, and frozen, while the page records
+//   dev:  a mic unplugged and plugged back while recording; the page reloaded mid-meeting; a second window on the page
 //
-//   npx electron test/ui/stress.ts --group page|soak|net [--short] [--soak-minutes 120]   (ELECTRON_RUN_AS_NODE unset)
+//   npx electron test/ui/stress.ts --group page|soak|net|dev [--short] [--soak-minutes 120]   (ELECTRON_RUN_AS_NODE unset)
 import { app, BrowserWindow, session } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../../lib/config.ts';
 import { MODELS, isInstalled, isAvailable } from '../../lib/models.ts';
 import { TUNING, tuningFrom } from '../../lib/tuning.ts';
-import { ROOT, SR, coolDown, cooledWords, fakeServer, freePort, outOfPlace, saveWav, scratch, serverMemory, silence, sleep, startServer, suite, thermalPressure } from '../helpers.ts';
+import { ROOT, SR, coolDown, cooledWords, fakeServer, freePort, outOfPlace, saveWav, scratch, serverMemory, settledMemory, silence, sleep, startServer, suite, thermalPressure } from '../helpers.ts';
+import { OPEN_FILES, OPEN_FILES_SLACK, freeze, openFiles, thaw } from '../system.ts';
 import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, serverMemoryOk, table, voices, windowOffsets, windows } from '../meeting.ts';
 
 const args = process.argv.slice(2);
@@ -53,6 +55,28 @@ const js = (w, code) => w.webContents.executeJavaScript(code);
 const click = (w, id) => js(w, `document.getElementById('${id}').click()`);
 const finalTexts = (w) => js(w, `[...document.querySelectorAll('#transcript .line:not(.partial) .text')].map((e) => e.textContent)`);
 const status = (w) => js(w, `document.getElementById('status').dataset.state`);
+/** What the page tells the person about the server: its state, the error banner (empty when hidden) and the status line. */
+const told = (w) => js(w, `({ state: document.getElementById('status').dataset.state, error: document.getElementById('error').hidden ? '' : document.getElementById('error').textContent, text: document.getElementById('statusText').textContent })`);
+/** The level label of each mic: "speech", "listening", "not connected", … */
+const micStates = (w) => js(w, `[...document.querySelectorAll('#levels .level .speaking')].map((e) => e.textContent)`);
+/**
+ * Count, in the page, the seconds of audio (per mic) it hands to its WebSocket: the session's clock, which a reconnect
+ * carries on (D2). DevTools reports a frame when the network takes it, so not while a frozen server reads nothing.
+ */
+const countSent = (w) => js(w, `(() => {
+  window.__sentSec = 0;
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (d) {
+    if (d instanceof ArrayBuffer) window.__sentSec += (d.byteLength - 4) / 4 / new Uint32Array(d, 0, 1)[0] / ${SR};
+    return send.call(this, d);
+  };
+  return true;
+})()`);
+const sentSec = (w): Promise<number> => js(w, 'window.__sentSec');
+const unplug = (w, id) => js(w, `(() => { const f = window.__fake; f.present = f.present.filter((x) => x !== '${id}'); const t = f.tracks['${id}']; if (t && t.readyState === 'live') { t.stop(); t.dispatchEvent(new Event('ended')); } navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`);
+const plug = (w, id) => js(w, `(() => { const f = window.__fake; if (!f.present.includes('${id}')) f.present.push('${id}'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`);
+const txtFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.txt')).sort() : []);
+const readLines = (file) => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
 async function waitFor(fn, ms = 15000) {
   for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (await fn()) return true;
   return false;
@@ -314,9 +338,28 @@ async function soak() {
     console.log(`soak: ${minutes} min in real time on ${model}, the page playing a ${p(period / 60, 0)}-minute meeting in a loop`);
     const samples: any[] = []; // { sec, page, heap, nodes, ...dom, server, serverParts }
     let banner = 0;
+    // SOAK-09: its last part (a quarter, at most 30 minutes) with the window hidden, as a tab behind another or a
+    // browser behind the video call: Chromium throttles a hidden page's timers, and the recording must not notice.
+    const hideAt = (minutes - Math.min(30, minutes / 4)) * 60;
+    const hidden: { from: number, to: number, states: string[], captions: string[], newest: boolean } = { from: NaN, to: NaN, states: [], captions: [], newest: false };
+    const captionText = () => js(captions, `[...document.querySelectorAll('.stage-line')].map((e) => e.textContent).join('\\n')`);
     while (Date.now() - start < minutes * 60000) {
       await sleep(60000);
       const sec = (Date.now() - start) / 1000;
+      if (sec >= hideAt && Number.isNaN(hidden.from)) {
+        // A window that was never shown stays "visible" to the page (Electron), so it is shown, without the focus, then hidden.
+        hidden.from = (sockets()[live]?.sent.length ?? 0) * 0.1;
+        win.webContents.setBackgroundThrottling(true);
+        win.showInactive();
+        await sleep(500);
+        win.hide();
+        await sleep(2000);
+        console.log(`soak: ${p(sec / 60, 0)} min: window hidden (the page says ${await js(win, 'document.visibilityState')})`);
+      }
+      if (!Number.isNaN(hidden.from)) {
+        hidden.states.push(await js(win, 'document.visibilityState'));
+        hidden.captions.push(await captionText());
+      }
       const error = await js(win, `document.getElementById('error').hidden ? '' : document.getElementById('error').textContent`);
       if (error) banner++, console.log(`  ${p(sec / 60, 0)} min: error banner: ${error}`);
       const page = processMb(win);
@@ -329,9 +372,21 @@ async function soak() {
       samples.push({ sec, page, heap, nodes: metrics.Nodes, ...dom, server: srv.mb, serverParts: srv });
       if (Math.round(sec / 60) % 10 === 0) console.log(`  ${p(sec / 60, 0)} min: page ${page} MB (heap ${p(heap, 0)} MB, ${metrics.Nodes} DOM nodes, ${dom.transcript} in the transcript), server ${srv.mb} MB, ${sockets()[live]?.finals.length ?? 0} lines`);
     }
+    // SOAK-09: while hidden the caption window still gets the newest line; shown again, the page holds every line.
+    let shownAgain = { lines: NaN, finals: NaN };
+    if (!Number.isNaN(hidden.from)) {
+      const newestHidden = sockets()[live]?.finals.at(-1)?.text ?? '\u0000';
+      hidden.newest = await waitFor(async () => (await captionText()).includes(newestHidden), 3000);
+      hidden.to = (sockets()[live]?.sent.length ?? 0) * 0.1;
+      win.showInactive();
+      win.webContents.setBackgroundThrottling(false);
+      await sleep(3000);
+      shownAgain = { lines: (await transcriptDom(win)).lines, finals: sockets()[live]?.finals.length ?? 0 };
+      win.hide(); // without throttling the page stays "visible" (Electron)
+    }
     // SOAK-05: the caption window shows what the page shows.
     const newest = (await finalTexts(win)).at(-1);
-    const onCaptions = await waitFor(async () => (await js(captions, `[...document.querySelectorAll('.stage-line')].map((e) => e.textContent).join('\\n')`)).includes(newest), 1000);
+    const onCaptions = await waitFor(async () => (await captionText()).includes(newest), 1000);
     // SOAK-08: where the model runs after the hours, as the page says it (#39): still the GPU, never moved to the CPU.
     const where = await js(win, `({ text: document.getElementById('statusText').textContent, title: document.getElementById('status').title })`);
     await click(win, 'toggle');
@@ -355,7 +410,9 @@ async function soak() {
     };
     // The delay people see: from when the audio at a line's end was sent, to when the line arrived.
     const seen = lines.map((l) => ({ ...l, sentSec: undefined, delay: (l.arrival - conn.sent[Math.min(conn.sent.length - 1, Math.max(0, Math.ceil(l.end * 10) - 1))]) / 1000 }));
-    const j = judge(truthItems, seen, { groups: windows(length) });
+    // The 10-minute windows while the page was on screen (SOAK-02, 03), then the hidden part as one (SOAK-09).
+    const wasHidden = !Number.isNaN(hidden.from) && hidden.states.length > 0 && hidden.states.every((x) => x === 'hidden');
+    const j = judge(truthItems, seen, { groups: wasHidden ? [...windows(hidden.from), { name: 'hidden', start: hidden.from, end: hidden.to }] : windows(length) });
     // A line said over someone else's speech waits for the other mic's sentence (decision #6), so it is held to a
     // looser limit; solo lines, most of a meeting where people take turns, must come within 2 s.
     const inWindow = (g) => (l) => (l.start + l.end) / 2 >= g.start && (l.start + l.end) / 2 < g.end;
@@ -364,7 +421,8 @@ async function soak() {
       g.delays = j.lines.filter(inWindow(g)).filter((l) => l.solo).map((l) => l.delay);
       g.overlapDelays = j.lines.filter(inWindow(g)).filter((l) => !l.solo).map((l) => l.delay);
     }
-    const full = groups.filter((g) => Math.min(g.end, length) - g.start >= 120); // at least 2 minutes of meeting
+    const full = groups.filter((g) => g.name !== 'hidden' && Math.min(g.end, length) - g.start >= 120); // at least 2 minutes of meeting
+    const hiddenGroup = groups.find((g) => g.name === 'hidden');
     const windowsOk = full.every((g) => (g.solo.n + g.overlapped.n ? (g.solo.caught + g.overlapped.caught) / (g.solo.n + g.overlapped.n) : 1) >= 0.95 && g.wrong === 0);
     const p95 = full.map((g) => quantile(g.delays, 0.95));
     const overlapP95 = full.map((g) => quantile(g.overlapDelays, 0.95)).filter(Number.isFinite);
@@ -418,6 +476,17 @@ async function soak() {
       + `${pageErrors.length} console errors${pageErrors.length ? ` (${pageErrors.slice(0, 2).join(' | ').slice(0, 160)})` : ''}; error banner seen ${banner}×`);
     t.check('STRESS-SOAK-08', 'after the hours the page still says the model runs on the GPU (it never moved to the CPU)',
       /· ready on GPU$/.test(where.text) && /^Runs on GPU/.test(where.title) && !/could not/i.test(where.title), `status ${JSON.stringify(where.text)}, tooltip ${JSON.stringify(where.title)}`);
+    if (hiddenGroup) {
+      const g = hiddenGroup;
+      const n = g.solo.n + g.overlapped.n;
+      const caught = n ? (g.solo.caught + g.overlapped.caught) / n : 1;
+      const soloP95 = quantile(g.delays ?? [], 0.95);
+      const changed = new Set(hidden.captions).size;
+      t.check('STRESS-SOAK-09', `the last ${p((hidden.to - hidden.from) / 60, 0)} min with the window hidden: ≥ 95 % caught, none on the wrong mic, solo p95 ≤ 2 s; the caption window keeps changing and has the newest line; shown again, the page holds every line`,
+        caught >= 0.95 && g.wrong === 0 && soloP95 <= 2 && changed >= 2 && hidden.newest && Math.abs(shownAgain.lines - shownAgain.finals) <= 1,
+        `hidden from ${p(hidden.from / 60, 1)} to ${p(hidden.to / 60, 1)} min (the page said ${[...new Set(hidden.states)].join(', ')}): caught ${g.solo.caught + g.overlapped.caught}/${n}, wrong ${g.wrong}, solo p95 ${p(soloP95, 1)} s; `
+        + `the caption window showed ${changed} different texts in ${hidden.captions.length} minutes, the newest line ${hidden.newest ? 'there' : 'missing'}; shown again: ${shownAgain.lines} lines on the page, ${shownAgain.finals} received`);
+    } else t.skip('STRESS-SOAK-09', 'the soak\'s last part with the window hidden', Number.isNaN(hidden.from) ? 'the soak was too short to hide its window' : `the window could not be hidden here: the page said ${[...new Set(hidden.states)].join(', ')} (a Mac with its screen locked did so on 2026-12-18: leave the screen unlocked)`);
   } finally {
     win.destroy();
     captions.destroy();
@@ -425,7 +494,7 @@ async function soak() {
   }
 }
 
-// ---------- NET: the server dies and comes back while the page records ----------
+// ---------- NET: the server dies and comes back, or freezes, while the page records ----------
 
 async function net() {
   const v = await voices({ people: 3 });
@@ -435,21 +504,60 @@ async function net() {
   const env = { PORT: String(await freePort()), TRANSCRIPTS_DIR: path.join(dir, 'transcripts'), SETTINGS_FILE: path.join(dir, 'settings.json') };
   // [minute, outage in seconds]; the last full-length one is longer than the page's 5-minute buffer (NET-02).
   const plan = short ? [[2, 5], [4, 30]] : [[10, 5], [25, 60], [40, 240], [58, 420]];
-  const end = short ? 6 : 72;
+  // [minute, seconds frozen] (NET-03, D6): the server stops answering and keeps its connection open, as a server whose
+  // computer sleeps, a process that hangs, or a network that holds the socket: SIGSTOP, then SIGCONT.
+  const freezes = short ? [[5, 20]] : [[17, 20], [32, 120], [47, 360]];
+  const end = short ? 7 : 72;
+  const events = [...plan.map(([minute, sec]) => ({ minute, sec, frozen: false })), ...freezes.map(([minute, sec]) => ({ minute, sec, frozen: true }))].sort((a, b) => a.minute - b.minute);
   let server = await startServer({ model: MODEL, env });
   const servers = [server];
+  let frozen: typeof server | null = null;
   const win = newWindow({ loop: true });
   try {
     const dt = await devtools(win);
     const sockets = await dt.sockets();
     await open(win, server.url);
     await js(win, `(() => { const c = document.getElementById('saveAudio'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+    await countSent(win);
     await click(win, 'toggle');
     const start = Date.now();
     const outages: any[] = []; // { minute, outage, shown, reconnect, conn, told }
-    for (const [minute, outage] of plan) {
+    const stops: any[] = []; // the freezes: { minute, sec, shown, conn, from, to, told, toldText, firstLine, pageMb }
+    for (const { minute, sec, frozen: stop } of events) {
       await sleep(start + minute * 60000 - Date.now());
       const shown = await finalTexts(win);
+      if (stop) {
+        const conn = sockets().length - 1;
+        const base = await told(win);
+        const from = await sentSec(win);
+        const pageMb = [processMb(win)];
+        await freeze(server.pid as number);
+        frozen = server;
+        const t0 = Date.now();
+        let noticed = Infinity;
+        let words = '';
+        while (Date.now() - t0 < sec * 1000) {
+          await sleep(Math.min(1000, t0 + sec * 1000 - Date.now()));
+          if (noticed !== Infinity) continue;
+          const now = await told(win);
+          if (now.state !== 'ready' || (now.error && now.error !== base.error)) [noticed, words] = [(Date.now() - t0) / 1000, `${now.error} ${now.text}`.trim()];
+        }
+        pageMb.push(processMb(win));
+        const to = await sentSec(win);
+        const linesSince = () => sockets().slice(conn).reduce((sum, c) => sum + c.finals.length, 0); // a ping could reconnect
+        const lines0 = linesSince();
+        await thaw(server.pid as number);
+        frozen = null;
+        const t1 = Date.now();
+        const came = await waitFor(async () => linesSince() > lines0, 60000);
+        const firstLine = came ? (Date.now() - t1) / 1000 : Infinity;
+        await sleep(30000);
+        pageMb.push(processMb(win));
+        stops.push({ minute, sec, shown, conn, from, to, told: noticed, toldText: words, firstLine, pageMb, reconnected: sockets().length - 1 > conn });
+        console.log(`net: frozen at ${minute} min for ${sec} s; the page said so ${noticed === Infinity ? 'never' : `after ${p(noticed, 0)} s`}; a new line ${p(firstLine, 1)} s after the thaw`);
+        continue;
+      }
+      const outage = sec;
       process.kill(server.pid as number, 'SIGKILL'); // a started server has a pid
       const before = sockets().length;
       await sleep(outage * 1000);
@@ -458,8 +566,8 @@ async function net() {
       const t0 = Date.now();
       const back = await waitFor(async () => (await status(win)) === 'ready' && sockets().length > before, 60000);
       await sleep(1000);
-      const told = await js(win, `document.getElementById('error').textContent + ' ' + document.getElementById('statusText').textContent`);
-      outages.push({ minute, outage, shown, reconnect: back ? (Date.now() - t0) / 1000 : Infinity, conn: before, told });
+      const toldNow = await js(win, `document.getElementById('error').textContent + ' ' + document.getElementById('statusText').textContent`);
+      outages.push({ minute, outage, shown, reconnect: back ? (Date.now() - t0) / 1000 : Infinity, conn: before, told: toldNow });
       console.log(`net: killed at ${minute} min for ${outage} s; page back after ${p(outages.at(-1).reconnect, 1)} s`);
     }
     await sleep(start + end * 60000 - Date.now());
@@ -520,10 +628,211 @@ async function net() {
       t.check('STRESS-NET-02', `(D3) a ${long.outage / 60}-minute outage: the newest 5 minutes kept and the loss shown`, newest && shownLoss,
         `the page sent ${p((x.burst ?? 0) / 600, 1)} min of buffered audio, from ${p(keptFrom / 60, 1)} min after the drop (${newest ? 'the newest' : 'not the newest'} part); loss shown: ${shownLoss} (${JSON.stringify(long.told.trim().slice(0, 80))})`);
     } else t.skip('STRESS-NET-02', 'an outage longer than the page buffer', 'not in --short');
+
+    // NET-03 (D6): nothing is lost and the server catches up, judged on the connection that froze (session seconds,
+    // which carry on across connections). Telling the person while it lasts needs a ping the page does not have yet:
+    // until D6 is decided, a freeze the page does not report is a known limit, not a failure.
+    const judgeFreeze = (f) => {
+      const lines = conns.slice(f.conn).flatMap((c) => c.finals).map((x) => ({ mic: x.mic, start: x.start, end: x.end, text: x.text }));
+      const offsets = [0, 1].map((mic) => loopOffset(m, lines, mic, period));
+      if (offsets.some((x) => x === null)) return { caught: 0, n: 1, wrong: 0 };
+      const j = judge(loopTruth(m, offsets, f.to + 30, period), lines.filter((l) => l.start < f.to + 30), { groups: [{ name: 'frozen', start: f.from + 0.5, end: f.to - 0.5 }] });
+      const g = j.groups[0];
+      return { caught: g.solo.caught + g.overlapped.caught, n: g.solo.n + g.overlapped.n, wrong: g.wrong };
+    };
+    const frozenLost = stops.flatMap((f) => f.shown.filter((text) => !saved.some((l) => l.endsWith(text))));
+    const fj = stops.map(judgeFreeze);
+    const [fc, fn] = [fj.reduce((s, x) => s + x.caught, 0), fj.reduce((s, x) => s + x.n, 0)];
+    const caughtUp = stops.every((f) => f.firstLine <= 60) && !frozenLost.length && (fn ? fc / fn : 1) >= 0.9 && fj.every((x) => x.wrong === 0);
+    const toldInTime = stops.every((f) => f.told <= 15);
+    t.check('STRESS-NET-03', `(D6) the server frozen ${stops.length}× (it keeps the connection and answers nothing): the page says so within 15 s; after it, lines within 60 s, the frozen audio transcribed, nothing shown lost`,
+      caughtUp && toldInTime,
+      `${stops.map((f) => `${f.sec} s at ${f.minute} min: said so ${f.told === Infinity ? 'never' : `after ${p(f.told, 0)} s (${JSON.stringify(f.toldText.slice(0, 60))})`}, a new line ${p(f.firstLine, 1)} s after the thaw${f.reconnected ? ' on a new connection' : ''}, page ${f.pageMb.join(' → ')} MB`).join('; ')}; `
+      + `frozen audio caught ${fc}/${fn}, ${fj.reduce((s, x) => s + x.wrong, 0)} wrong; ${frozenLost.length} shown line(s) missing from the .txt`
+      + (caughtUp && !toldInTime ? '; the page has no ping to notice a frozen server yet (D6, TESTING.md §14.6)' : ''),
+      { known: caughtUp && !toldInTime });
   } finally {
+    if (frozen?.pid) await thaw(frozen.pid).catch(() => {}); // a frozen server cannot stop
     win.destroy();
     for (const s of servers) await s.stop().catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- DEV: a mic unplugged and plugged back, the page reloaded, a second window, while the page records ----------
+
+/** The page's recording: Start, Saved audio on, the second fake mic (AirPods) on Mic 2. */
+const recordingNow = (w) => js(w, `document.getElementById('toggleText').textContent === 'Stop'`);
+const wavSeconds = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.wav')).sort() : []).map((n) => ({ n, sec: (fs.statSync(path.join(dir, n)).size - 44) / 2 / SR }));
+
+async function dev() {
+  const v = await voices({ people: 3 });
+  const m = meeting(v, { minutes: SCRIPTS.soak });
+  const period = speakFor(m);
+  await unplugged(m, period);
+  await reloads(m, period);
+}
+
+/**
+ * DEV-01: Mic 2 (AirPods) unplugged 10 times during a 40-minute meeting (3 in 10 with --short), for 5 s to a minute,
+ * as a Bluetooth headset that walks out of range, runs flat or is switched off: Mic 1 keeps its lines while Mic 2 is
+ * gone, the person on Mic 2 is heard again as soon as it is back, one transcript, the WAVs as long as the recording.
+ */
+async function unplugged(m, period) {
+  const minutes = short ? 10 : 40;
+  const gone = short ? [10, 30, 5] : [5, 20, 60, 10, 45, 30, 15, 60, 8, 25];
+  const server = await startServer({ model: MODEL });
+  const win = newWindow({ loop: true });
+  const errors = pageErrors.length;
+  try {
+    const dt = await devtools(win);
+    const sockets = await dt.sockets();
+    await open(win, server.url);
+    await js(win, `(() => { const c = document.getElementById('saveAudio'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+    await countSent(win);
+    await click(win, 'toggle');
+    const start = Date.now();
+    const live = sockets().length - 1;
+    const outs: { from: number, to: number, sec: number, said: boolean, back: number }[] = []; // session seconds
+    for (let k = 0; k < gone.length; k++) {
+      await sleep(start + ((k + 1) * minutes * 60000) / (gone.length + 1) - Date.now());
+      const from = await sentSec(win);
+      await unplug(win, 'mic-b');
+      const said = await waitFor(async () => (await micStates(win))[1] === 'not connected' && (await told(win)).error.includes('not connected'), 5000);
+      await sleep(Math.max(0, gone[k] * 1000 - 100));
+      await plug(win, 'mic-b');
+      const to = await sentSec(win);
+      const t0 = Date.now();
+      const ok = await waitFor(async () => (await micStates(win))[1] !== 'not connected' && !(await told(win)).error, 10000);
+      outs.push({ from, to, sec: gone[k], said, back: ok ? (Date.now() - t0) / 1000 : Infinity });
+      console.log(`dev: Mic 2 unplugged for ${gone[k]} s at ${p((from) / 60, 1)} min; back after ${p(outs.at(-1)?.back, 1)} s`);
+    }
+    await sleep(start + minutes * 60000 - Date.now());
+    await click(win, 'toggle');
+    await sleep(8000);
+    const conn = sockets()[live];
+    const lines = conn.finals.map((f) => ({ mic: f.mic, start: f.start, end: f.end, text: f.text }));
+    const length = conn.sent.length * 0.1;
+    const offsets = [0, 1].map((mic) => loopOffset(m, lines, mic, period));
+    const perWindow = windowOffsets(m, lines, offsets, length, period);
+    // Mic 2's person while Mic 2 is gone (and as it comes back): Mic 1 may hear them, nobody owes their words.
+    const truthItems = loopTruthByWindow(m, offsets.map((o) => o ?? 0), perWindow, length, period)
+      .map((u) => ({ ...u, orphan: u.orphan || (u.home === 1 && outs.some((o) => u.at[1][1] > o.from - 0.5 && u.at[1][0] < o.to + 3)) }));
+    const j = judge(truthItems, lines);
+    const all = j.utterances.filter((u) => u.judged);
+    const caught = all.length ? all.filter((u) => u.caught).length / all.length : 0;
+    // Mic 1 while Mic 2 was gone (20 s or more): its person's lines kept coming.
+    const mic1 = outs.filter((o) => o.to - o.from >= 20).map((o) => {
+      const owed = all.filter((u) => u.home === 0 && u.at[0][0] >= o.from && u.at[0][1] <= o.to);
+      return { o, owed: owed.length, caught: owed.filter((u) => u.caught).length };
+    });
+    // Mic 2's person, the first sentence after each return.
+    const firstBack = outs.map((o, k) => all.filter((u) => u.home === 1 && u.at[1][0] >= o.to + 3 && u.at[1][0] < (outs[k + 1]?.from ?? Infinity)).sort((a, b) => a.at[1][0] - b.at[1][0])[0]).filter(Boolean);
+    const txt = txtFiles(server.transcripts);
+    const wavs = wavSeconds(server.transcripts);
+    const newErrors = pageErrors.slice(errors);
+    t.check('STRESS-DEV-01', `Mic 2 unplugged ${outs.length}× for 5 s to a minute while the page records: the page says so and lets it join again, Mic 1 keeps its lines, Mic 2's person heard as soon as it is back, ≥ 95 % caught, none on the wrong mic, one transcript, WAVs as long as the recording`,
+      outs.every((o) => o.said && o.back <= 10) && mic1.every((x) => x.caught >= Math.ceil(0.9 * x.owed)) && firstBack.every((u) => u.caught) && caught >= 0.95 && j.all.wrong === 0
+        && txt.length === 1 && wavs.length === 2 && wavs.every((w) => Math.abs(w.sec - length) <= 1) && newErrors.length === 0 && offsets.every((o) => o !== null),
+      `said "not connected" ${outs.filter((o) => o.said).length}/${outs.length}, joined again after ${outs.map((o) => p(o.back, 1)).join(', ')} s; `
+      + `Mic 1 while Mic 2 was gone: ${mic1.map((x) => `${x.caught}/${x.owed}`).join(', ') || '—'}; first sentence back on Mic 2 caught ${firstBack.filter((u) => u.caught).length}/${firstBack.length}; `
+      + `caught ${all.filter((u) => u.caught).length}/${all.length}, wrong ${j.all.wrong}; ${txt.length} transcript(s); WAVs ${wavs.map((w) => p(w.sec, 1)).join(', ')} s for ${p(length, 1)} s sent; `
+      + `${newErrors.length} console errors${newErrors.length ? ` (${newErrors.slice(0, 2).join(' | ').slice(0, 160)})` : ''}`);
+  } finally {
+    win.destroy();
+    await server.stop();
+  }
+}
+
+/**
+ * TAB-01: the page reloaded 5 times in a 30-minute meeting (2 in 10 with --short), as a person who presses reload or
+ * whose browser restores the tab, each time Start again: a transcript per part holding every line its Download had, and
+ * the server back to its open files and memory. TAB-02: a second window on the page during the first part.
+ */
+async function reloads(m, period) {
+  const minutes = short ? 10 : 30;
+  const at = short ? [4, 7] : [7, 12, 17, 22, 27]; // minutes; the first part is longer, for the second window
+  const second = short ? [1, 3] : [1, 5];
+  const server = await startServer({ model: MODEL });
+  const win = newWindow({ loop: true });
+  let other: BrowserWindow | null = null;
+  try {
+    const dt = await devtools(win);
+    const sockets = await dt.sockets();
+    await open(win, server.url);
+    await js(win, `(() => { const c = document.getElementById('saveAudio'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+    await sleep(2000);
+    const files0 = await openFiles(server.pid);
+    await click(win, 'toggle');
+    const start = Date.now();
+    const parts: { conn: number, download: string[] }[] = [{ conn: sockets().length - 1, download: [] }];
+    const gaps: number[] = []; // open files between parts
+    let mem0 = NaN;
+    let tab: any = null;
+    const download = async () => {
+      await js(win, 'window.__download = null');
+      await click(win, 'download');
+      await sleep(800);
+      return ((await js(win, 'window.__download ?? ""')) as string).trim().split('\n').filter(Boolean);
+    };
+    for (let k = 0; k <= at.length; k++) {
+      if (k === 0) {
+        // TAB-02: a second window on the page, opened and closed while the first records.
+        await sleep(start + second[0] * 60000 - Date.now());
+        const [files, mem] = [await openFiles(server.pid), await settledMemory(server.pid)];
+        const from = Date.now();
+        const w2 = newWindow();
+        other = w2;
+        await w2.loadURL(server.url);
+        const ready = await waitFor(async () => (await status(w2)) === 'ready', 15000);
+        await sleep(start + second[1] * 60000 - Date.now());
+        const stillRecording = await recordingNow(win);
+        const otherLines = (await js(w2, `document.querySelectorAll('#transcript .line').length`)) as number;
+        await new Promise((resolve) => (w2.once('closed', () => resolve(null)), w2.close())); // close() lets the page say goodbye
+        other = null;
+        const to = Date.now();
+        await sleep(10000);
+        tab = { ready, stillRecording, otherLines, from, to, files: [files, await openFiles(server.pid)], mem: [mem, await settledMemory(server.pid)] };
+      }
+      await sleep(start + (at[k] ?? minutes) * 60000 - Date.now());
+      parts[k].download = await download();
+      if (k === at.length) break;
+      await win.webContents.reload();
+      await waitFor(async () => (await status(win)) === 'ready' && (await js(win, `document.querySelectorAll('#mics select')[1]?.value`)) === 'mic-b', 20000);
+      await sleep(5000); // the server finishes the sentence it was hearing and closes the part's files
+      gaps.push(await openFiles(server.pid));
+      if (k === 0) mem0 = await settledMemory(server.pid);
+      parts.push({ conn: sockets().length - 1, download: [] });
+      await click(win, 'toggle');
+    }
+    await click(win, 'toggle');
+    await sleep(8000);
+    const [files1, mem1] = [await openFiles(server.pid), await settledMemory(server.pid)];
+    const txt = txtFiles(server.transcripts).map((n) => readLines(path.join(server.transcripts, n)));
+    const kept = parts.map((part, k) => ({ missing: part.download.filter((l) => !(txt[k] ?? []).includes(l)).length, extra: (txt[k] ?? []).filter((l) => !part.download.includes(l)).length, n: part.download.length }));
+    const slack = OPEN_FILES_SLACK;
+    t.check('STRESS-TAB-01', `the page reloaded ${at.length}× while it records, Start again each time: a transcript per part with every line of its Download, the server back to its open files and memory`,
+      txt.length === parts.length && kept.every((x) => x.n > 0 && x.missing === 0 && x.extra <= 3) && Math.max(...gaps.slice(1), files1) <= gaps[0] + slack && mem1 - mem0 <= 30,
+      `${txt.length} transcripts for ${parts.length} parts; per part: Download lines missing from its .txt ${kept.map((x) => `${x.missing}/${x.n}`).join(', ')}, .txt lines not in Download ${kept.map((x) => x.extra).join(', ')}; `
+      + `${OPEN_FILES} ${files0} before the first Start, ${gaps.join(', ')} between parts (the first, after the model's first sentences, is the baseline), ${files1} at the end; memory ${mem0} → ${mem1} MB from the first reload to the end`);
+
+    // TAB-02, judged on the first part's lines (its own session clock: the reload starts a new one).
+    const c0 = sockets()[parts[0].conn];
+    const lines = c0.finals.map((f) => ({ mic: f.mic, start: f.start, end: f.end, text: f.text }));
+    const offsets = [0, 1].map((mic) => loopOffset(m, lines, mic, period));
+    const sessionAt = (wall) => c0.sent.filter((w) => w < wall).length * 0.1;
+    const span = tab ? { start: sessionAt(tab.from), end: sessionAt(tab.to) } : { start: 0, end: 0 };
+    const j = offsets.every((o) => o !== null) ? judge(loopTruth(m, offsets, c0.sent.length * 0.1, period), lines, { groups: [{ name: 'second window', ...span }] }).groups[0] : null;
+    const n = j ? j.solo.n + j.overlapped.n : 0;
+    const got = j ? j.solo.caught + j.overlapped.caught : 0;
+    t.check('STRESS-TAB-02', `a second window on the page for ${second[1] - second[0]} min while the first records: it connects, the recording goes on (≥ 90 % caught, none wrong), no extra transcript, the server back to its open files and memory after it closes`,
+      !!tab && tab.ready && tab.stillRecording && !!j && (n ? got / n : 1) >= 0.9 && j.wrong === 0 && txt.length === parts.length && tab.files[1] <= tab.files[0] + slack && tab.mem[1] - tab.mem[0] <= 30,
+      tab ? `second window ready ${tab.ready}, showing ${tab.otherLines} lines; first still recording ${tab.stillRecording}; caught ${got}/${n} while it was open, wrong ${j?.wrong ?? '—'}; `
+        + `${OPEN_FILES} ${tab.files.join(' → ')}; memory ${tab.mem.join(' → ')} MB` : 'it never opened');
+  } finally {
+    other?.destroy();
+    win.destroy();
+    await server.stop();
   }
 }
 
@@ -531,7 +840,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
   try {
-    await { page: pageGroup, soak, net }[group]();
+    await { page: pageGroup, soak, net, dev }[group]();
   } catch (err: any) {
     t.check(`STRESS-${group.toUpperCase()}-RUN`, `the ${group} group ran to the end`, false, err.stack);
   } finally {

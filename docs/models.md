@@ -17,12 +17,12 @@ All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwi
 - **Everything else is under *Other models*** with a one-line reason, ranked by the #28 rules: within ~1.5 WER points
   of the best local model, steady live text with the default setting, fast enough for a live guess every ~0.5 s, and
   a licence that allows the use.
-- **Added on request, not measured yet: Qwen3-ASR 1.7B and 0.6B** (December 2026), see below. In *Other* by their
-  published FLEURS Romanian numbers until the benchmark suite places them.
+- **Added on request: Qwen3-ASR 1.7B and 0.6B** (December 2026), see below. Measured on 2026-12-18: 20.4 % and
+  37.3 % WER, slower than Canary and both invent text on silence, so they stay last in *Other*.
 - **One cloud option:** ElevenLabs Scribe v2 Realtime, only with the user's own API key, never the default, never in the
   benchmark (it bills and sends the audio away).
 
-## The measured ranking (one-hour suite, 2026-11-02 and 2026-11-08)
+## The measured ranking (one-hour suite, 2026-11-02, 2026-11-08 and 2026-12-18)
 
 | Model | Runtime | WER (with / without diacritics) | Speed | Live erasure, steady | WER at 10 dB SNR | Invents on silence | Verdict |
 |---|---|---|---|---|---|---|---|
@@ -40,10 +40,14 @@ All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwi
 | Parakeet Romanian 110M (Politehnica) | transcribe.cpp, GPU | 12.56 / 11.92 % | 216× | 0.31 | 17.9 % | 0 / 4 | Other: fastest, lowercase, no punctuation |
 | Apple on-device dictation (macOS 26) | Swift helper, Speech framework | 16.72 / 16.40 % | 62× | 0.04 | 52.9 % | 1 / 4 | Other: collapses in noise, no punctuation |
 | Whisper small Romanian (readerbench) | whisper.cpp, GPU | 19.37 / 19.05 % | 26× | 0.31 | 49.6 % | 4 / 4 | Other: invents text on silence, fails on long sentences |
+| Qwen3-ASR 1.7B (Alibaba) | transcribe.cpp, GPU | 20.37 / 18.14 % | 9× | 0.22 | 51.1 % | 4 / 4 | Other: 3× Canary's WER, ~6× slower (a final ~1.3 s after a pause), invents text on silence (a 20-word sentence on 10 s) |
+| Qwen3-ASR 0.6B (Alibaba) | transcribe.cpp, GPU | 37.32 / 34.86 % | 20× | 0.44 | 63.6 % | 3 / 4 | Other: least accurate; invents text on silence |
 
-Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md` and `benchmarks/runs/2026-11-08_17-28_mac-m5/report.md`.
+Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md`, `benchmarks/runs/2026-11-08_17-28_mac-m5/report.md` and
+`benchmarks/runs/2026-12-18_15-50_mac-m5/report.md` (Qwen3-ASR, with Canary and Parakeet Ultra again beside them: the same
+WER as on 11-02).
 
-## Added, waiting for the benchmark: Qwen3-ASR (December 2026)
+## Added in December 2026: Qwen3-ASR
 
 Alibaba's [Qwen3-ASR](https://huggingface.co/collections/Qwen/qwen3-asr) 1.7B and 0.6B (Apache-2.0): an audio encoder
 feeding a Qwen3 language model that writes the transcript, 30 languages, Romanian among them. Earlier ruled out
@@ -65,8 +69,16 @@ measured here before anyone picks them.
   start of the answer) instead of auto-detecting among 30 languages. No previous-text prompt (`noPrompt`): it would
   go into the system message, transcribe.cpp notes that the 0.6B echoes that text into its output, and the
   benchmark measures every model without one.
-- **Next:** `npm run benchmark:suite -- --models canary-1b-v2,parakeet-ultra,qwen3-asr-1.7b,qwen3-asr-0.6b` on
-  `main`, then place them by the #28 rules (or drop them) and fill in the README row.
+- **The benchmark** (2026-12-18 on the M5, `benchmarks/runs/2026-12-18_15-50_mac-m5`, 16.5 min, on AC): the 1.7B
+  20.37 % WER (18.14 % without diacritics), 9× real time, 1,062 ms per sentence (Canary 176 ms); the 0.6B 37.32 %
+  (34.86 %), 20×, 489 ms. Both agree with transcribe.cpp's published numbers. In noise at 10 dB 51 % and 64 %. On
+  silence the 1.7B invented text 4 times of 4 ("într-o zi." on 3 s, a 20-word sentence on 10 s), the 0.6B 3 of 4. The
+  1.7B's live text rewrites least (0.22 steady) only because it guesses ~6 times a sentence where Canary guesses 19. No
+  output looped, came back empty or held English or a `language` tag; once a live guess of the 0.6B held Chinese
+  characters ("haideți罗马șe"), never a final line.
+- **Placed** by the #28 rules: in *Other*, after Whisper small Romanian, the 1.7B before the 0.6B. Neither is close to
+  the recommended models' accuracy, and both invent text on silence, which `STRESS-CAP-03` (4 minutes of nobody
+  speaking) now checks for every model in each stress run.
 
 ## Models tried and not added
 

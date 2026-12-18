@@ -3,8 +3,8 @@
 //   npm test                       standard tier (~5 min): static, unit, protocol, smoke, scenarios, ui
 //   npm run test:quick             quick tier (~1 min): static, unit, protocol
 //   npm run test:full              full tier (~15 min): standard + every engine + 10-minute conversation
-//   npm run test:stress            stress tier (~4.5 h, TESTING.md §14): long meetings and failures; --short ~25 min,
-//                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET)
+//   npm run test:stress            stress tier (~5 h, TESTING.md §14): long meetings and failures; --short ~1 h,
+//                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET), --allow-battery
 //   node test/run-all.ts --only ui            one suite: static, unit, protocol, smoke, scenarios, ui, engines, long
 //   node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   also real voices (stay local)
 import { spawn, execFileSync, execSync } from 'node:child_process';
@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { ROOT, publicFiles, typedValue } from './helpers.ts';
+import { keepAwake } from './system.ts';
 import { staleWebFiles } from '../scripts/build-web.ts';
 import type { SuiteResult, TestCase } from '../types/test.ts';
 
@@ -47,10 +48,9 @@ fs.mkdirSync(OUT, { recursive: true });
 const results: RunResult[] = []; // one per suite
 
 // A Mac on battery sleeps after a minute without a person at it, and every process stops with it: on 2026-11-04 the
-// 10-minute conversation lost 590 s that way (TESTING.md §12). caffeinate holds the display and the system awake until
-// this process exits (-w); a lid closed still sleeps. Nothing on other systems.
-const awake = process.platform === 'darwin' ? spawn('caffeinate', ['-dis', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {}) : null;
-awake?.unref();
+// 10-minute conversation lost 590 s that way (TESTING.md §12). caffeinate (macOS), SetThreadExecutionState (Windows)
+// or systemd-inhibit (Linux) hold the display and the system awake until this process exits; a lid closed still sleeps.
+const awake = keepAwake(process.pid);
 
 // The computer and the software the run used, for the report (nothing personal: no user name, no host name).
 process.env.ENV_FILE ??= os.devNull; // the runner itself never reads the user's .env.local either (TESTING.md §2 rule 9); lib/config.ts loads it on import
@@ -226,6 +226,18 @@ const electron = require('electron') as unknown as string; // in Node this is th
 
 /** Phase A: lanes in parallel (steady loads); phase B: alone (it measures limits). --only STRESS-<GROUP>: that group. */
 async function stressTier() {
+  // STRESS-PRE: a run on battery, in Low Power Mode, beside another run, without its models or without disk gives
+  // numbers that say nothing about the app (TESTING.md §12: 2026-11-04, -11-11, -12-17); it stops in its first minute.
+  const { preflight, describe } = await import('./preflight.ts');
+  const findings = await preflight({ stress: true, allowBattery: args.includes('--allow-battery'), root: ROOT });
+  const blocking = findings.filter((f) => f.blocks);
+  console.log(`  preflight:\n${describe(findings)}`);
+  const warnings = findings.filter((f) => !f.ok && !f.blocks).map((f) => `${f.name}: ${f.detail}`);
+  results.push({ suite: 'stress-preflight', seconds: 0, code: blocking.length ? 1 : 0, cases: [{
+    id: 'STRESS-PRE', title: 'the computer is ready for a stress run whose numbers are fair', status: blocking.length ? 'fail' : 'pass',
+    detail: [...blocking.map((f) => `${f.name}: ${f.detail}`), ...warnings.map((w) => `warning: ${w}`)].join('; ') || findings.map((f) => `${f.name}: ${f.detail}`).join('; '),
+  }] });
+  if (blocking.length) return;
   const short = args.includes('--short');
   const hours = Number(option('--hours') ?? 4);
   const pass = [...(short ? ['--short'] : []), ...(option('--hours') ? ['--hours', String(hours)] : []), ...(recordings ? ['--recordings', recordings] : [])];
@@ -239,18 +251,19 @@ async function stressTier() {
     meet: server('meet', (short ? 20 : (hours * 60) / 8 + 30) + COOL),
     mic3: server('mic3', 40 + COOL),
     page: page('page', 20 + COOL),
-    'conn,conc,tune,disk': server('conn,conc,tune,disk', short ? 30 : 90),
+    'conn,conc,tune,disk,cal': server('conn,conc,tune,disk,cal', short ? 40 : 100),
     net: page('net', short ? 20 : 100),
+    dev: page('dev', short ? 30 : 90),
     cap: server('cap', 240),
     load: server('load', 90),
     eng: server('eng', 120),
   };
   const area = only?.startsWith('STRESS-') ? only.split('-')[1].toLowerCase() : null;
   if (area) {
-    const key = Object.keys(groups).find((g) => g.split(',').includes(area));
+    const key = Object.keys(groups).find((g) => g.split(',').includes(area)) ?? ({ tab: 'dev' } as Record<string, string>)[area]; // the TAB checks run in the dev group
     if (!key) {
       // A group that does not exist runs nothing, and that is a failure, not a pass with 0 tests (§14.5 #26).
-      const known = Object.keys(groups).flatMap((g) => g.split(',')).map((g) => `STRESS-${g.toUpperCase()}`).join(', ');
+      const known = [...Object.keys(groups).flatMap((g) => g.split(',')), 'tab'].map((g) => `STRESS-${g.toUpperCase()}`).join(', ');
       const detail = `--only ${JSON.stringify(only)} names no stress group; the groups: ${known}`;
       console.log(`  ✖ ${detail}`);
       results.push({ suite: 'stress', cases: [{ id: 'STRESS-RUN', title: 'stress ran to the end', status: 'fail', detail }], seconds: 0, code: 1 });
@@ -260,12 +273,12 @@ async function stressTier() {
   }
   // Only steady loads share the computer: bursts (several clients, overload, crashes) would slow the model in the
   // middle of the long meeting and make its trend checks fail for the wrong reason (first run, TESTING.md §12).
-  const lanes = short ? [['meet', 'page', 'net']] : [['soak'], ['meet', 'mic3', 'page', 'net']];
+  const lanes = short ? [['meet', 'page', 'net', 'dev']] : [['soak', 'dev'], ['meet', 'mic3', 'page', 'net']];
   console.log(`  phase A: ${lanes.map((l) => l.join(' → ')).join('  ∥  ')}`);
   await Promise.all(lanes.map(async (lane) => {
     for (const g of lane) await groups[g]();
   }));
-  const alone = short ? ['conn,conc,tune,disk', 'load'] : ['conn,conc,tune,disk', 'cap', 'load', 'eng'];
+  const alone = short ? ['conn,conc,tune,disk,cal', 'load'] : ['conn,conc,tune,disk,cal', 'cap', 'load', 'eng'];
   console.log(`  phase B (alone): ${alone.join(' → ')}`);
   for (const g of alone) await groups[g]();
 }
@@ -335,7 +348,7 @@ const lines = [
   `- Commit: \`${sha}\` on \`${branch}\`${dirty}`,
   `- Tier: ${only ? `only ${only}` : tier}${args.includes('--short') ? ' (short)' : ''}${recordings ? ' + real recordings' : ''}`,
   `- Result: **${verdict}** — ${tally}`,
-  `- Computer: ${describeMachine(machine)}; compute devices seen by transcribe.cpp: ${compute}${awake ? '; kept awake by caffeinate' : ''}`,
+  `- Computer: ${describeMachine(machine)}; compute devices seen by transcribe.cpp: ${compute}${awake ? `; kept awake by ${awake}` : ''}`,
   `- Software: ${describeSoftware(machine)}`,
   `- Models installed: ${installedModels.join(', ')} (${installedModels.length})`,
   '',

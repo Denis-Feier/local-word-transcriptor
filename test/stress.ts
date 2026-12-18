@@ -2,7 +2,7 @@
 // against real servers. Groups run separately so run-all.ts can put them in parallel lanes.
 //
 //   node test/stress.ts --group meet [--short] [--hours 4] [--speed 8] [--recordings a.wav,b.wav]
-//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | conn,conc,tune,disk
+//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | conn,conc,tune,disk,cal
 // Reports (per block and per 10 minutes) go to STRESS_OUT (run-all.ts: test-results/<run>/stress/).
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +17,7 @@ import { wordKey } from '../lib/steady.ts';
 import { TUNING, sanitizeTuning } from '../lib/tuning.ts';
 import { sharedWords } from '../lib/wer.ts';
 import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure } from './helpers.ts';
+import { OPEN_FILES, OPEN_FILES_SLACK, WINDOWS, openFiles, processRows } from './system.ts';
 import { CHUNK, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWords, heavy, hoursScript, judge, keepsUp, meeting, meetingFrom, memoryCheck, memoryWords, quantile, serverMemoryOk, sessionBlocks, table, truth, voices, windows } from './meeting.ts';
 
 /** What play() records: every message with the audio sent when it arrived (sentSec), the probes and the memory samples. */
@@ -48,7 +49,6 @@ const STEP = CHUNK / SR;
 // The server's memory as the system charges it (helpers.ts: its physical footprint on macOS), one reading; checks that
 // compare two moments take settledMemory(), the median of a few.
 const memoryNow = async (pid) => (await processMemory(pid)).mb;
-const openFiles = async (pid) => (await run('lsof', ['-p', String(pid)], { maxBuffer: 1 << 24 })).stdout.trim().split('\n').length - 1;
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -64,8 +64,7 @@ const usable = (id) => {
 
 /** The server and its descendants (a model's own process: whisper-server, Python, the Apple speech helper), with their memory in KB. */
 function family(serverPid) {
-  const rows = (execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=,command=']).toString().trim().split('\n')
-    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean) as RegExpMatchArray[]).map(([, pid, ppid, rss, cmd]) => ({ pid: +pid, ppid: +ppid, rss: +rss, cmd }));
+  const rows = processRows();
   const members = new Set([serverPid]);
   for (let grew = true; grew;) {
     grew = false;
@@ -403,7 +402,7 @@ async function longMeeting(three) {
     const strays = presLines.filter((l) => l.mic === 1 && l.kind !== 'ok').length;
     t.check('STRESS-MEET-11', 'the presentation: pieces ≤ 20 s, nothing on mic 2 but its questions, accuracy kept',
       pres && longest <= 20.5 && strays === 0 && pres.wer[0] <= B.R.wer[0] + 0.03, `longest piece ${p(longest, 1)} s, ${strays} stray lines on mic 2, WER ${pc(pres?.wer[0] ?? NaN, 1)} vs R ${pc(B.R.wer[0], 1)}`);
-    t.check('STRESS-MEET-12', 'open files back to the baseline after the client leaves', filesAfter <= filesBefore + 2, `${filesBefore} → ${filesAfter}`);
+    t.check('STRESS-MEET-12', 'open files back to the baseline after the client leaves', filesAfter <= filesBefore + OPEN_FILES_SLACK, `${OPEN_FILES} ${filesBefore} → ${filesAfter}`);
     const steady = steadyCheck(r.partials);
     t.check('STRESS-MEET-13', 'steady live text for the whole meeting: every live text extends the one before, no word taken back (#26)', steady.broken === 0,
       `${steady.guesses} live texts for ${steady.sentences} sentences; ${steady.broken} sentence(s) with text taken back${steady.example ? `, e.g. ${steady.example}` : ''}`);
@@ -479,6 +478,7 @@ async function capacity() {
   const m = meeting(v, { minutes: { R: 15 } });
   const length = m.toSession(m.length);
   const rows: string[] = [];
+  const noise: string[] = []; // CAP-03, per model
   const onGpu: [string, ReturnType<typeof devices>][] = []; // [id, devices()] of every model that can use the GPU (Apple's speech picks its own chip; sherpa-onnx has none)
   for (const id of ids) {
     const server = await startServer({ model: id, timeoutMs: 900000 }).catch((err) => ({ error: err })) as TestServer & { error?: Error };
@@ -505,12 +505,27 @@ async function capacity() {
       rows.push(`| ${id} | ${ok ? 'yes' : 'no'} | ${dev.seen.join(', ')} | ${p(first, 1)} → ${p(last, 1)} s (p95 ${p(quantile(delays(0, 300), 0.95), 1)} → ${p(quantile(delays(length - 300, Infinity), 0.95), 1)}) | ${p(quantile(r.finals.map((f) => f.ms), 0.5), 0)} ms | ${(busy * 100).toFixed(0)} % | ${pc(j.all.solo.caught, j.all.solo.n)} | ${j.all.wrong} |`);
       t.check('STRESS-CAP-01', `${id} keeps up with a meeting at 2× real time`, ok,
         `median delay first 5 min ${p(first, 1)} s, last 5 min ${p(last, 1)} s (audio); model busy ${(busy * 100).toFixed(0)} % of the time; ${r.missingFinals} never finished; on ${dev.detail}${required ? '' : '; not a recommended model'}`, { known: !required });
+      // CAP-03: then nobody speaks: the coffee break's room noise, a door, chairs and typing, and its last minute digital
+      // silence on every mic. Every line is invented. Whisper and LLM decoders (Qwen3-ASR) are the likeliest to write
+      // text on noise, and MEET-03 judges only the tier's own model. A decoding stopped for repeating is counted too.
+      const quiet = meeting(v, { minutes: { break: 4 } });
+      quiet.dropouts.push(...[0, 1].map((mic) => ({ mic, start: quiet.length - 62, end: quiet.length })));
+      const stoppedBefore = (server.log?.().match(/kept the text before it/g) ?? []).length;
+      const q = await play(server, quiet, { speed: 4, saveAudio: false, waitMs: 300000, probe: false });
+      await close(q.ws);
+      const invented = q.finals.filter((f) => String(f.text).trim());
+      const stopped = (server.log?.().match(/kept the text before it/g) ?? []).length - stoppedBefore;
+      noise.push(`| ${id} | ${invented.length} | ${stopped} | ${invented.slice(0, 2).map((f) => JSON.stringify(String(f.text).slice(0, 50))).join(', ') || '—'} |`);
+      t.check('STRESS-CAP-03', `${id} invents nothing on 4 min of room noise, transients and silence`, invented.length === 0 && stopped === 0,
+        `${invented.length} line(s)${invented.length ? `, e.g. ${JSON.stringify(String(invented[0].text).slice(0, 80))}` : ''}; ${stopped} decoding(s) stopped for repeating${required ? '' : '; not a recommended model'}`, { known: !required });
     } finally {
       await server.stop();
     }
   }
   fs.writeFileSync(path.join(OUT, 'capacity.md'), ['# Model capacity: block R (15 min, two people) at 2× real time', '',
-    '| Model | Keeps up | Runs on | Median delay, first → last 5 min | Model time per sentence | Model busy | Solo caught | Wrong mic |', '|---|---|---|---|---|---|---|---|', ...rows, ''].join('\n'));
+    '| Model | Keeps up | Runs on | Median delay, first → last 5 min | Model time per sentence | Model busy | Solo caught | Wrong mic |', '|---|---|---|---|---|---|---|---|', ...rows, '',
+    '## Nobody speaking: 4 min of room noise, transients and silence (STRESS-CAP-03)', '',
+    '| Model | Lines invented | Decodings stopped for repeating | Examples |', '|---|---|---|---|', ...noise, ''].join('\n'));
   const moved = onGpu.filter(([, d]) => !d.gpu);
   if (onGpu.length) {
     t.check('STRESS-CAP-02', 'every local model ran on the GPU throughout its run (none moved to the CPU)', moved.length === 0,
@@ -550,8 +565,8 @@ async function connections() {
     const [files1, mem1] = [await openFiles(server.pid), await settledMemory(server.pid)];
     const answers = (await fetch(`${server.url}/`)).status === 200;
     const txt = fs.readdirSync(server.transcripts).filter((n) => n.endsWith('.txt')).flatMap((n) => fs.readFileSync(path.join(server.transcripts, n), 'utf8').split('\n').filter(Boolean));
-    t.check('STRESS-CONN-01', `${cycles} connections opened and closed: open files and memory back, the server answers`, files1 <= files0 + 2 && mem1 - mem0 <= 30 && answers,
-      `after ${warm} connections → after ${cycles}: open files ${files0} → ${files1}; memory ${mem0} → ${mem1} MB; answers ${answers}`);
+    t.check('STRESS-CONN-01', `${cycles} connections opened and closed: open files and memory back, the server answers`, files1 <= files0 + OPEN_FILES_SLACK && mem1 - mem0 <= 30 && answers,
+      `after ${warm} connections → after ${cycles}: ${OPEN_FILES} ${files0} → ${files1}; memory ${mem0} → ${mem1} MB; answers ${answers}`);
     t.check('STRESS-CONN-02', 'every sentence cut off by a closing connection is in a transcript file', txt.length - normal >= cut,
       `${txt.length} .txt lines: ${normal} from finished connections, ${txt.length - normal} from ${cut} cut off`);
   } finally {
@@ -633,7 +648,9 @@ async function concurrent() {
   const server = await startServer({ model: MODEL });
   try {
     const sets = await Promise.all([0, 1, 2].map((k) => voices({ people: 3, keep: (i) => i % 3 === k })));
-    const bank = sets.map((v) => v.people[0].filter((c) => !c.short).map((c) => c.text));
+    // Each client's sentences, whoever says them: with Ioana every person says the whole set, but FLEURS readings are
+    // dealt out among the people (test/meeting.ts), so one person holds only a third of them.
+    const bank = sets.map((v) => v.people.flat().filter((c) => !c.short).map((c) => c.text));
     const minutes = short ? 4 : 20;
     const meetings = sets.map((v, k) => meeting(v, { minutes: { R: minutes }, seed: k + 1 }));
     // Each client is compared with its own meeting played alone (#49). Most of the delay p95 is lines said over the
@@ -763,6 +780,8 @@ async function disk() {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+  // Windows deletes no folder whose files a process holds open: the person cannot do this there.
+  if (WINDOWS) return t.skip('STRESS-DISK-02', 'the transcripts folder disappears mid-meeting', 'Windows deletes no folder whose files are open');
   const server = await startServer({ model: MODEL });
   try {
     const m = meeting(v, { minutes: { R: 6 } });
@@ -782,8 +801,9 @@ async function disk() {
 
 async function engines() {
   const v = await voices({ people: 3 });
-  const sidecars = ['whisper-large-v3-turbo', 'jackrabbit-110m-ro'].filter(usable);
-  if (!sidecars.length) t.skip('STRESS-ENG-01', 'the model process killed three times', 'no Whisper or NeMo model installed');
+  // Every engine that runs as a process of its own: whisper-server, Python (NeMo) and Apple's speech helper (macOS).
+  const sidecars = ['whisper-large-v3-turbo', 'jackrabbit-110m-ro', 'apple-dictation'].filter(usable);
+  if (!sidecars.length) t.skip('STRESS-ENG-01', 'the model process killed three times', 'no Whisper, NeMo or Apple dictation model installed');
   for (const id of sidecars) {
     const server = await startServer({ model: id, timeoutMs: 900000 });
     try {
@@ -841,14 +861,16 @@ async function engines() {
     }
   } else t.skip('STRESS-ENG-02', 'the model process killed four times within a minute', 'no Whisper or NeMo model installed');
 
-  // One model per engine, each loaded and unloaded in turn: in-process (transcribe.cpp), a Python process (NeMo) and
-  // whisper-server, with the tier's model between them. The memory is the server's and its model processes' together,
-  // so a model process left behind would show.
-  const plan = ['canary-1b-v2', 'jackrabbit-110m-ro', MODEL, 'whisper-large-v3-turbo', MODEL].filter((id) => usable(id));
+  // One model per engine, each loaded and unloaded in turn: in-process (transcribe.cpp), a Python process (NeMo),
+  // whisper-server, sherpa-onnx in-process on the CPU (Parakeet Redux, #60), an LLM decoder on transcribe.cpp that takes
+  // no previous text (Qwen3-ASR 0.6B: a sentence sent again after a switch gets no prompt either, b2f23fe) and Apple's
+  // speech helper, with the tier's model between them. The memory is the server's and its model processes' together,
+  // so a model process left behind, or an in-process model not given back, would show. A switch every 3 minutes.
+  const plan = ['canary-1b-v2', 'jackrabbit-110m-ro', MODEL, 'whisper-large-v3-turbo', 'parakeet-redux', 'qwen3-asr-0.6b', 'apple-dictation', MODEL].filter((id) => usable(id));
   const server = await startServer({ model: MODEL });
   try {
-    const m = meeting(v, { minutes: { R: 20 } });
-    const at = [3, 6, 9, 12, 15].slice(0, plan.length).map((min) => Math.round((min * 60) / STEP));
+    const m = meeting(v, { minutes: { R: 3 * (plan.length + 1) + 2 } });
+    const at = plan.map((_, k) => Math.round((3 * (k + 1) * 60) / STEP));
     let mem0 = null as number | null; // set by onChunk below
     const r = await play(server, m, {
       speed: 2,
@@ -880,6 +902,75 @@ async function engines() {
   }
 }
 
+// ---------- CAL: a speaker's calibration recordings, saved while the server also serves meetings (#83) ----------
+
+/**
+ * STRESS-CAL-01: the reading screens' save (POST /calibrate/recording) at its largest, again and again: 10 recordings of
+ * the 8-minute limit (~31 MB of Float32 each) one after another, then 3 at once, between two meetings, and one tried
+ * during the second meeting (refused: a meeting records). Each is held whole in memory while it is checked and written.
+ */
+async function calibration() {
+  const server = await startServer({ model: MODEL });
+  let prober: ReturnType<typeof setInterval> | undefined; // stopped in finally: a group that throws must still end
+  try {
+    const v = await voices({ people: 3 });
+    await warmUp(server, v);
+    const seconds = 479; // just under the limit (MAX_SECONDS, lib/calibration-script.ts)
+    const audio = new Float32Array(seconds * SR);
+    for (let i = 0; i < audio.length; i++) audio[i] = 0.01 * Math.sin(i / 7) + 0.002 * ((i * 7919) % 13 - 6); // any sound will do
+    const marks = [{ id: 'S', start: 0, end: 10 }, { id: 'R1', start: 10, end: 13 }, { id: 'F', start: 400, end: seconds - 1 }];
+    // A request that fails comes back as status 0 with its error, so the check reports it instead of the group stopping.
+    const save = (name: string, body: Float32Array = audio) => fetch(`${server.url}/calibrate/recording?name=${name}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(marks), Origin: server.url }, body,
+    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => ({})) as any }), (err) => ({ status: 0, body: { error: String(err?.cause?.code ?? err?.message ?? err) } }));
+    let slowest = 0;
+    prober = setInterval(async () => {
+      const t0 = Date.now();
+      try {
+        await (await fetch(`${server.url}/`)).text();
+        slowest = Math.max(slowest, Date.now() - t0);
+      } catch {
+        slowest = Infinity;
+      }
+    }, 500);
+    const first = await play(server, meeting(v, { minutes: { R: 3 } }), { speed: 4, saveAudio: false });
+    await close(first.ws);
+    await sleep(2000);
+    const mem0 = await settledMemory(server.pid);
+    const statuses: number[] = [];
+    for (let i = 0; i < 10; i++) statuses.push((await save(`One${i}`)).status);
+    statuses.push(...(await Promise.all(['A', 'B', 'C'].map((x) => save(`Together${x}`)))).map((x) => x.status));
+    const saved = statuses.filter((x) => x === 200).length;
+    // The second meeting, with a save tried a minute into it: half a second of audio, as the refusal comes before the
+    // body is read. The server answers 409 and closes without reading the rest of a body (server.ts), so a client still
+    // sending a large one can get a reset instead of the answer: Node's fetch did, 7 times in 15, on the Mac (2026-12-18).
+    let during: { status: number, body: any } | null = null;
+    const second = await play(server, meeting(v, { minutes: { R: 3 } }), {
+      speed: 2,
+      saveAudio: false,
+      async onChunk(i) {
+        if (i === Math.round(60 / STEP)) during = await save('During', audio.slice(0, SR / 2));
+      },
+    });
+    await close(second.ws);
+    clearInterval(prober);
+    await sleep(3000);
+    const mem1 = await settledMemory(server.pid);
+    const files = fs.existsSync(server.calibration) ? fs.readdirSync(server.calibration) : [];
+    const wavs = files.filter((f) => f.endsWith('.wav'));
+    const whole = wavs.filter((f) => fs.statSync(path.join(server.calibration, f)).size === 44 + audio.length * 2);
+    const refused = (during as { status: number, body: any } | null);
+    t.check('STRESS-CAL-01', 'calibration recordings of the 8-minute limit saved 10 in a row and 3 at once between meetings: every one whole, one during a meeting refused, memory back, the server answering',
+      saved === 13 && whole.length === 13 && wavs.length === 13 && refused?.status === 409 && mem1 - mem0 <= 30 && slowest <= 500 && second.finals.length > 0,
+      `${saved} of 13 saved (${statuses.join(', ')}); ${whole.length} of ${wavs.length} WAVs whole (${(audio.length / SR / 60).toFixed(1)} min each); during the meeting ${refused?.status ?? 'not tried'} ${refused?.body?.error ?? ''}; `
+      + `memory ${mem0} → ${mem1} MB; slowest page request ${slowest} ms; the second meeting ${second.finals.length} lines`);
+  } finally {
+    clearInterval(prober);
+    keepLog(server, 'calibration');
+    await server.stop();
+  }
+}
+
 // ---------- run ----------
 
 const GROUPS = {
@@ -897,6 +988,7 @@ const GROUPS = {
   conc: concurrent,
   tune: tuning,
   disk,
+  cal: calibration,
   eng: () => (short ? t.skip('STRESS-ENG-01', 'the model process killed', 'not in --short') : engines()),
 };
 for (const g of groups) {

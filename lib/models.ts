@@ -231,18 +231,18 @@ export const MODELS: Model[] = [
     noPrompt: true, // previous-text context makes this small model invent words ("in afecțiunea")
   },
   // Alibaba's Qwen3-ASR (added in December 2026): an audio encoder feeding a Qwen3 language model, run by
-  // transcribe.cpp like Canary. Not measured here yet: placed by transcribe.cpp's own FLEURS Romanian numbers (Q8_0)
-  // until the benchmark suite runs on them. Both list Romanian, so they are told it (`language Romanian` in their
+  // transcribe.cpp like Canary. Measured here on 2026-12-18 (benchmarks/runs/2026-12-18_15-50_mac-m5): 20.4 % and
+  // 37.3 % WER, both invent text on silence, so they come last in Other (docs/models.md). Both list Romanian, so they are told it (`language Romanian` in their
   // prompt) instead of guessing among 30 languages. No previous-text prompt: it would go into their system message,
   // transcribe.cpp notes that the 0.6B echoes that text into its output, and the benchmark measures them without one.
   {
     id: 'qwen3-asr-1.7b',
     label: 'Qwen3-ASR 1.7B (Alibaba)',
     tier: 'other',
-    reason: 'not measured here yet; 20.5 % WER published (FLEURS)',
+    reason: '20.4 % WER, ~6× slower than Canary; invents text on silence',
     engine: 'transcribe.cpp',
     size: '2.2 GB',
-    notes: 'Audio LLM (encoder + Qwen3 1.7B decoder), 30 languages, told it hears Romanian. FLEURS Romanian WER 20.5 % (transcribe.cpp, Q8_0). Apache-2.0. GPU.',
+    notes: 'Audio LLM (encoder + Qwen3 1.7B decoder), 30 languages, told it hears Romanian. FLEURS Romanian WER 20.4 % here, 20.5 % published (transcribe.cpp, Q8_0). Invents text on silence. Apache-2.0. GPU.',
     file: 'Qwen3-ASR-1.7B-Q8_0.gguf',
     url: `${HF}handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf`,
     noPrompt: true,
@@ -251,10 +251,10 @@ export const MODELS: Model[] = [
     id: 'qwen3-asr-0.6b',
     label: 'Qwen3-ASR 0.6B (Alibaba)',
     tier: 'other',
-    reason: 'not measured here yet; 40.7 % WER published (FLEURS)',
+    reason: '37.3 % WER; invents text on silence',
     engine: 'transcribe.cpp',
     size: '850 MB',
-    notes: 'Smaller, faster Qwen3-ASR (encoder + Qwen3 0.6B decoder), 30 languages, told it hears Romanian. FLEURS Romanian WER 40.7 % (transcribe.cpp, Q8_0). Apache-2.0. GPU.',
+    notes: 'Smaller, faster Qwen3-ASR (encoder + Qwen3 0.6B decoder), 30 languages, told it hears Romanian. FLEURS Romanian WER 37.3 % here, 40.7 % published (transcribe.cpp, Q8_0). Invents text on silence. Apache-2.0. GPU.',
     file: 'Qwen3-ASR-0.6B-Q8_0.gguf',
     url: `${HF}handy-computer/Qwen3-ASR-0.6B-gguf/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf`,
     noPrompt: true,

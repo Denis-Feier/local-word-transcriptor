@@ -232,8 +232,8 @@ the same 100 FLEURS Romanian clips, through the app itself; the ranking rules ar
 | Other | Parakeet Romanian 110M (Politehnica)⁴: fastest, lowercase, no punctuation | 12.6 % / 11.9 % | 10.6 % | 216× | 0.31 | 18 % | 0 / 4 | 135 MB | GPU, transcribe.cpp |
 | Other | Apple on-device dictation (macOS 26)⁵: collapses in noise, no punctuation | 16.7 % / 16.4 % | none | 62× | 0.04 | 53 % | 1 / 4 | kept by macOS | Mac only, Apple's Speech framework |
 | Other | Whisper small Romanian (readerbench)³: invents text on silence, fails on long sentences | 19.4 % / 19.1 % | 10.9 % | 26× | 0.31 | 50 % | 4 / 4 | 260 MB | GPU, whisper.cpp |
-| Other | Qwen3-ASR 1.7B (Alibaba)⁹: not measured here yet | not measured yet | 20.5 % (transcribe.cpp) | — | — | — | — | 2.2 GB | GPU, transcribe.cpp |
-| Other | Qwen3-ASR 0.6B (Alibaba)⁹: smaller and faster; not measured here yet | not measured yet | 40.7 % (transcribe.cpp) | — | — | — | — | 850 MB | GPU, transcribe.cpp |
+| Other | Qwen3-ASR 1.7B (Alibaba)⁹: ~6× slower than Canary, invents text on silence | 20.4 % / 18.1 % | 20.5 % (transcribe.cpp) | 9× | 0.22 | 51 % | 4 / 4 | 2.2 GB | GPU, transcribe.cpp |
+| Other | Qwen3-ASR 0.6B (Alibaba)⁹: least accurate, invents text on silence | 37.3 % / 34.9 % | 40.7 % (transcribe.cpp) | 20× | 0.44 | 64 % | 3 / 4 | 850 MB | GPU, transcribe.cpp |
 | Other | ElevenLabs Scribe v2 Realtime (cloud)⁷: costs money, the audio leaves | not measured | ≤ 5 % (ElevenLabs' group) | ~150 ms per sentence (ElevenLabs) | — | — | — | nothing | ElevenLabs' servers, over the internet |
 
 ¹ Measured on this M5 on 2026-11-02 with `npm run benchmark:suite` (one hour, open audio): WER = word error rate on 100 FLEURS Romanian clips (read, close-mic speech; lower is better; the 883-clip numbers in `benchmarks/results/fleurs-ro.md` agree within a point). Speed = seconds of audio per second of compute on the GPU. Live text rewrites = words shown as live text and then taken back, per word of the final line, with Steady live text on (0 = never; raw guesses rewrite 5–10× more). Noise = WER (diacritics ignored) with white noise at 10 dB SNR. Silence = of 4 inputs with no speech, how many got invented text. A room with several speakers will score worse for every model.
@@ -244,7 +244,7 @@ the same 100 FLEURS Romanian clips, through the app itself; the ranking rules ar
 ⁶ `upb-nlp/ro-fast-conformer`, a NeMo FastConformer fine-tuned on Romanian (MDPI Applied Sciences 16(4):1928). The authors report 3.0 % WER on their own test sets, but no FLEURS score; on FLEURS Romanian (883 sentences, `npm run benchmark`) it scored 11.6 % here, about the same as Parakeet Romanian 110M, against 6.6 % for Canary. Some of that is numbers written as words ("o sută" for "100"): without the sentences that have digits, 8.0 % against Canary's 6.2 %. Like Parakeet Romanian 110M it writes lowercase without punctuation. Its RNNT decoder is used; its CTC head scored 13.7 %. Needs Python (installed with it, like Jackrabbit), so the desktop app does not offer it.
 ⁷ The only model that sends audio off the computer, and only offered when you add your own API key. See *ElevenLabs, in the cloud*.
 ⁸ Added in November 2026 ([#60](https://github.com/Denis-Feier/local-word-transcriptor/issues/60)) and measured on 2026-11-08 with the same suite and clips (`benchmarks/runs/2026-11-08_17-28_mac-m5/report.md`; Canary and Parakeet Ultra, run again beside them, scored exactly as on 11-02). **Nemotron unified 0.6B** (`nvidia/nemotron-labs-unified-asr-0.6b`) is NVIDIA's one checkpoint for offline and streaming recognition in 25 languages; the app runs it offline and tells it the audio is Romanian (NeMo's `target_lang="ro"`). NVIDIA's 9.4 % is averaged over FLEURS, Common Voice and MLS. It matches Parakeet Ultra's accuracy and shows more of each sentence in steady live text (88 % against 79 %), but it needs Python, like Jackrabbit, and takes ~11 s to load. **Parakeet Redux** (`moondream/parakeet-redux`) is Parakeet TDT v3 compressed to 1.58 bits; the app uses its fp32 sherpa-onnx export (`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux`), which stores the weights unpacked, so it is as big as Parakeet v3 in fp32 and takes ~2.7 GB of memory (the int8 export is much less accurate). sherpa-onnx runs it on the CPU, inside the app; in heavy noise it holds up better than Parakeet Ultra (23 % against 27 %).
-⁹ Added in December 2026 and not measured here yet: their place in the menu is provisional until the benchmark suite runs on them (`npm run benchmark:suite -- --models canary-1b-v2,parakeet-ultra,qwen3-asr-1.7b,qwen3-asr-0.6b`). Alibaba's **Qwen3-ASR** (`Qwen/Qwen3-ASR-1.7B` and `Qwen/Qwen3-ASR-0.6B`, Apache-2.0) is an audio encoder feeding a Qwen3 language model that writes the transcript, in 30 languages. The app runs transcribe.cpp's Q8_0 conversions (`handy-computer/Qwen3-ASR-1.7B-gguf` and `-0.6B-gguf`) inside the app, on the GPU, like Canary, and tells them the audio is Romanian. The published column is transcribe.cpp's own FLEURS Romanian test of those files: 20.5 % for the 1.7B and 40.7 % for the 0.6B, against 6.6 % for Canary. They get no previous-text context: it would go into their instructions, and transcribe.cpp notes that the 0.6B tends to copy that text into its output.
+⁹ Added in December 2026 and measured on 2026-12-18 with the same suite and clips (`benchmarks/runs/2026-12-18_15-50_mac-m5/report.md`; Canary and Parakeet Ultra, run again beside them, scored the same WER as on 11-02). They come last in Other: the 1.7B makes 3× Canary's errors and is ~6× slower (a final line ~1.3 s after a pause), and both invent text on silence (the 1.7B wrote a 20-word sentence over 10 s of nothing). Alibaba's **Qwen3-ASR** (`Qwen/Qwen3-ASR-1.7B` and `Qwen/Qwen3-ASR-0.6B`, Apache-2.0) is an audio encoder feeding a Qwen3 language model that writes the transcript, in 30 languages. The app runs transcribe.cpp's Q8_0 conversions (`handy-computer/Qwen3-ASR-1.7B-gguf` and `-0.6B-gguf`) inside the app, on the GPU, like Canary, and tells them the audio is Romanian. The published column is transcribe.cpp's own FLEURS Romanian test of those files: 20.5 % for the 1.7B and 40.7 % for the 0.6B, against 6.6 % for Canary. They get no previous-text context: it would go into their instructions, and transcribe.cpp notes that the 0.6B tends to copy that text into its output.
 
 ### ElevenLabs, in the cloud
 
@@ -327,6 +327,14 @@ git clone https://github.com/Denis-Feier/local-word-transcriptor.git && cd local
 npm install
 npm run benchmark:suite -- --install --label my-laptop        # downloads every model this computer can run, then measures them (~1 h)
 ```
+
+**Several computers, the same run.** `npm run setup:tests -- --label my-pc` gets a Mac, a Windows PC or a Linux box
+ready for the benchmark and the stress tier together: it installs the dependencies, downloads the models both need
+(the benchmark's default is Canary, Parakeet Ultra and both Qwen3-ASR; `--models all` for every model this computer can
+run) and the FLEURS set, checks the computer (on mains power, not in Low Power Mode or Power saver, disk, nothing else
+running, the models whole) and prints the two commands to run and the folders to send back. `--check` only checks,
+`--stress` or `--benchmark` sets up one of them, and `--run` runs both, the stress tier first (~5 h), then the
+benchmark (~1 h).
 
 What it measures, per model, through the app's own transcriber (so the numbers are what the app gets):
 
@@ -472,6 +480,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/compare.ts` | Runs several models over one of your recordings and reports speed and WER |
 | `scripts/calibrate.ts`, `lib/calibrate.ts`, `lib/calibration-script.ts` | A speaker's calibration (`npm run calibrate`, [#78](https://github.com/Denis-Feier/local-word-transcriptor/issues/78)): the read-aloud script, and which speech-detection settings suit one person on their own mic |
 | `scripts/benchmark.ts` | Scores models on the whole FLEURS Romanian test set (`npm run benchmark`) |
+| `scripts/setup-tests.ts`, `test/preflight.ts`, `test/system.ts` | Gets another computer ready for the benchmark and the stress tier (`npm run setup:tests`), the checks before a stress run (`STRESS-PRE`), and the tier's readings on macOS, Windows and Linux |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
 | `scripts/denoise-bench.ts`, `lib/benchmark/denoise.ts` | The noise-removal measurement of #75 (`npm run benchmark:denoise`): the benchmark's inputs before and after DeepFilterNet 3, and gate G75 |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
@@ -518,7 +527,8 @@ Any of these can also go in `.env.local` (git ignores it; see `.env.example`), o
 `npm test` runs the test plan in [TESTING.md](TESTING.md) (~5 min; `npm run test:quick` ~1 min, `npm run test:full`
 ~15 min with every speech engine). Each run writes a signed report to `test-results/` (the exact moment it started as its id, the computer's hardware and software, one row per test). The plan, the per-merge routine and
 the checklist for testing with real microphones are in TESTING.md. `npm run typecheck` runs the TypeScript checker
-alone; every tier runs it as `STATIC-06`. The page's sources are `web/*.ts`: after editing them, `npm run build:web` emits them into `public/`
+alone; every tier runs it as `STATIC-06`. The stress tier (`npm run test:stress`, ~5 h, TESTING.md §14) runs on macOS,
+Windows and Linux; `npm run setup:tests` gets another computer ready for it (see *Benchmarking*). The page's sources are `web/*.ts`: after editing them, `npm run build:web` emits them into `public/`
 (`npm run watch:web` does it on every save), and `STATIC-07` fails while `public/` is stale. How the code became TypeScript, and the decisions behind the setup: [docs/typescript-migration.md](docs/typescript-migration.md).
 
 ## Testing without a microphone
