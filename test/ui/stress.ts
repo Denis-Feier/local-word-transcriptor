@@ -486,7 +486,7 @@ async function soak() {
         caught >= 0.95 && g.wrong === 0 && soloP95 <= 2 && changed >= 2 && hidden.newest && Math.abs(shownAgain.lines - shownAgain.finals) <= 1,
         `hidden from ${p(hidden.from / 60, 1)} to ${p(hidden.to / 60, 1)} min (the page said ${[...new Set(hidden.states)].join(', ')}): caught ${g.solo.caught + g.overlapped.caught}/${n}, wrong ${g.wrong}, solo p95 ${p(soloP95, 1)} s; `
         + `the caption window showed ${changed} different texts in ${hidden.captions.length} minutes, the newest line ${hidden.newest ? 'there' : 'missing'}; shown again: ${shownAgain.lines} lines on the page, ${shownAgain.finals} received`);
-    } else t.skip('STRESS-SOAK-09', 'the soak\'s last part with the window hidden', Number.isNaN(hidden.from) ? 'the soak was too short to hide its window' : `the window could not be hidden here: the page said ${[...new Set(hidden.states)].join(', ')}`);
+    } else t.skip('STRESS-SOAK-09', 'the soak\'s last part with the window hidden', Number.isNaN(hidden.from) ? 'the soak was too short to hide its window' : `the window could not be hidden here: the page said ${[...new Set(hidden.states)].join(', ')} (a Mac with its screen locked did so on 2026-12-18: leave the screen unlocked)`);
   } finally {
     win.destroy();
     captions.destroy();
