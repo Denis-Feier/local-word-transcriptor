@@ -20,6 +20,7 @@ const paths = app.isPackaged
   ? {
       models: path.join(userData, 'models'),
       settings: path.join(userData, 'settings.json'),
+      profiles: path.join(userData, 'profiles.json'), // per-mic profiles, beside the settings
       env: path.join(userData, '.env.local'),
       transcripts: path.join(app.getPath('documents'), 'Live Transcriber'),
       // A speaker's calibration recordings (#83): private voice recordings, kept with the settings, not in Documents.
@@ -29,6 +30,7 @@ const paths = app.isPackaged
   : {
       models: path.join(ROOT, 'models'),
       settings: path.join(ROOT, '.settings.json'),
+      profiles: path.join(ROOT, 'profiles.json'),
       env: path.join(ROOT, '.env.local'),
       transcripts: path.join(ROOT, 'transcripts'),
       calibration: path.join(ROOT, 'calibration'),
@@ -64,6 +66,7 @@ async function startServer(): Promise<string> {
       // The default model and the voice detector inside the installed app (scripts/bundle.ts): no download at first.
       BUNDLED_MODELS_DIR: app.isPackaged ? path.join(process.resourcesPath, 'models') : '',
       SETTINGS_FILE: process.env.SETTINGS_FILE ?? paths.settings,
+      PROFILES_FILE: process.env.PROFILES_FILE ?? paths.profiles,
       ENV_FILE: process.env.ENV_FILE ?? paths.env,
       TRANSCRIPTS_DIR: process.env.TRANSCRIPTS_DIR ?? paths.transcripts,
       CALIBRATION_DIR: process.env.CALIBRATION_DIR ?? paths.calibration,

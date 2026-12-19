@@ -115,6 +115,7 @@ export async function startServer({ model = process.env.TEST_MODEL ?? 'parakeet-
     MODEL: model ?? undefined,
     DEBUG: '1',
     SETTINGS_FILE: path.join(dir, 'settings.json'),
+    PROFILES_FILE: path.join(dir, 'profiles.json'),
     TRANSCRIPTS_DIR: path.join(dir, 'transcripts'),
     CALIBRATION_DIR: path.join(dir, 'calibration'),
     ENV_FILE: os.devNull,
@@ -165,6 +166,7 @@ export async function startServer({ model = process.env.TEST_MODEL ?? 'parakeet-
     log: () => log,
     transcripts: path.join(dir, 'transcripts'),
     settingsFile: path.join(dir, 'settings.json'),
+    profilesFile: path.join(dir, 'profiles.json'),
     calibration: path.join(dir, 'calibration'),
     async stop() {
       const running = () => child.exitCode === null && child.signalCode === null; // a killed server has only a signal

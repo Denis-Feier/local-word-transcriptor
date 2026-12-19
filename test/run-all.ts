@@ -158,9 +158,9 @@ function staticChecks() {
 
   // The Dockerfile copies the whole folder (COPY . .): the private recordings and the room's settings must not go with it.
   const dockerIgnored = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8').split(/\r?\n/).map((l) => l.trim().replace(/^\/|\/$/g, ''));
-  const personal = ['transcripts', 'calibration', '.settings.json'];
+  const personal = ['transcripts', 'calibration', '.settings.json', 'profiles.json'];
   const shipped = personal.filter((p) => !dockerIgnored.includes(p));
-  check('STATIC-09', 'the Docker image leaves out the recordings (transcripts/, calibration/) and the room\'s settings (.settings.json)', !shipped.length,
+  check('STATIC-09', 'the Docker image leaves out the recordings (transcripts/, calibration/), the room\'s settings (.settings.json) and the per-mic profiles (profiles.json)', !shipped.length,
     shipped.length ? `.dockerignore does not list ${shipped.join(', ')}` : personal.join(', '));
 
   // A new version needs its manual rebuilt (npm run manual, or the user-manual skill) before it is tagged.

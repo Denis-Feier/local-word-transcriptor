@@ -153,6 +153,114 @@ try {
   await cal.stop();
 }
 
+// ---------- per-mic settings and profiles ----------
+// On a server of their own that needs no model: the messages, the files, and the voice detection, which runs without one.
+const prof = await startServer({ until: 'listening' });
+const profRan = new Set<string>(); // which checks got that far, so a crash fails the others by name
+const profCheck: typeof t.check = (id, ...rest) => (profRan.add(id), t.check(id, ...rest));
+const restartDir = fs.mkdtempSync(path.join(path.dirname(prof.dir), 'prof-restart-'));
+try {
+  const a = await connect(prof);
+  const b = await connect(prof);
+  await sleep(300);
+  const first = a.last('micSettings');
+  const max = a.last('mics')?.max;
+  profCheck('PROT-PROF-01', 'on connect: micSettings with the shared mode (every mic the room\'s settings), one empty slot per mic (MAX_MICS) and no profiles; no profiles.json is written before a profile is made',
+    first?.mode === 'shared' && first.assign.length === max && first.assign.every((x: unknown) => x === null) && first.profiles.length === 0 && !fs.existsSync(prof.profilesFile),
+    JSON.stringify(first));
+
+  const room = a.last('tuning').values;
+  a.json({ type: 'createProfile', name: ' Ana ', tuning: { silenceMs: 3000, vadThreshold: 0.33, crosstalkDb: 3 }, ref: 'r1' });
+  await sleep(300);
+  const done = a.msgs.find((m) => m.type === 'profileDone' && m.ref === 'r1');
+  const ana = b.last('micSettings')?.profiles.find((p: any) => p.name === 'Ana');
+  const saved = JSON.parse(fs.readFileSync(prof.profilesFile, 'utf8'));
+  b.json({ type: 'createProfile', name: 'ANĂ', ref: 'r2' });
+  b.json({ type: 'createProfile', name: '  ', ref: 'r3' });
+  await sleep(300);
+  const refusals = b.msgs.filter((m) => m.type === 'profileRefused').map((m) => `${m.ref} ${m.code}`);
+  profCheck('PROT-PROF-02', 'a new profile: profileDone with its id and ref to the window that asked, the profile in micSettings to every window, its settings those given (in range: 0.33 → 0.35) and the room\'s for the rest, never mic separation; saved in profiles.json; ANĂ (Ana\'s name) or a blank name refused to that window alone, with its ref, nothing saved',
+    done?.action === 'create' && ana?.id === done.id && ana.tuning.silenceMs === 3000 && ana.tuning.vadThreshold === 0.35 && ana.tuning.minSpeechMs === room.minSpeechMs
+      && ana.tuning.maxSegmentSec === room.maxSegmentSec && !('crosstalkDb' in ana.tuning) && saved.profiles.length === 1 && saved.profiles[0].id === ana.id
+      && refusals.join() === 'r2 name-taken,r3 name-empty' && !a.msgs.some((m) => m.type === 'profileRefused') && b.last('micSettings').profiles.length === 1,
+    `${JSON.stringify(ana)}; refused: ${refusals.join(', ')}`);
+
+  a.json({ type: 'micMode', mode: 'perMic' });
+  a.json({ type: 'assign', mic: 0, profile: ana?.id });
+  a.json({ type: 'assign', mic: 1, profile: 'no-such-profile' }); // ignored
+  a.json({ type: 'assign', mic: max, profile: ana?.id }); // no such mic: ignored
+  a.json({ type: 'micMode', mode: 'loud' }); // ignored
+  await sleep(300);
+  const assigned = b.last('micSettings');
+  const settings = JSON.parse(fs.readFileSync(prof.settingsFile, 'utf8'));
+  profCheck('PROT-PROF-03', 'each mic its own: the mode and Mic 1\'s profile go to every window and into the settings file; an unknown profile, a mic past MAX_MICS and an unknown mode change nothing',
+    assigned.mode === 'perMic' && assigned.assign[0] === ana?.id && assigned.assign.slice(1).every((x: unknown) => x === null) && assigned.assign.length === max
+      && settings.micMode === 'perMic' && settings.micProfiles?.[0] === ana?.id && settings.micProfiles.length === max,
+    `${JSON.stringify(assigned.assign)}; settings ${JSON.stringify({ micMode: settings.micMode, micProfiles: settings.micProfiles })}`);
+  // For the restart below: these files, with a profile in Mic 2's slot that is not saved any more.
+  fs.copyFileSync(prof.profilesFile, path.join(restartDir, 'profiles.json'));
+  fs.writeFileSync(path.join(restartDir, 'settings.json'), JSON.stringify({ ...settings, micProfiles: [ana?.id, 'gone'] }));
+
+  // Two people, each saying two sentences 1 s apart (A's has a 1.7 s pause too), one after the other: Mic 1 uses Ana's
+  // profile (3 s before a sentence ends), Mic 2 the room's 0.7 s. No model here: the voice detection's start and end
+  // of each sentence (vad) are what is counted.
+  const said = [A.subarray(0), new Float32Array(SR), B.subarray(0)];
+  const join = (parts: Float32Array[]) => {
+    const out = new Float32Array(parts.reduce((n, x) => n + x.length, 0));
+    parts.reduce((at, x) => (out.set(x, at), at + x.length), 0);
+    return out;
+  };
+  const talk = join(said);
+  const gap = new Float32Array(2 * SR);
+  const lead = new Float32Array(1.5 * SR);
+  const m1 = join([lead, talk, gap, new Float32Array(talk.length + SR)]);
+  const m2 = join([lead, new Float32Array(talk.length), gap, talk, new Float32Array(SR)]);
+  const seconds = Math.floor(m1.length / SR);
+  await a.audio([m1, m2], seconds);
+  a.json({ type: 'flush' });
+  await sleep(1000);
+  const starts = [0, 1].map((mic) => a.msgs.filter((m) => m.type === 'vad' && m.speaking && m.mic === mic).length);
+  profCheck('PROT-PROF-04', 'the audio follows each mic\'s settings: Mic 1, on Ana\'s profile (3 s pause), hears its person\'s two sentences as one; Mic 2, on the room\'s settings, as three',
+    starts.join() === '1,3', `sentences heard per mic: ${starts.join(', ')}`);
+
+  a.json({ type: 'updateProfile', id: ana?.id, name: 'Ana Pop', tuning: { silenceMs: 1500 }, ref: 'u1' });
+  b.json({ type: 'updateProfile', id: 'nope', name: 'X', ref: 'u2' });
+  await sleep(300);
+  const renamed = b.last('micSettings');
+  const pop = renamed.profiles[0];
+  const notFound = b.msgs.find((m) => m.type === 'profileRefused' && m.ref === 'u2');
+  a.json({ type: 'deleteProfile', id: ana?.id, ref: 'd1' });
+  await sleep(300);
+  const deleted = b.last('micSettings');
+  const afterDelete = JSON.parse(fs.readFileSync(prof.settingsFile, 'utf8'));
+  profCheck('PROT-PROF-05', 'renamed and changed: the same id, Mic 1 still on it, the pause changed and the threshold kept; an unknown id refused (not-found); deleted: gone from the list and profiles.json, Mic 1 back on the room\'s settings in every window and the settings file',
+    pop.id === ana?.id && pop.name === 'Ana Pop' && pop.tuning.silenceMs === 1500 && pop.tuning.vadThreshold === 0.35 && renamed.assign[0] === ana?.id
+      && notFound?.code === 'not-found' && a.msgs.some((m) => m.type === 'profileDone' && m.action === 'delete' && m.ref === 'd1')
+      && deleted.profiles.length === 0 && deleted.assign[0] === null && afterDelete.micProfiles[0] === null
+      && JSON.parse(fs.readFileSync(prof.profilesFile, 'utf8')).profiles.length === 0,
+    `${JSON.stringify(pop)}; unknown id: ${notFound?.code}; after delete ${JSON.stringify(deleted.assign)}`);
+  await a.close();
+  await b.close();
+
+  const again = await startServer({ until: 'listening', env: { SETTINGS_FILE: path.join(restartDir, 'settings.json'), PROFILES_FILE: path.join(restartDir, 'profiles.json') } });
+  try {
+    const c = await connect(again);
+    await sleep(300);
+    const back = c.last('micSettings');
+    profCheck('PROT-PROF-06', 'after a restart: the mode, the profiles and Mic 1\'s profile come back; a slot naming a profile that is not saved any more is the room\'s settings',
+      back?.mode === 'perMic' && back.profiles.length === 1 && back.profiles[0].id === ana?.id && back.assign[0] === ana?.id && back.assign[1] === null,
+      JSON.stringify({ mode: back?.mode, assign: back?.assign, profiles: back?.profiles.map((p: any) => p.name) }));
+    await c.close();
+  } finally {
+    await again.stop();
+  }
+} catch (err: any) {
+  for (const id of ['PROT-PROF-01', 'PROT-PROF-02', 'PROT-PROF-03', 'PROT-PROF-04', 'PROT-PROF-05', 'PROT-PROF-06'].filter((id) => !profRan.has(id))) t.check(id, 'the per-mic settings\' checks ran', false, err.stack);
+} finally {
+  await prof.stop();
+  fs.rmSync(restartDir, { recursive: true, force: true });
+}
+
 const server = await startServer();
 try {
   // ---------- static files ----------
@@ -311,7 +419,7 @@ try {
   await mono.close();
 
   // ---------- startup and shutdown ----------
-  const clash = spawn(process.execPath, [path.join(ROOT, 'server.ts')], { env: { ...process.env, PORT: String(server.port), SETTINGS_FILE: path.join(server.dir, 'clash.json') } });
+  const clash = spawn(process.execPath, [path.join(ROOT, 'server.ts')], { env: { ...process.env, PORT: String(server.port), SETTINGS_FILE: path.join(server.dir, 'clash.json'), PROFILES_FILE: path.join(server.dir, 'clash-profiles.json') } });
   let clashOut = '';
   clash.stderr.on('data', (d) => (clashOut += d));
   const clashCode = await new Promise((r) => clash.on('exit', r));
