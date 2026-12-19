@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "node scripts/setup.ts",
     "setup:tests": "node scripts/setup-tests.ts",
+    "benchmark-then-stress": "node scripts/setup-tests.ts --run",
     "start": "node server.ts",
     "compare": "node scripts/compare.ts",
     "calibrate": "node scripts/calibrate.ts",

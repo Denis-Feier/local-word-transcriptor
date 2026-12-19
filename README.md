@@ -333,8 +333,14 @@ ready for the benchmark and the stress tier together: it installs the dependenci
 (the benchmark's default is Canary, Parakeet Ultra and both Qwen3-ASR; `--models all` for every model this computer can
 run) and the FLEURS set, checks the computer (on mains power, not in Low Power Mode or Power saver, disk, nothing else
 running, the models whole) and prints the two commands to run and the folders to send back. `--check` only checks,
-`--stress` or `--benchmark` sets up one of them, and `--run` runs both, the stress tier first (~5 h), then the
-benchmark (~1 h).
+`--stress` or `--benchmark` sets up one of them. To set up and run both in one go:
+
+```bash
+npm run benchmark-then-stress                                 # the setup, then the benchmark (~1 h), then the stress tier (~5 h)
+npm run benchmark-then-stress -- --models all --label my-pc   # every model this computer can run, named in the results
+```
+
+It is `npm run setup:tests -- --run`: the stress tier starts once the benchmark has ended, also if the benchmark failed.
 
 What it measures, per model, through the app's own transcriber (so the numbers are what the app gets):
 
@@ -480,7 +486,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/compare.ts` | Runs several models over one of your recordings and reports speed and WER |
 | `scripts/calibrate.ts`, `lib/calibrate.ts`, `lib/calibration-script.ts` | A speaker's calibration (`npm run calibrate`, [#78](https://github.com/Denis-Feier/local-word-transcriptor/issues/78)): the read-aloud script, and which speech-detection settings suit one person on their own mic |
 | `scripts/benchmark.ts` | Scores models on the whole FLEURS Romanian test set (`npm run benchmark`) |
-| `scripts/setup-tests.ts`, `test/preflight.ts`, `test/system.ts` | Gets another computer ready for the benchmark and the stress tier (`npm run setup:tests`), the checks before a stress run (`STRESS-PRE`), and the tier's readings on macOS, Windows and Linux |
+| `scripts/setup-tests.ts`, `test/preflight.ts`, `test/system.ts` | Gets another computer ready for the benchmark and the stress tier (`npm run setup:tests`; `npm run benchmark-then-stress` also runs both, the benchmark first), the checks before a stress run (`STRESS-PRE`), and the tier's readings on macOS, Windows and Linux |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
 | `scripts/denoise-bench.ts`, `lib/benchmark/denoise.ts` | The noise-removal measurement of #75 (`npm run benchmark:denoise`): the benchmark's inputs before and after DeepFilterNet 3, and gate G75 |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |

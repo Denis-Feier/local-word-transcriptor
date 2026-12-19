@@ -1,5 +1,6 @@
 // Is this computer ready for a stress run or a benchmark, and would its numbers be fair? Shared by the stress tier's
-// first check (STRESS-PRE, test/run-all.ts) and the setup script for other computers (scripts/setup-tests.ts).
+// first check (STRESS-PRE, test/run-all.ts) and the setup script for other computers (scripts/setup-tests.ts), whose
+// runs (the benchmark, then the stress tier) go one after another through runInTurn().
 // Each finding is { name, ok, detail, blocks }: `blocks` stops a stress run (TESTING.md §14.1); the rest are warnings.
 // The app's lib/ is imported only inside preflight(), once the dependencies are installed (the setup script's step 2).
 import { execFileSync } from 'node:child_process';
@@ -166,6 +167,54 @@ export async function preflight({ stress = true, allowBattery = false, root = pr
   }
   for (const id of models.filter((x) => !(stress && STRESS_MODELS.includes(x)))) check(id, true);
   return out;
+}
+
+type LockedPackage = { version?: string; optional?: boolean };
+const lockedPackages = (file: string): Record<string, LockedPackage> | null => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')).packages ?? null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * node_modules is as package-lock.json pins it: every package npm would install is there at its locked version, by npm's
+ * own record of what it installed (node_modules/.package-lock.json). The files' times say nothing: git rewrites
+ * package-lock.json on a checkout or merge that changes it, and on this project's Mac it was newer than the install
+ * whose versions it pins, so the setup script ran `npm ci` (all of node_modules again, Electron included) for nothing.
+ * Optional packages are left out: npm skips the ones for other systems.
+ */
+export function installedAsLocked(root: string): boolean {
+  const locked = lockedPackages(path.join(root, 'package-lock.json'));
+  const installed = lockedPackages(path.join(root, 'node_modules', '.package-lock.json'));
+  if (!locked || !installed) return false;
+  return Object.entries(locked).every(([where, p]) => !where || p.optional || installed[where]?.version === p.version);
+}
+
+/** A run the setup script starts (scripts/setup-tests.ts --run): its heading, whether the checks found it ready, and the run itself, giving an exit code. */
+export type RunStep = { name: string; ready: boolean; run: () => number };
+
+/**
+ * The setup script's runs, one after another in the order given (the benchmark, then the stress tier): each starts when
+ * the one before has ended, also when that one failed or was not ready, so one long run's failure never costs the
+ * other. A run the checks found not ready is left out and counts as a failure. Returns the first failure's exit
+ * code, else 0.
+ */
+export function runInTurn(steps: RunStep[], say: (line: string) => void = console.log): number {
+  let code = 0;
+  for (const step of steps) {
+    if (!step.ready) {
+      say(`\n✖ ${step.name}: not ready (the checks above say why), left out`);
+      code ||= 1;
+      continue;
+    }
+    say(`\n▸ ${step.name}`);
+    const result = step.run();
+    if (result) say(`! ${step.name} ended with exit code ${result}; going on`);
+    code ||= result;
+  }
+  return code;
 }
 
 /** One line per finding, ✔ / ✖ (stops the run) / ! (a warning). */

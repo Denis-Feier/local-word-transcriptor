@@ -41,6 +41,7 @@ import { DEEP_FILTER, VARIANTS, audioDir, batches, cleanInputs, runProgram, deep
 import { parseArgs as denoiseArgs, GATE_MODELS, runSizes } from '../scripts/denoise-bench.ts';
 import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '../scripts/bundle.ts';
 import { APP_PORT, appPort, tryPort } from '../desktop/port.ts';
+import { installedAsLocked, runInTurn } from './preflight.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort } from './helpers.ts';
@@ -356,6 +357,46 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   t.check('UNIT-PORT-01', 'the desktop app serves its page on one fixed port while it is free, so the theme, mics and projector settings are kept between launches; on another free port when it is taken; automated checks always on a free one',
     free.port === preferred && free.fixed && taken.port !== preferred && !taken.fixed && takenWorks && !test.fixed && APP_PORT > 1024 && APP_PORT < 49152,
     `free: ${free.port} (fixed ${free.fixed}); taken: ${taken.port} (fixed ${taken.fixed}, usable ${takenWorks}); test: ${test.port}; APP_PORT ${APP_PORT}`);
+}
+
+// ---------- npm run benchmark-then-stress: set up this computer, the benchmark, then the stress tier ----------
+{
+  const order: string[] = [];
+  const step = (name: string, code: number, ready = true) => ({ name, ready, run: () => (order.push(name), code) });
+  const quiet = () => {};
+  const failedFirst = runInTurn([step('benchmark', 3), step('stress', 0)], quiet); // the stress tier still runs
+  const bothPass = runInTurn([step('benchmark', 0), step('stress', 0)], quiet);
+  const notReady = runInTurn([step('benchmark', 0, false), step('stress', 0)], quiet); // left out, counted as a failure
+  const command = (JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts ?? {})['benchmark-then-stress'];
+  const source = fs.readFileSync(path.join(ROOT, 'scripts', 'setup-tests.ts'), 'utf8');
+  const runs = source.slice(source.indexOf('runInTurn(['));
+  const [bench, stress] = [runs.indexOf("'scripts/benchmark-suite.ts'"), runs.indexOf("'test/run-all.ts', 'stress'")];
+  t.check('UNIT-SETUP-01', 'npm run benchmark-then-stress is the setup script\'s --run: the benchmark, then the stress tier once it has ended, also after the benchmark failed; a run that is not ready is left out and fails the command',
+    order.join() === 'benchmark,stress,benchmark,stress,stress' && failedFirst === 3 && bothPass === 0 && notReady === 1
+      && command === 'node scripts/setup-tests.ts --run' && bench > 0 && stress > bench,
+    `ran ${order.join(', ')}; exit codes ${failedFirst}, ${bothPass}, ${notReady}; npm script ${JSON.stringify(command)}; in the script the benchmark ${bench > 0 && stress > bench ? 'comes before' : 'does not come before'} the stress tier`);
+
+  // Its setup runs npm ci only when node_modules is not what the lockfile pins, judged by versions, not the files' times.
+  const root = scratch('installed-as-locked');
+  const lockfile = (packages: object) => JSON.stringify({ name: 'x', lockfileVersion: 3, packages });
+  const pinned = { '': { name: 'x' }, 'node_modules/ws': { version: '8.22.0' }, 'node_modules/@esbuild/win32-x64': { version: '0.25.0', optional: true } };
+  const record = (file: string, packages: object, older = false) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, lockfile(packages));
+    if (older) fs.utimesSync(file, new Date(2026, 0, 1), new Date(2026, 0, 1));
+  };
+  const lockPath = path.join(root, 'package-lock.json');
+  const hidden = path.join(root, 'node_modules', '.package-lock.json');
+  const nothing = installedAsLocked(root);
+  record(lockPath, pinned);
+  record(hidden, { 'node_modules/ws': { version: '8.22.0' } }, true); // older than the lockfile, the same versions
+  const same = installedAsLocked(root);
+  record(hidden, { 'node_modules/ws': { version: '8.18.0' } });
+  const other = installedAsLocked(root);
+  record(hidden, {});
+  const missing = installedAsLocked(root);
+  t.check('UNIT-SETUP-02', 'the setup script runs npm ci only when node_modules is not what package-lock.json pins: an install older than the lockfile with its versions counts as installed; another version, a missing package or no install at all does not; a package optional for another system is not needed',
+    !nothing && same && !other && !missing, `no install ${nothing}; older, same versions ${same}; another version ${other}; a package missing ${missing}`);
 }
 
 // ---------- WAV files ----------
