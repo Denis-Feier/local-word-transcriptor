@@ -439,6 +439,24 @@ app.whenReady().then(async () => {
         `${first.title} / ${english.title}; mics ${first.mics.join(' ')} (${first.mic}); opened ${openedFirst}, meter ${listening.meter || 'still'}, check: "${heard.check}", silent mic: "${silent.check.slice(0, 40)}…"; `
           + `mic-a then mic-cue at once: opened ${picked}, menu ${pickedHeard.mic}, "${pickedHeard.check}"; start ${first.acts.find((a) => a.startsWith('start'))} → ${v.acts.find((a) => a.startsWith('start'))}`);
 
+      // The mixed box unticked and ticked again quickly, its first script answering last (1.4 s against 0.6 s): Start waits
+      // for the script of the box as it is now, and the older answer (no mixed sentences) changes nothing.
+      desk.scriptDelays.push(1400, 600);
+      await k(`(() => {
+        const el = document.querySelector('#calibrate [data-ref="mixedField"]');
+        for (const on of [false, true]) {
+          el.checked = on;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      })()`);
+      const loading = await calView();
+      const loaded = await calWait((x) => x.acts.includes('start'), 1300);
+      await sleep(Math.max(0, 1400 + 400 - 1300)); // past the older answer
+      const afterStale = await calWait((x) => !x.acts.includes('start'), 900);
+      t.check('UI-PREP-25', 'Start waits for the script the mixed box asks for: disabled while it loads, enabled once it came; ticking the box twice quickly, an older answer that comes last (the script without the mixed sentences) changes nothing',
+        loading.acts.includes('start:off') && loaded.acts.includes('start') && afterStale.acts.includes('start') && afterStale.intro === 'Calibrare · cam 4 minute' && desk.scriptDelays.length === 0,
+        `while loading: ${loading.acts.find((a) => a.startsWith('start'))}; once the newest came: ${loaded.acts.find((a) => a.startsWith('start'))}; after the older one: ${afterStale.acts.find((a) => a.startsWith('start'))}, "${afterStale.intro}"`);
+
       // The quiet part: someone speaks once (it starts again), then again (it runs out and is called noisy).
       await act('start');
       const quiet = await calWait((x) => x.title === 'Liniște, vă rog');

@@ -188,7 +188,32 @@ function saveCalibration(req: http.IncomingMessage, res: http.ServerResponse, ur
   });
 }
 
+/** This computer's own names: localhost (and a name under it), 127.x.x.x, [::1]. */
+const LOOPBACK = /^(localhost|[\w.-]+\.localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+/** The server listens on this computer only: its default, and the desktop app's. Docker's 0.0.0.0 takes other names. */
+const LOCAL_ONLY = LOOPBACK.test(config.host) || config.host === '::1';
+
+/**
+ * The request names this server as this computer (its Host header). A server that listens on this computer only is
+ * reached by no other name, except through DNS rebinding: a website whose own name was made to point at 127.0.0.1, so
+ * that the browser takes this server for that website and lets the site's page use it, the WebSocket and the
+ * calibration's save included (its Origin then matches the Host, so sameOrigin() alone lets it in). Refused here, before
+ * anything else. A server listening on other interfaces (Docker) takes any name, as before.
+ */
+const servedName = (req: http.IncomingMessage) => {
+  if (!LOCAL_ONLY) return true;
+  try {
+    return LOOPBACK.test(new URL(`http://${req.headers.host ?? ''}`).hostname);
+  } catch {
+    return false;
+  }
+};
+
 const server = http.createServer((req, res) => {
+  if (!servedName(req)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end('This app answers only at its own address, such as http://localhost.');
+    return;
+  }
   const url = new URL(req.url as string, 'http://localhost'); // a request always has one
   // What the server's memory is made of, for the stress tests (#48): V8's heap, the memory V8 tracks outside it (audio
   // buffers), and, from the total, the native rest (an in-process model and its GPU buffers, the voice detectors).
@@ -219,7 +244,9 @@ const server = http.createServer((req, res) => {
 
 // Only this server's own page may connect. Any website open in the browser could otherwise reach ws://localhost,
 // switch to the cloud model and so send the room's audio off the computer. Tools that are not browsers send no Origin.
+// The request must also name this computer (servedName): a rebound website's page has an Origin that matches its Host.
 const sameOrigin = ({ origin, req }: { origin: string; req: http.IncomingMessage }) => {
+  if (!servedName(req)) return false;
   if (!origin) return true;
   try {
     return new URL(origin).host === req.headers.host;

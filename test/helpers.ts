@@ -395,14 +395,19 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
   const routes = Object.fromEntries(pageRoutes().map(({ route, file, type }) => [route, [file, type]] as [string, [string, string]]));
   const posts: FakeCalibrationPost[] = [];
   const answers: { status: number; body: object }[] = [];
+  const scriptDelays: number[] = [];
   let connections = 0;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url as string, 'http://x');
     // The calibration's reading screens (#83): the script, as the real server gives it, and the save, recorded.
     if (req.method === 'GET' && url.pathname === '/calibrate/script') {
       const mixed = url.searchParams.get('mixed') === '1';
-      return res.writeHead(200, { 'Content-Type': 'application/json' })
+      const answer = () => res.writeHead(200, { 'Content-Type': 'application/json' })
         .end(JSON.stringify({ items: calibrationScript({ mixed }), silenceSec: SILENCE_SEC, freeTalkSec: FREE_TALK_SEC, maxSec: calibrationMaxSec }));
+      const delay = scriptDelays.shift();
+      if (delay) setTimeout(answer, delay); // answers can come in another order than their requests
+      else answer();
+      return;
     }
     if (req.method === 'POST' && url.pathname === '/calibrate/recording') {
       const chunks: Buffer[] = [];
@@ -436,6 +441,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     connections: () => connections,
     posts,
     answers,
+    scriptDelays,
     close: () => new Promise((resolve) => {
       for (const ws of wss.clients) ws.terminate();
       wss.close();

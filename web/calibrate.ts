@@ -628,7 +628,9 @@ function checkHtml() {
   return '';
 }
 
-const canStart = () => Boolean(name.trim() && capture && script);
+/** The script on hand is the one the mixed box asks for: with its mixed sentences when ticked, without them when not. */
+const scriptFits = () => Boolean(script) && (mixedItems().length > 0) === mixed;
+const canStart = () => Boolean(name.trim() && capture && scriptFits());
 
 function wireIntro() {
   const nameField = ref<HTMLInputElement>('nameField');
@@ -646,10 +648,13 @@ function wireIntro() {
   });
   mixedField.addEventListener('change', async () => {
     mixed = mixedField.checked;
-    await loadScript();
+    const loading = loadScript(); // the script is dropped at once: Start waits for the one the box asks for
+    updateStart();
+    await loading;
     if (hold) return render();
     const count = view().querySelector('.cal-card > .cal-count');
     if (count) count.textContent = t().introCount(mixed);
+    updateStart();
   });
 }
 
@@ -882,7 +887,7 @@ function endPass() {
     render();
     return;
   }
-  if (pass !== 'mixed' && mixed) return startPass('mixed', mixedItems());
+  if (pass !== 'mixed' && mixed && mixedItems().length) return startPass('mixed', mixedItems()); // canStart makes sure they are there
   startTalk();
 }
 
@@ -1084,13 +1089,26 @@ async function refreshInputs() {
 
 // ---------- the script, saving ----------
 
+/** The newest script asked for: an answer to an older request (the mixed box ticked again meanwhile) is not the box's. */
+let scriptLoad = 0;
+
+/**
+ * The script for the mixed box as it is now. Until it comes there is none, so Start waits (canStart); an older request
+ * that answers later changes nothing. Without the stale check, ticking the box twice quickly could leave a script
+ * without mixed sentences under a ticked box, and the mixed part would start with no sentence and stop the page.
+ */
 async function loadScript() {
+  const load = ++scriptLoad;
+  script = null;
   try {
     const res = await fetch(`/calibrate/script${mixed ? '?mixed=1' : ''}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    script = await res.json();
+    const body: ScriptResponse = await res.json();
+    if (load !== scriptLoad) return;
+    script = body;
     if (hold === 'script') hold = null;
   } catch {
+    if (load !== scriptLoad) return;
     script = null;
     hold = 'script';
   }
