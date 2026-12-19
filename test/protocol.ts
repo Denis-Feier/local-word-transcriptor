@@ -624,6 +624,98 @@ try {
   await fake.close();
 }
 
+// ---------- a model per mic, with the ElevenLabs stand-in as the room's model ----------
+// The room's model is the cloud stand-in, so this runs on any computer; a model that is not downloaded here stands for a
+// mic's model that cannot start. With a local model downloaded (the Mac), Mic 2 also runs on it next to the cloud.
+const fakeMm = await fakeElevenLabs();
+const mm = await startServer({ model: 'elevenlabs-scribe-v2', env: { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: fakeMm.url } });
+const mmRan = new Set<string>();
+const mmCheck: typeof t.check = (id, ...rest) => (mmRan.add(id), t.check(id, ...rest));
+const CLOUD = 'elevenlabs-scribe-v2';
+try {
+  const c = await connect(mm);
+  await sleep(300);
+  const max = c.last('mics')?.max;
+  const start = c.last('micModels');
+  mmCheck('PROT-MICMODEL-01', 'on connect: micModels, every mic slot on the room\'s model and ready, that one model loaded, no memory taken by the cloud model and no warning',
+    start?.mics.length === max && start.mics.every((m: any) => m.model === CLOUD && m.state === 'ready') && start.loaded.join() === CLOUD
+      && start.needMb === 0 && start.totalMb > 0 && start.warning === null,
+    JSON.stringify(start));
+
+  const models = c.last('models').models;
+  const notHere = models.find((m: any) => !m.installed && !m.cloud);
+  c.json({ type: 'createProfile', name: 'Alt model', model: notHere?.id, ref: 'm1' });
+  c.json({ type: 'createProfile', name: 'Niciunul', model: 'no-such-model', ref: 'm2' });
+  await sleep(300);
+  const alt = c.last('micSettings').profiles.find((p: any) => p.name === 'Alt model');
+  const unknown = c.msgs.find((m) => m.type === 'profileRefused' && m.ref === 'm2');
+  c.json({ type: 'micMode', mode: 'perMic' });
+  c.json({ type: 'assign', mic: 1, profile: alt?.id });
+  await sleep(300);
+  const missing = c.last('micModels');
+  // Mic 1's person, then Mic 2's: Mic 1's model writes its line, Mic 2's cannot start, which says so and stops no one.
+  const lead = new Float32Array(1.5 * SR);
+  const gap = new Float32Array(2 * SR);
+  const join = (parts: Float32Array[]) => {
+    const out = new Float32Array(parts.reduce((n, x) => n + x.length, 0));
+    parts.reduce((at, x) => (out.set(x, at), at + x.length), 0);
+    return out;
+  };
+  const m1 = join([lead, A, gap, new Float32Array(B.length + SR)]);
+  const m2 = join([lead, new Float32Array(A.length), gap, B, new Float32Array(SR)]);
+  await c.audio([m1, m2], Math.floor(m1.length / SR));
+  c.json({ type: 'flush' });
+  await waitFor(() => c.finals().length && c.msgs.some((m) => m.type === 'error'), 10000);
+  await sleep(500);
+  const errors = c.msgs.filter((m) => m.type === 'error').map((m) => m.message);
+  mmCheck('PROT-MICMODEL-02', 'a profile with a model that is not downloaded, on Mic 2: Mic 2 says its model is not downloaded and names it, Mic 1 stays on the room\'s model; Mic 1\'s person gets lines from the room\'s model and Mic 2\'s sentence an error, not a line; an unknown model is refused (model-unknown)',
+    Boolean(notHere) && alt?.model === notHere.id && unknown?.code === 'model-unknown'
+      && missing.mics[0].model === CLOUD && missing.mics[0].state === 'ready' && missing.mics[1].model === notHere.id && missing.mics[1].state === 'error'
+      && /not downloaded/.test(missing.mics[1].message) && missing.loaded.join() === CLOUD
+      && c.finals().length >= 1 && c.finals().every((f) => f.mic === 0 && f.model === CLOUD) && errors.some((e) => /not downloaded/.test(e)),
+    `${notHere?.id}: ${JSON.stringify(missing?.mics.slice(0, 2))}; finals ${c.finals().map((f) => `mic${f.mic + 1} ${f.model}`).join(', ')}; errors ${errors.join(' | ')}`);
+
+  c.json({ type: 'updateProfile', id: alt?.id, model: CLOUD });
+  await sleep(300);
+  const same = c.last('micModels');
+  c.json({ type: 'micMode', mode: 'shared' });
+  await sleep(300);
+  const shared = c.last('micModels');
+  mmCheck('PROT-MICMODEL-03', 'Mic 2\'s profile changed to the room\'s own model: Mic 2 ready on it, still one model loaded (one copy for both mics); back to the same settings for all mics: every mic on the room\'s model',
+    same.mics[1].model === CLOUD && same.mics[1].state === 'ready' && same.loaded.join() === CLOUD
+      && shared.mics.every((m: any) => m.model === CLOUD && m.state === 'ready'),
+    `${JSON.stringify(same.mics.slice(0, 2))}; loaded ${same.loaded}; shared: ${shared.mics.map((m: any) => m.model).join(', ')}`);
+
+  // A local model next to the cloud, when one is downloaded here (TESTING.md §5: the Mac has them).
+  const local = models.find((m: any) => m.installed && !m.cloud);
+  if (!local) mmRan.add('PROT-MICMODEL-04'), t.skip('PROT-MICMODEL-04', 'a downloaded local model on Mic 2, next to the cloud model on Mic 1', 'no local model is downloaded on this computer');
+  else {
+    c.json({ type: 'updateProfile', id: alt?.id, model: local.id });
+    c.json({ type: 'micMode', mode: 'perMic' });
+    await waitFor(() => c.last('micModels')?.mics[1].state === 'ready', 180000);
+    const both = c.last('micModels');
+    const before = c.finals().length;
+    await c.audio([m1, m2], Math.floor(m1.length / SR));
+    c.json({ type: 'flush' });
+    await waitFor(() => c.finals().slice(before).some((f) => f.mic === 1), 60000);
+    await sleep(500);
+    const lines = c.finals().slice(before);
+    c.json({ type: 'micMode', mode: 'shared' });
+    await waitFor(() => c.last('micModels')?.loaded.length === 1, 30000);
+    mmCheck('PROT-MICMODEL-04', 'a downloaded local model on Mic 2: it loads and is ready next to the cloud model (two loaded); Mic 1\'s lines come from the cloud model and Mic 2\'s from the local one; back to the same settings for all mics, the local model is let go of',
+      both.mics[0].model === CLOUD && both.mics[1].model === local.id && both.loaded.join() === `${CLOUD},${local.id}`
+        && lines.some((f) => f.mic === 0) && lines.filter((f) => f.mic === 0).every((f) => f.model === CLOUD)
+        && lines.some((f) => f.mic === 1) && lines.filter((f) => f.mic === 1).every((f) => f.model === local.id) && c.last('micModels').loaded.join() === CLOUD,
+      `${local.id}: ${both.mics[1].message}; loaded ${both.loaded}; lines ${lines.map((f) => `mic${f.mic + 1} ${f.model}`).join(', ')}; after: ${c.last('micModels').loaded}`);
+  }
+  await c.close();
+} catch (err: any) {
+  for (const id of ['PROT-MICMODEL-01', 'PROT-MICMODEL-02', 'PROT-MICMODEL-03', 'PROT-MICMODEL-04'].filter((id) => !mmRan.has(id))) t.check(id, 'the per-mic model checks ran', false, err.stack);
+} finally {
+  await mm.stop();
+  await fakeMm.close();
+}
+
 /** A server's child processes (its model's process): pid and name, from pgrep. */
 async function childProcesses(pid: number): Promise<{ pid: number; name: string }[]> {
   const { stdout } = await promisify(execFile)('pgrep', ['-lP', String(pid)]).catch(() => ({ stdout: '' })); // exit 1: none

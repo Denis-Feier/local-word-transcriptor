@@ -182,7 +182,6 @@ export class Session {
   transcript: string;
   finalized: Set<number>;
   finalsPending: number;
-  partialBusy: boolean;
   stamp: string | null;
   textFile: string | null;
   unsaved: string[];
@@ -205,17 +204,27 @@ export class Session {
   closed: boolean;
   /** A mic's voice-detection settings, read on every use: its profile's, or the room's (config.vad). */
   vadFor: (mic: number) => VadConfig;
+  /** A mic's model, read for every sentence: its profile's, or the room's (`transcriber`). */
+  transcriberFor: (mic: number) => TranscriberLike;
+  /** Per model: its sentences waiting for their text, and whether it is making a live guess now. */
+  #finals: Map<TranscriberLike, number>;
+  #guessing: Set<TranscriberLike>;
 
-  /** vadFor: each mic's settings when mics can have their own (per-mic profiles); without it every mic has config.vad. */
-  constructor({ send, transcriber, config, vadFor }: { send: (msg: ServerMessage) => void; transcriber: TranscriberLike; config: Config; vadFor?: (mic: number) => VadConfig }) {
+  /**
+   * vadFor and transcriberFor: each mic's settings and model when mics can have their own (per-mic profiles); without
+   * them every mic has config.vad and `transcriber`.
+   */
+  constructor({ send, transcriber, config, vadFor, transcriberFor }: { send: (msg: ServerMessage) => void; transcriber: TranscriberLike; config: Config; vadFor?: (mic: number) => VadConfig; transcriberFor?: (mic: number) => TranscriberLike }) {
     this.send = send;
     this.transcriber = transcriber;
     this.config = config;
     this.vadFor = vadFor ?? (() => this.config.vad);
+    this.transcriberFor = transcriberFor ?? (() => this.transcriber);
     this.transcript = '';
     this.finalized = new Set();
-    this.finalsPending = 0;
-    this.partialBusy = false;
+    this.finalsPending = 0; // on every model
+    this.#finals = new Map();
+    this.#guessing = new Set();
     this.stamp = null;
     this.textFile = null;
     this.unsaved = []; // lines the disk had no room for yet, oldest first
@@ -444,8 +453,8 @@ export class Session {
   /** A streaming model (ElevenLabs) hears each sentence while it is spoken; its live text replaces the guesses. */
   #openStream(ch: Channel, id: number) {
     const { start } = ch.segmenter.current() as CurrentSegment; // the sentence just started
-    ch.stream = this.transcriber.stream?.({
-      prompt: this.#prompt(),
+    ch.stream = this.transcriberFor(ch.mic).stream?.({
+      prompt: this.#prompt(this.transcriberFor(ch.mic)),
       onPartial: (raw) => {
         const text = resultToText({ text: raw });
         if (text && !this.finalized.has(id)) this.#partial(ch.mic, id, start, text);
@@ -511,32 +520,45 @@ export class Session {
     this.send({ type: 'behind', seconds });
   }
 
-  #prompt() {
-    if (!this.transcriber.supportsPrompt) return '';
+  /** The transcript so far (the end of it), for a model that takes the previous text. */
+  #prompt(model: TranscriberLike) {
+    if (!model.supportsPrompt) return '';
     return this.transcript ? contextTail(this.transcript) : this.config.whisper.initialPrompt;
   }
 
-  #partialInterval() {
+  /** A live guess is being made, on any model. */
+  get partialBusy() {
+    return this.#guessing.size > 0;
+  }
+
+  #partialInterval(model: TranscriberLike) {
     // Slow models get fewer live guesses so they don't delay the final text.
-    const avg = this.transcriber.avgMs ?? 0;
+    const avg = model.avgMs ?? 0;
     return Math.max(this.config.partialEverySec, (2 * avg) / 1000);
   }
 
+  /**
+   * Live guesses: one at a time on a model, and none while it has a sentence to finish. Mics on the same model take
+   * turns, the one whose live text is oldest first; mics on different models each get theirs from their own model.
+   */
   #maybePartial() {
-    if (this.partialBusy || this.finalsPending > 0) return;
-    // Two mics live at once take turns: the one whose live text is oldest goes first.
-    const interval = this.#partialInterval();
     const due = this.mics
-      .map((ch) => ({ ch, cur: ch.segmenter.current() }))
-      .filter(({ ch, cur }) => cur && cur.duration >= MIN_PARTIAL_SEC && cur.duration - ch.lastPartialAt >= interval)
-      .sort((a, b) => a.ch.partialWall - b.ch.partialWall)[0];
-    if (!due) return;
+      .map((ch) => ({ ch, cur: ch.segmenter.current(), model: this.transcriberFor(ch.mic) }))
+      .filter(({ ch, cur, model }) => !this.#guessing.has(model) && !this.#finals.get(model)
+        && cur && cur.duration >= MIN_PARTIAL_SEC && cur.duration - ch.lastPartialAt >= this.#partialInterval(model))
+      .sort((a, b) => a.ch.partialWall - b.ch.partialWall);
+    const asked = new Set<TranscriberLike>();
+    for (const { ch, cur, model } of due) {
+      if (asked.has(model)) continue;
+      asked.add(model);
+      this.#guess(ch, cur as CurrentSegment, model); // the filter kept only mics with a sentence
+    }
+  }
 
-    const { ch } = due;
-    const cur = due.cur as CurrentSegment; // the filter kept only mics with a sentence
-    const job = this.transcriber.tryTranscribe(cur.samples(), { prompt: this.#prompt(), fallback: false });
+  #guess(ch: Channel, cur: CurrentSegment, model: TranscriberLike) {
+    const job = model.tryTranscribe(cur.samples(), { prompt: this.#prompt(model), fallback: false });
     if (!job) return; // model busy; try again on the next audio chunk
-    this.partialBusy = true;
+    this.#guessing.add(model);
     ch.lastPartialAt = cur.duration;
     ch.partialWall = Date.now();
     job
@@ -547,7 +569,7 @@ export class Session {
       })
       .catch(() => {}) // a failed live guess is harmless; the final will report errors
       .finally(() => {
-        this.partialBusy = false;
+        this.#guessing.delete(model);
       });
   }
 
@@ -574,11 +596,13 @@ export class Session {
 
   async #finalize(mic: number, { id, samples, start, end }: Segment, stream: SessionStream | null = null) {
     this.#endLive(id);
+    const model = this.transcriberFor(mic);
     this.finalsPending++;
+    this.#finals.set(model, (this.#finals.get(model) ?? 0) + 1);
     const seg: Sentence = { id, mic, start, end, text: '' };
     this.transcribing.set(id, seg);
     try {
-      const whole = () => this.transcriber.transcribe(samples, { prompt: this.#prompt(), fallback: true });
+      const whole = () => model.transcribe(samples, { prompt: this.#prompt(model), fallback: true });
       // A streamed sentence whose connection fails at the end is sent once more, whole.
       const result = await (stream ? stream.commit().catch(whole) : whole());
       Object.assign(seg, { text: resultToText(result), model: result.model, ms: Math.round(result.ms) });
@@ -590,6 +614,9 @@ export class Session {
       this.send({ type: 'error', message: err.message });
     } finally {
       this.finalsPending--;
+      const left = (this.#finals.get(model) as number) - 1; // counted above
+      if (left) this.#finals.set(model, left);
+      else this.#finals.delete(model);
       this.transcribing.delete(id);
       this.#checkBehind();
     }

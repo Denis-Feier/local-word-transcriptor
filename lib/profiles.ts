@@ -1,5 +1,5 @@
-// Per-mic profiles: named speech-detection settings saved on this computer, in `profiles.json` beside `.settings.json`
-// (PROFILES_FILE). Every change is checked here and written at once, whole, so a crash or a full disk never leaves
+// Per-mic profiles: named speech-detection settings and a model, saved on this computer, in `profiles.json` beside
+// `.settings.json` (PROFILES_FILE). Every change is checked here and written at once, whole, so a crash or a full disk never leaves
 // half a file; a change that cannot be written is refused and nothing changes. Names are unique, ignoring letter
 // case, diacritics and repeated spaces. Which mic uses which profile is in `.settings.json` (server.ts).
 import fs from 'node:fs';
@@ -27,7 +27,8 @@ export const cleanName = (name: unknown) => String(name ?? '').normalize('NFC').
 /** What two names must not share: "Ana", "ana" and "ANA " are one name, so are "Ștefan" and "Stefan". */
 export const nameKey = (name: string) => cleanName(name).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-type Options = { now?: () => Date; newId?: () => string };
+/** isModel: whether a profile may name this model (the server: the models this computer can run). */
+type Options = { now?: () => Date; newId?: () => string; isModel?: (id: string) => boolean };
 
 export class ProfileStore {
   file: string;
@@ -36,12 +37,14 @@ export class ProfileStore {
   loadError: string | null;
   #now: () => Date;
   #newId: () => string;
+  #isModel: (id: string) => boolean;
 
   /** `room`: the room's settings, which fill in a saved profile's missing or unreadable values. */
-  constructor(file: string, room: MicTuning, { now = () => new Date(), newId = randomUUID }: Options = {}) {
+  constructor(file: string, room: MicTuning, { now = () => new Date(), newId = randomUUID, isModel = () => true }: Options = {}) {
     this.file = file;
     this.#now = now;
     this.#newId = newId;
+    this.#isModel = isModel;
     this.loadError = null;
     this.profiles = this.#load(room);
   }
@@ -55,23 +58,24 @@ export class ProfileStore {
     return (id && this.profiles.find((p) => p.id === id)) || null;
   }
 
-  /** A new profile: `values` over the room's settings (`room`). */
-  create({ name, tuning }: { name: unknown; tuning?: Record<string, unknown> | undefined }, room: MicTuning): Profile {
+  /** A new profile: `values` over the room's settings (`room`), and the room's model unless it names one. */
+  create({ name, tuning, model }: { name: unknown; tuning?: Record<string, unknown> | undefined; model?: unknown }, room: MicTuning): Profile {
     if (this.profiles.length >= MAX_PROFILES) throw new ProfileRefusal('too-many', `At most ${MAX_PROFILES} profiles can be saved. Delete one first.`);
     const at = this.#now().toISOString();
-    const profile: Profile = { id: this.#newId(), name: this.#checkName(name), tuning: sanitizeMicTuning(tuning, room), created: at, updated: at };
+    const profile: Profile = { id: this.#newId(), name: this.#checkName(name), tuning: sanitizeMicTuning(tuning, room), model: this.#checkModel(model, null), created: at, updated: at };
     this.#commit([...this.profiles, profile]);
     return profile;
   }
 
-  /** Rename it, or change its settings (only the values given). */
-  update(id: string, { name, tuning }: { name?: unknown; tuning?: Record<string, unknown> | undefined }): Profile {
+  /** Rename it, or change its settings (only the values given) or its model (null: the room's). */
+  update(id: string, { name, tuning, model }: { name?: unknown; tuning?: Record<string, unknown> | undefined; model?: unknown }): Profile {
     const old = this.get(id);
     if (!old) throw new ProfileRefusal('not-found', 'That profile is not saved here any more.');
     const profile: Profile = {
       ...old,
       name: name === undefined ? old.name : this.#checkName(name, id),
       tuning: sanitizeMicTuning(tuning, old.tuning),
+      model: this.#checkModel(model, old.model),
       updated: this.#now().toISOString(),
     };
     this.#commit(this.profiles.map((p) => (p.id === id ? profile : p)));
@@ -94,6 +98,14 @@ export class ProfileStore {
     const other = this.profiles.find((p) => p.id !== id && nameKey(p.name) === key);
     if (other) throw new ProfileRefusal('name-taken', `A profile named "${other.name}" is already saved. Pick another name.`);
     return name;
+  }
+
+  /** The model asked for: `old` when none is given, null for the room's, or a model this computer can run. */
+  #checkModel(model: unknown, old: string | null) {
+    if (model === undefined) return old;
+    if (model === null) return null;
+    if (typeof model !== 'string' || !this.#isModel(model)) throw new ProfileRefusal('model-unknown', `There is no model "${String(model).slice(0, 60)}" here.`);
+    return model;
   }
 
   /** Write `profiles` whole (a temporary file, then renamed over the old one), and only then use them. */
@@ -137,7 +149,9 @@ export class ProfileStore {
       if (typeof entry?.id !== 'string' || !entry.id || !name || keys.has(key) || out.some((p) => p.id === entry.id)) continue;
       keys.add(key);
       const at = typeof entry.created === 'string' ? entry.created : new Date(0).toISOString();
-      out.push({ id: entry.id, name, tuning: sanitizeMicTuning(entry.tuning, room), created: at, updated: typeof entry.updated === 'string' ? entry.updated : at });
+      // A model is kept as it is, even one this computer cannot run: the server uses the room's model for it.
+      const model = typeof entry.model === 'string' && entry.model ? entry.model : null;
+      out.push({ id: entry.id, name, tuning: sanitizeMicTuning(entry.tuning, room), model, created: at, updated: typeof entry.updated === 'string' ? entry.updated : at });
       if (out.length === MAX_PROFILES) break;
     }
     return out;

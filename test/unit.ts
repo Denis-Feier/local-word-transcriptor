@@ -13,6 +13,7 @@ import { normalize, resultToText, contextTail } from '../lib/text.ts';
 import { wordErrorRate, sharedWords } from '../lib/wer.ts';
 import { TUNING, sanitizeTuning, applyTuning, tuningFrom, micTuningFrom, sanitizeMicTuning, vadWith, MIC_TUNING_KEYS } from '../lib/tuning.ts';
 import { MAX_NAME, MAX_PROFILES, ProfileRefusal, ProfileStore, cleanName, nameKey } from '../lib/profiles.ts';
+import { ModelPool, sizeMb } from '../lib/model-pool.ts';
 import { encodeWav, decodeWav, WavWriter } from '../lib/wav.ts';
 import { Segmenter } from '../lib/segmenter.ts';
 import { EnergyDetector, SileroDetector, VadPool, createDetector, vadPool } from '../lib/vad.ts';
@@ -172,6 +173,27 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
       && Boolean(why) && keptBroken && brokenStore.loadError === null && notSaved === 'not-saved' && blocked.list().length === 0
       && tooMany === 'too-many' && full.list().length === MAX_PROFILES && !fs.readdirSync(dir).some((f) => f.endsWith('.tmp')),
     `loaded ${loaded.map((p) => p.name).join(', ')}; unreadable: ${why}, ${keptBroken ? 'kept as .unreadable at the first change' : 'not kept'}; write blocked: ${notSaved}; 101st: ${tooMany}`);
+
+  // UNIT-PROF-05: a profile's model. Only a model this computer can run (isModel) is taken; null is the room's. A file
+  // naming a model this computer cannot run (copied from a Mac) keeps it: the server uses the room's model for it.
+  const here = new Set(['orukeet', 'parakeet-ultra']);
+  const mfile = path.join(dir, 'models.json');
+  const withModels = new ProfileStore(mfile, room, { ...opts, isModel: (id) => here.has(id) });
+  const plain = withModels.create({ name: 'Fără model' }, room);
+  const own = withModels.create({ name: 'Cu model', model: 'orukeet' }, room);
+  const unknown = refused(() => withModels.create({ name: 'Necunoscut', model: 'no-such-model' }, room));
+  const notText = refused(() => withModels.update(own.id, { model: 42 }));
+  const kept = withModels.update(own.id, { name: 'Cu model, redenumit' }).model; // a rename keeps the model
+  const back = withModels.update(own.id, { model: null }).model;
+  withModels.update(plain.id, { model: 'parakeet-ultra' });
+  const onDisk = JSON.parse(fs.readFileSync(mfile, 'utf8')).profiles;
+  onDisk[0].model = 'apple-dictation'; // a model only a Mac has
+  fs.writeFileSync(mfile, JSON.stringify({ version: 1, profiles: onDisk }));
+  const rereadModels = new ProfileStore(mfile, room, { ...opts, isModel: (id) => here.has(id) }).list();
+  t.check('UNIT-PROF-05', 'a profile\'s model: none means the room\'s (null); a model this computer can run is kept through a rename; one it cannot is refused, so is a model that is not text; null goes back to the room\'s; a file naming a model this computer cannot run keeps it',
+    plain.model === null && own.model === 'orukeet' && unknown === 'model-unknown' && notText === 'model-unknown' && kept === 'orukeet' && back === null
+      && rereadModels.map((p) => p.model).join() === 'apple-dictation,' && withModels.list().length === 2,
+    `none ${plain.model}; own ${own.model}; unknown ${unknown}; 42 ${notText}; after a rename ${kept}; set to the room's ${back}; reread ${rereadModels.map((p) => p.model ?? 'null').join(', ')}`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -1308,6 +1330,125 @@ t.check('UNIT-CLOUD-01', 'a wrong key: the model is in error, saying ElevenLabs 
   }
 }
 
+// ---------- a model per mic (lib/model-pool.ts): one copy of each model a mic uses ----------
+// Stand-in transcribers: select() "loads" a model at once, with an engine that answers with the model's id, slowly
+// when `slowMs` is set, and counts its unloads.
+{
+  const sizes: Record<string, string> = { a: '1.1 GB', b: '740 MB', c: '2.5 GB', cloud: 'cloud' };
+  const selects: string[] = [];
+  const unloads: string[] = [];
+  let slowMs = 0;
+  class Stand extends Transcriber {
+    select(id: string): Promise<void> | undefined {
+      selects.push(id);
+      const model = { id, label: id, size: sizes[id], cloud: id === 'cloud' } as unknown as Model;
+      this.model = model;
+      this.loaded = model;
+      this.engine = {
+        load: async () => {},
+        unload: async () => { unloads.push(id); },
+        kill: () => {},
+        transcribe: async () => { if (slowMs) await sleep(slowMs); return { text: id }; },
+      } as any;
+      this.state = 'ready';
+      this.message = `${id} ready`;
+      this.emit('state', this.status());
+      return Promise.resolve();
+    }
+  }
+  const room = new Stand(structuredClone(config));
+  room.select('a');
+  selects.length = 0;
+  const pool = new ModelPool(room, () => new Stand(structuredClone(config)));
+  let states = 0;
+  pool.on('state', () => states++);
+
+  // UNIT-POOL-01: mics on the room's model, on one other model (two mics), and none: one more copy, shared.
+  pool.use([null, 'b', 'b', 'a']);
+  const shared = pool.for('b') === pool.for('b') && pool.for('b') !== room && pool.for('a') === room && pool.for(null) === room;
+  const loaded1 = pool.loaded().join();
+  const status = pool.status('b');
+  t.check('UNIT-POOL-01', 'four mics on the room\'s model (two ways of saying it) and on one other model twice: that model is loaded once, both its mics share it, the room\'s model serves the rest',
+    shared && selects.join() === 'b' && loaded1 === 'a,b' && status.model === 'b' && status.state === 'ready' && pool.inUse.length === 2,
+    `loads ${selects.join(', ')}; loaded ${loaded1}; mic on b: ${status.state} ${status.model}`);
+
+  // UNIT-POOL-02: a model no mic uses any more finishes the sentence it is working on, then unloads.
+  slowMs = 150;
+  const b = pool.for('b');
+  const sentence = b.transcribe(new Float32Array(SR));
+  pool.use([null, null]);
+  const whileWorking = { unloads: [...unloads], forB: pool.for('b') === room, all: pool.all.length };
+  const text = (await sentence).text;
+  await sleep(50);
+  slowMs = 0;
+  t.check('UNIT-POOL-02', 'no mic uses b any more while it transcribes a sentence: its mics go to the room\'s model at once, b finishes the sentence, then unloads, once',
+    whileWorking.unloads.length === 0 && whileWorking.forB && whileWorking.all === 2 && text === 'b' && unloads.join() === 'b' && pool.all.length === 1 && b.closed,
+    `while working: ${whileWorking.unloads.length} unloads, ${whileWorking.all} transcribers; text ${text}; then unloads ${unloads.join(', ')}, ${pool.all.length} left`);
+
+  // UNIT-POOL-03: a model let go of and wanted again before it unloaded is kept, not loaded twice.
+  selects.length = 0;
+  unloads.length = 0;
+  pool.use(['c']);
+  const c = pool.for('c');
+  slowMs = 100;
+  const pending = c.transcribe(new Float32Array(SR));
+  pool.use([null]);
+  pool.use(['c']);
+  await pending;
+  await sleep(50);
+  slowMs = 0;
+  t.check('UNIT-POOL-03', 'c let go of and chosen again while it still works: the same copy is kept, loaded once and never unloaded',
+    pool.for('c') === c && selects.join() === 'c' && unloads.length === 0 && !c.closed,
+    `loads ${selects.join(', ')}; unloads ${unloads.join(', ') || 'none'}; same copy ${pool.for('c') === c}`);
+
+  // UNIT-POOL-04: the room's model becomes the one a mic had its own copy of: that copy is let go of.
+  room.select('c');
+  pool.use(['c', null]);
+  await sleep(50);
+  t.check('UNIT-POOL-04', 'the model menu picks c, which a mic had its own copy of: the mic uses the room\'s c and its copy unloads',
+    pool.for('c') === room && unloads.join() === 'c' && pool.all.length === 1 && pool.loaded().join() === 'c',
+    `mic on c → ${pool.for('c') === room ? 'the room\'s' : 'its own copy'}; unloads ${unloads.join(', ')}; loaded ${pool.loaded().join()}`);
+
+  // UNIT-POOL-05: the memory warning. Sizes on disk stand for memory; the cloud model takes none.
+  room.select('a');
+  pool.use([null]);
+  const one = pool.memory(16384);
+  pool.use(['b']);
+  const two = pool.memory(16384);
+  const small = pool.memory(3000);
+  pool.use(['cloud']);
+  const withCloud = pool.memory(16384);
+  pool.use([null]);
+  await sleep(20);
+  t.check('UNIT-POOL-05', 'sizes: 1.1 GB, 740 MB, the cloud and macOS\'s own (none); one model: no warning; two on a 16 GB computer: they share it, each slower; on 3 GB: they may not fit; a local model and the cloud: no warning',
+    sizeMb({ size: '1.1 GB' }) === 1126 && sizeMb({ size: '740 MB' }) === 740 && sizeMb({ size: 'cloud', cloud: true }) === 0 && sizeMb({ size: '~ macOS' }) === 0
+      && one.warning === null && one.needMb === 1126 && /^2 models run at the same time/.test(two.warning ?? '') && two.needMb === 1866
+      && /may not fit/.test(small.warning ?? '') && withCloud.warning === null && withCloud.needMb === 1126 && states > 0,
+    `one: ${one.needMb} MB, ${one.warning}; two: ${two.needMb} MB, ${two.warning}; on 3 GB: ${small.warning}; with the cloud: ${withCloud.warning}`);
+
+  // UNIT-POOL-06: a mic's model that could not start (not downloaded) still names it; a shutdown reaches every model.
+  class NotHere extends Stand {
+    select(id: string) {
+      if (id !== 'd') return super.select(id);
+      selects.push(id);
+      this.state = 'error';
+      this.message = 'd is not downloaded yet';
+      this.emit('state', this.status());
+      return undefined;
+    }
+  }
+  const pool2 = new ModelPool(room, () => new NotHere(structuredClone(config)));
+  pool2.use(['d', 'b']);
+  const missing = pool2.status('d');
+  let killed = 0;
+  for (const tr of pool2.all) tr.kill = () => { killed++; };
+  pool2.kill();
+  const ended = await pool2.loadEnded(100);
+  t.check('UNIT-POOL-06', 'a mic\'s model that is not downloaded: its mic says so and names the model; a shutdown stops all three models (the room\'s and two mics\' own)',
+    missing.state === 'error' && missing.model === 'd' && /not downloaded/.test(missing.message) && killed === 3 && ended,
+    `mic on d: ${missing.state} ${missing.model}: ${missing.message}; ${killed} stopped`);
+}
+
 // ---------- a sentence the model goes away under is sent again (#45) ----------
 // A stand-in model process (Node, an HTTP server like whisper-server) killed with SIGKILL while it transcribes the
 // first of three sentences: before the fix the first failed with "fetch failed" and the two queued behind it with
@@ -1960,6 +2101,62 @@ if (!silero) {
   t.check('UNIT-MICSET-03', 'the copy check when the mics cut sentences differently: only Mic 1\'s person talks, loud on Mic 2 too; with the 3 s pause on Mic 1 (one long line, Mic 2 in pieces) or on Mic 2 (Mic 1 in pieces, one long copy on Mic 2), every line stays on Mic 1 and none on Mic 2, as with shared settings',
     echoShared[0] > 0 && echoShared[1] === 0 && echoOn1[0] === 1 && echoOn1[1] === 0 && echoOn2[0] === echoShared[0] && echoOn2[1] === 0,
     `lines on Mic 1/Mic 2: shared ${echoShared.join('/')}, 3 s pause on Mic 1 ${echoOn1.join('/')}, on Mic 2 ${echoOn2.join('/')}`);
+
+  // UNIT-MICMODEL-01/02: each mic its own model (transcriberFor). Stand-in models that write their name in every line
+  // and count their live guesses; the audio goes in without waiting, so a model asked for a guess stays busy with it.
+  const twoModels = async (m1: Float32Array, m2: Float32Array, says: (model: string, mic: number) => string, own: boolean) => {
+    const sent: any[] = [];
+    const conf = { ...structuredClone(config), transcriptsDir: scratch('session-models'), crosstalkDb: 30 };
+    const guesses: Record<string, number> = {};
+    const calls: Record<string, number> = {};
+    let session: Session | null = null;
+    const model = (name: string) => {
+      let busy = false;
+      return { supportsPrompt: false, avgMs: 10,
+        tryTranscribe: () => {
+          if (busy) return null;
+          busy = true;
+          guesses[name] = (guesses[name] ?? 0) + 1;
+          return sleep(5).then(() => ({ text: `${name} ghicește` })).finally(() => (busy = false));
+        },
+        transcribe: async () => {
+          calls[name] = (calls[name] ?? 0) + 1;
+          return { text: says(name, [...(session as Session).transcribing.values()].at(-1)?.mic ?? -1), model: name, ms: 1 };
+        } };
+    };
+    const first = model('unu');
+    const second = own ? model('doi') : first;
+    session = new Session({ send: (m) => sent.push(m), transcriber: first, config: conf, transcriberFor: (mic) => (mic === 0 ? first : second) });
+    const n = Math.min(m1.length, m2.length);
+    for (let i = 0; i < n; i += 1600) {
+      const len = Math.min(1600, n - i);
+      const frame = new Float32Array(2 * len);
+      frame.set(m1.subarray(i, i + len));
+      frame.set(m2.subarray(i, i + len), len);
+      session.audio(frame, 2);
+    }
+    session.flush();
+    await sleep(200);
+    session.close();
+    return { finals: sent.filter((m) => m.type === 'final' && m.text), guesses, calls };
+  };
+  const talk = twoMics(lead(A), lead(B), { bleedDb: 12 });
+  const sharedModel = await twoModels(...talk, (name, mic) => `fraza${mic} spusă${mic} acum`, false);
+  const ownModels = await twoModels(...talk, (name, mic) => `fraza${mic} spusă${mic} acum`, true);
+  const byMic = (r: Awaited<ReturnType<typeof twoModels>>) => [0, 1].map((mic) => [...new Set(r.finals.filter((f) => f.mic === mic).map((f) => f.model))].join('+')).join(' / ');
+  t.check('UNIT-MICMODEL-01', 'two people at once, each mic its own model: every line of Mic 1 comes from its model and every line of Mic 2 from the other; both mics keep their lines',
+    byMic(ownModels) === 'unu / doi' && byMic(sharedModel) === 'unu / unu',
+    `models by mic: own ${byMic(ownModels)}; shared ${byMic(sharedModel)}`);
+  t.check('UNIT-MICMODEL-01', 'live text: with one model the two mics take turns (one guess at a time); with a model each, each mic gets its own guess at the same time',
+    sharedModel.guesses.unu === 1 && ownModels.guesses.unu === 1 && ownModels.guesses.doi === 1,
+    `guesses while the audio came: shared ${JSON.stringify(sharedModel.guesses)}; own ${JSON.stringify(ownModels.guesses)}`);
+  // Mic 2 hears Mic 1's person 6 dB down, through the gate (30 dB margin, as UNIT-SESS-01), and its model writes the
+  // same sentence a little differently: still a copy, so only Mic 1 keeps it.
+  const bleedTwo = twoMics(lead(A), quietMic, { bleedDb: 6 });
+  const copied = await twoModels(...bleedTwo, (name) => (name === 'unu' ? 'munții carpați frumoși astăzi' : 'munții carpați sunt frumoși azi'), true);
+  t.check('UNIT-MICMODEL-02', 'the copy check across two models: Mic 2 hears Mic 1\'s person loudly and its own model writes the sentence a little differently (3 of 5 words the same): only Mic 1 keeps it',
+    copied.finals.length >= 1 && copied.finals.every((f) => f.mic === 0 && f.model === 'unu') && copied.calls.doi >= 1,
+    `${copied.finals.map((f) => `mic${f.mic + 1} (${f.model}): ${f.text}`).join(' | ')}; sentences sent to Mic 2's model: ${copied.calls.doi ?? 0}`);
 
   // Issue #3. On some sounds the far mic hears the other person only ~6 dB less clearly, so a stretch of their speech
   // gets through the gate there; the model writes it as other words, so the duplicate check cannot catch it.

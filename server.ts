@@ -5,6 +5,7 @@ import { WebSocketServer } from 'ws';
 import { config, ROOT, MODELS_DIR } from './lib/config.ts';
 import { MODELS, SILERO_VAD, isInstalled, isAvailable, installModel, download } from './lib/models.ts';
 import { Transcriber } from './lib/transcriber.ts';
+import { ModelPool } from './lib/model-pool.ts';
 import { Session } from './lib/session.ts';
 import { TUNING, tuningFrom, sanitizeTuning, applyTuning, micTuningFrom, vadWith } from './lib/tuning.ts';
 import { ProfileRefusal, ProfileStore } from './lib/profiles.ts';
@@ -14,7 +15,7 @@ import { SAMPLE_RATE } from './lib/wav.ts';
 import type { MicMode, Settings, TuningPatch, VadConfig } from './types/config.ts';
 import type { Profile } from './types/profile.ts';
 import type { CalibrationRefusal, ScriptResponse } from './types/calibration.ts';
-import type { ClientMessage, MicSettingsMessage, ModelsMessage, ServerMessage, StatusMessage, TuningMessage } from './types/protocol.ts';
+import type { ClientMessage, MicModelsMessage, MicSettingsMessage, ModelsMessage, ServerMessage, StatusMessage, TuningMessage } from './types/protocol.ts';
 
 const PUBLIC = path.join(ROOT, 'public');
 const STATIC: Record<string, [file: string, type: string]> = {
@@ -113,7 +114,7 @@ function updateTuning({ values, reset }: { values?: TuningPatch; reset?: boolean
 // Per-mic settings: with micMode 'perMic', each mic slot uses the profile assigned to it (micProfiles, by slot), and a
 // mic without one the room's settings; with 'shared' (the default), every mic uses the room's settings, as before.
 // Profiles live in profiles.json (lib/profiles.ts), which mic uses which in .settings.json. Shared by every window.
-const profiles = new ProfileStore(config.profilesFile, micTuningFrom(config));
+const profiles = new ProfileStore(config.profilesFile, micTuningFrom(config), { isModel: (id) => Boolean(findAvailable(id)) });
 const savedMics = readSettings();
 let micMode: MicMode = savedMics.micMode === 'perMic' ? 'perMic' : 'shared';
 const slots = () => Array.from({ length: config.maxMics }, (_, mic) => mic);
@@ -133,6 +134,27 @@ const micVad = (mic: number): VadConfig => {
 
 const micSettingsMessage = (): MicSettingsMessage => ({ type: 'micSettings', mode: micMode, assign: [...micProfiles], profiles: profiles.list() });
 
+// A model per mic: the room's model (the model menu's, `transcriber`) for every mic without one of its own, and one
+// more loaded copy for each other model a mic's profile names (lib/model-pool.ts).
+const pool = new ModelPool(transcriber, () => new Transcriber(config));
+
+/** The model mic slot `mic` uses: its profile's, when it has one this computer can run, or null for the room's. */
+const micModel = (mic: number): string | null => {
+  const id = profileOf(mic)?.model ?? null;
+  return id && findAvailable(id) ? id : null;
+};
+
+/** A mic's model, read by its session for every sentence. */
+const micTranscriber = (mic: number) => pool.for(micModel(mic));
+
+const micModelsMessage = (): MicModelsMessage => ({ type: 'micModels', mics: slots().map((mic) => pool.status(micModel(mic))), loaded: pool.loaded(), ...pool.memory() });
+
+/** Load the models the mics use now, and let go of the ones none uses. */
+function useModels() {
+  pool.use(slots().map(micModel));
+  broadcast(micModelsMessage());
+}
+
 /** Apply the settings to every open session (each also lets go of spare voice detectors no mic will want again). */
 function retuneAll() {
   for (const session of sessions) session.retune();
@@ -142,6 +164,7 @@ function micSettingsChanged() {
   writeSettings({ micMode, micProfiles: [...micProfiles] });
   retuneAll();
   broadcast(micSettingsMessage());
+  useModels();
 }
 
 function setMicMode(mode: unknown) {
@@ -165,10 +188,11 @@ function assignProfile(mic: unknown, id: unknown) {
 function changeProfile(send: (msg: ServerMessage) => void, msg: Extract<ClientMessage, { type: 'createProfile' | 'updateProfile' | 'deleteProfile' }>) {
   const ref = typeof msg.ref === 'string' ? msg.ref.slice(0, 100) : undefined;
   const tuning = msg.type === 'deleteProfile' || !msg.tuning || typeof msg.tuning !== 'object' ? undefined : msg.tuning;
+  const model = msg.type === 'deleteProfile' ? undefined : msg.model; // undefined: as it was (a new one: the room's)
   let profile: Profile;
   try {
-    if (msg.type === 'createProfile') profile = profiles.create({ name: msg.name, tuning }, micTuningFrom(config));
-    else if (msg.type === 'updateProfile') profile = profiles.update(String(msg.id), { name: msg.name, tuning });
+    if (msg.type === 'createProfile') profile = profiles.create({ name: msg.name, tuning, model }, micTuningFrom(config));
+    else if (msg.type === 'updateProfile') profile = profiles.update(String(msg.id), { name: msg.name, tuning, model });
     else {
       profile = profiles.remove(String(msg.id));
       micProfiles = micProfiles.map((id) => (id === profile.id ? null : id));
@@ -188,9 +212,11 @@ function selectModel(id: string) {
   writeSettings({ model: id });
   transcriber.select(id);
   broadcast(modelsMessage());
+  useModels(); // a mic's own model that is the room's now is let go of; the room's old one may be a mic's own now
 }
 
-async function install(id: string) {
+/** Download a model, then select it as the room's, unless it is for a mic (`select` false). */
+async function install(id: string, select = true) {
   const model = findAvailable(id);
   if (!model || isInstalled(model) || progress.has(id)) return;
   progress.set(id, 0);
@@ -207,7 +233,9 @@ async function install(id: string) {
     });
     progress.delete(id);
     console.log(`  ✔ downloaded ${model.label}`);
-    selectModel(id);
+    pool.retry(id);
+    if (select) selectModel(id);
+    else broadcast(modelsMessage());
   } catch (err: any) {
     progress.delete(id);
     broadcast({ type: 'error', message: `Download of ${model.label} failed: ${err.message}` });
@@ -339,7 +367,7 @@ wss.on('connection', (ws, req) => {
   const send = (msg: ServerMessage) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
-  const session = new Session({ send, transcriber, config, vadFor: micVad });
+  const session = new Session({ send, transcriber, config, vadFor: micVad, transcriberFor: micTranscriber });
   clients.add(send);
   sessions.add(session);
   send(modelsMessage());
@@ -347,6 +375,7 @@ wss.on('connection', (ws, req) => {
   send(tuningMessage());
   send({ type: 'mics', max: config.maxMics });
   send(micSettingsMessage());
+  send(micModelsMessage());
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
@@ -377,7 +406,7 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'resume') session.resume(msg, [...sessions]);
     else if (msg.type === 'options') session.setOptions(msg);
     else if (msg.type === 'select') selectModel(msg.id);
-    else if (msg.type === 'install') install(msg.id);
+    else if (msg.type === 'install') install(msg.id, msg.select !== false);
     else if (msg.type === 'tuning') updateTuning(msg);
     else if (msg.type === 'micMode') setMicMode(msg.mode);
     else if (msg.type === 'assign') assignProfile(msg.mic, msg.profile);
@@ -391,13 +420,17 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-transcriber.on('state', () => broadcast(statusMessage()));
+transcriber.on('state', () => {
+  broadcast(statusMessage());
+  broadcast(micModelsMessage());
+});
+pool.on('state', () => broadcast(micModelsMessage()));
 
 const onListenError = (err: NodeJS.ErrnoException) => {
   console.error(err.code === 'EADDRINUSE'
     ? `\n✖ Port ${config.port} is already in use. Is the transcriber already running in another terminal?\n  Stop it, or pick another port: PORT=${config.port + 1} npm start\n`
     : `\n✖ ${err.message}\n`);
-  transcriber.kill();
+  pool.kill();
   process.exit(1);
 };
 server.on('error', onListenError);
@@ -423,11 +456,13 @@ server.listen(config.port, config.host, async () => {
     }
     console.log(`  ${model.label} is not downloaded. Run "npm run setup", or pick a model in the page.\n`);
     transcriber.select(model.id); // reports "not downloaded" to the page
+    useModels();
     return;
   }
   console.log(`  Loading ${model.label} …`);
   await transcriber.select(model.id);
   if (transcriber.state === 'ready') console.log(`  ✔ ${transcriber.message}. Open the page and press Start.\n`);
+  useModels(); // the mics' own models, after the room's: one load at a time at start
 });
 
 // A model loading in this process (transcribe.cpp) cannot be interrupted, and exit() under it never returns: the load's
@@ -436,7 +471,7 @@ server.listen(config.port, config.host, async () => {
 const LOAD_WAIT_MS = 5000;
 /** Ends the process; killed outright when a model is still loading in it (see above). */
 const quit = () => {
-  if (transcriber.loading) process.kill(process.pid, 'SIGKILL');
+  if (pool.loading) process.kill(process.pid, 'SIGKILL');
   process.exit(0);
 };
 let stopping = false;
@@ -445,15 +480,16 @@ const shutdown = async () => {
   stopping = true;
   // Finish and save the sentence that was being spoken when the server was stopped.
   for (const session of sessions) session.close();
-  if (transcriber.busy) {
+  if (pool.busy) {
     console.log('\n  Saving the last sentence… (Ctrl+C again to quit now)');
-    await transcriber.drain(8000);
+    await pool.drain(8000);
   }
-  // Also the model being loaded (#62): its process is killed, which ends its load; a load in this process is waited for.
-  transcriber.kill();
-  if (transcriber.loading) {
-    console.log(`\n  Stopping while ${transcriber.model?.label} loads… (Ctrl+C again to quit now)`);
-    await transcriber.loadEnded(LOAD_WAIT_MS);
+  // Also a model being loaded (#62): its process is killed, which ends its load; a load in this process is waited for.
+  pool.kill();
+  const loading = pool.loading;
+  if (loading) {
+    console.log(`\n  Stopping while ${loading.model?.label} loads… (Ctrl+C again to quit now)`);
+    await pool.loadEnded(LOAD_WAIT_MS);
   }
   quit();
 };
@@ -462,4 +498,4 @@ process.on('SIGTERM', shutdown);
 // Inside the desktop app this runs as an Electron utility process; the app asks for a clean stop by message
 // (signals don't reach it reliably on Windows).
 process.parentPort?.on('message', (e) => e.data === 'shutdown' && shutdown());
-process.on('exit', () => transcriber.kill());
+process.on('exit', () => pool.kill());
