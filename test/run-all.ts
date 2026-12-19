@@ -257,6 +257,7 @@ async function stressTier() {
     cap: server('cap', 240),
     load: server('load', 90),
     eng: server('eng', 120),
+    permic: server('permic', short ? 25 : 60),
   };
   const area = only?.startsWith('STRESS-') ? only.split('-')[1].toLowerCase() : null;
   if (area) {
@@ -278,7 +279,7 @@ async function stressTier() {
   await Promise.all(lanes.map(async (lane) => {
     for (const g of lane) await groups[g]();
   }));
-  const alone = short ? ['conn,conc,tune,disk,cal', 'load'] : ['conn,conc,tune,disk,cal', 'cap', 'load', 'eng'];
+  const alone = short ? ['conn,conc,tune,disk,cal', 'load', 'permic'] : ['conn,conc,tune,disk,cal', 'cap', 'load', 'eng', 'permic'];
   console.log(`  phase B (alone): ${alone.join(' → ')}`);
   for (const g of alone) await groups[g]();
 }
