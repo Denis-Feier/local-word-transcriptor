@@ -2158,6 +2158,42 @@ if (!silero) {
     copied.finals.length >= 1 && copied.finals.every((f) => f.mic === 0 && f.model === 'unu') && copied.calls.doi >= 1,
     `${copied.finals.map((f) => `mic${f.mic + 1} (${f.model}): ${f.text}`).join(' | ')}; sentences sent to Mic 2's model: ${copied.calls.doi ?? 0}`);
 
+  // UNIT-MICMODEL-03: a mic's model changed between sentences (its profile's model changed mid-meeting). One mic, A
+  // (two sentences), 2 s of silence, B; the first model is slow (0.3 s a sentence), so A is still being transcribed
+  // when B ends on the second model, which answers at once: B's line comes first, but the .txt keeps the spoken order.
+  {
+    const conf = { ...structuredClone(config), transcriptsDir: scratch('session-switch') };
+    const sent: any[] = [];
+    const stand = (name: string, ms: number) => ({ supportsPrompt: false, avgMs: 10, tryTranscribe: () => null,
+      transcribe: async () => {
+        await sleep(ms);
+        return { text: `${name} spune ceva aici`, model: name, ms };
+      } });
+    const slow = stand('unu', 300);
+    const quick = stand('doi', 0);
+    let current = slow;
+    const session = new Session({ send: (msg) => sent.push(msg), transcriber: slow, config: conf, transcriberFor: () => current });
+    const audio = concat(lead(A), silence(2), B, silence(1));
+    const switchAt = (1.5 + A.length / SR + 1) * SR; // in the silence between the two
+    for (let i = 0; i < audio.length; i += 1600) {
+      if (i >= switchAt) current = quick;
+      session.audio(audio.subarray(i, Math.min(audio.length, i + 1600)));
+    }
+    session.flush();
+    await sleep(600);
+    session.close();
+    const lines = sent.filter((msg) => msg.type === 'final' && msg.text);
+    const before = lines.filter((l) => l.end * SR < switchAt);
+    const after = lines.filter((l) => l.end * SR >= switchAt);
+    const txt = fs.readdirSync(conf.transcriptsDir).filter((f) => f.endsWith('.txt')).map((f) => fs.readFileSync(path.join(conf.transcriptsDir, f), 'utf8')).join('');
+    const said = txt.split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] /, '').split(' ')[0]);
+    const spoken = [...lines].sort((a, b) => a.start - b.start).map((l) => l.model);
+    t.check('UNIT-MICMODEL-03', 'a mic\'s model changed between sentences, the first model slower: the sentences said before the change come from the first model, the one after from the new one (and arrives first); the .txt keeps the order they were said in',
+      before.length >= 1 && after.length >= 1 && before.every((l) => l.model === 'unu') && after.every((l) => l.model === 'doi')
+        && lines[0].model === 'doi' && said.join() === spoken.join(),
+      `arrived ${lines.map((l) => `#${l.id} ${l.model}`).join(', ')}; .txt ${said.join(', ')}`);
+  }
+
   // Issue #3. On some sounds the far mic hears the other person only ~6 dB less clearly, so a stretch of their speech
   // gets through the gate there; the model writes it as other words, so the duplicate check cannot catch it.
   const SENTENCE = 'Munții Carpați sunt frumoși toamna, iar pădurile lor ascund multe animale sălbatice rare.';

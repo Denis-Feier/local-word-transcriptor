@@ -2,13 +2,15 @@
 // sentences, never the other's, and never the same sentence twice. Speakers are cut from the fixture; with
 // --recordings two real recordings are used instead (they stay on this computer; never commit them).
 //
-//   node test/scenarios.ts [--model canary-1b-v2] [--speed 2] [--long] [--only SCN-02]
+//   node test/scenarios.ts [--model canary-1b-v2] [--mic-model orukeet] [--speed 2] [--long] [--only SCN-02]
 //   node test/scenarios.ts --recordings transcripts/a.wav,transcripts/b.wav
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { sharedWords, wordErrorRate } from '../lib/wer.ts';
+import { config } from '../lib/config.ts';
+import { MODELS, isAvailable, isInstalled } from '../lib/models.ts';
 import { SR, startServer, streamWav, speakers, loadWav, saveWav, silence, concat, twoMics, scratch, suite } from './helpers.ts';
 import type { StreamResult } from '../types/test.ts';
 
@@ -23,6 +25,13 @@ const speed = option('--speed', model.startsWith('whisper') || model.startsWith(
 const only = option('--only', null);
 const recordings = option('--recordings', null);
 const t = suite(`scenarios (${model}${recordings ? ', real recordings' : ''})`);
+/**
+ * A second model for a mic of its own (SCN-10): --mic-model, or a downloaded local model other than the room's, the
+ * recommended ones first. Never the cloud model (TESTING.md §2 rule 9). Null when there is none.
+ */
+const micModel = option('--mic-model', process.env.TEST_MIC_MODEL ?? null) ?? MODELS
+  .filter((m) => !m.cloud && m.id !== model && isInstalled(m) && isAvailable(m, { whisperBin: config.whisper.bin }))
+  .sort((a, b) => Number(b.tier === 'recommended') - Number(a.tier === 'recommended'))[0]?.id ?? null;
 
 let { A, B } = speakers();
 if (recordings) [A, B] = recordings.split(',').map((f) => loadWav(f).subarray(0, 60 * SR));
@@ -57,8 +66,8 @@ async function ownSettings(mic: number, profile: Record<string, unknown>) {
   const msgs: any[] = [];
   ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
   await new Promise((resolve, reject) => (ws.once('open', resolve), ws.once('error', reject)));
-  const answer = async (pick: (m: any) => boolean) => {
-    for (const t0 = Date.now(); Date.now() - t0 < 10000; await new Promise((r) => setTimeout(r, 50))) {
+  const answer = async (pick: (m: any) => boolean, ms = 10000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 50))) {
       const m = msgs.find(pick);
       if (m) return m;
     }
@@ -70,6 +79,10 @@ async function ownSettings(mic: number, profile: Record<string, unknown>) {
   ws.send(JSON.stringify({ type: 'micMode', mode: 'perMic' }));
   ws.send(JSON.stringify({ type: 'assign', mic, profile: done.id }));
   await answer((m) => m.type === 'micSettings' && m.mode === 'perMic' && m.assign[mic] === done.id);
+  // A model of its own loads first (up to 10 minutes: a first load converts or compiles), as a person would wait for it.
+  if (profile.model) await answer((m) => m.type === 'micModels' && m.mics[mic].model === profile.model && m.mics[mic].state !== 'loading', 600000);
+  const state = msgs.filter((m) => m.type === 'micModels').at(-1);
+  if (profile.model && state?.mics[mic].state !== 'ready') throw new Error(`Mic ${mic + 1}'s model did not load: ${state?.mics[mic].message}`);
   return async () => {
     ws.send(JSON.stringify({ type: 'micMode', mode: 'shared' }));
     ws.send(JSON.stringify({ type: 'deleteProfile', id: done.id }));
@@ -149,6 +162,18 @@ const scenarios: [id: string, title: string, run: () => Promise<StreamResult>, e
       await restore();
     }
   }, { 1: 'A', 2: 'B' }],
+  // Each mic its own model: Mic 2 on a second downloaded model, next to the room's on Mic 1.
+  ['SCN-10', `turn-taking (as SCN-01), Mic 2 on a model of its own (${micModel ?? 'none downloaded'}): each mic's lines from its own model`, async () => {
+    const restore = await ownSettings(1, { name: 'SCN-10 Mic 2', model: micModel });
+    try {
+      const r = await two('s10', ...twoMics(lead(concat(A, silence(1), silence(len(B)))), lead(concat(silence(len(A) + 1), B)), { bleedDb: 12, lagMs: 150, gain2Db: 6 }));
+      const models = [1, 2].map((mic) => [...new Set(r.finals.filter((f) => f.mic === mic).map((f) => f.model))].join('+') || '—');
+      t.check('SCN-10', `Mic 1's lines from the room's model (${model}), Mic 2's from its own (${micModel})`, models[0] === model && models[1] === micModel, `models: mic1 ${models[0]}, mic2 ${models[1]}`);
+      return r;
+    } finally {
+      await restore();
+    }
+  }, { 1: 'A', 2: 'B' }, { compare: false }],
   ['KNOWN-01', 'turn-taking where the close mic is much noisier than the other (-50 vs -70 dBFS)', () =>
     two('k1', ...twoMics(lead(concat(A, silence(1), silence(len(B)))), lead(concat(silence(len(A) + 1), B)), { bleedDb: 12, noise1: -50, noise2: -70 })),
   { 1: 'A', 2: 'B' }, { known: true }],
@@ -156,6 +181,10 @@ const scenarios: [id: string, title: string, run: () => Promise<StreamResult>, e
 
 for (const [id, title, run, expect, opts = {}] of scenarios) {
   if (only && id !== only) continue;
+  if (id === 'SCN-10' && !micModel) {
+    t.skip(id, title, `no second local model is downloaded (the room's is ${model})`);
+    continue;
+  }
   const r = await run();
   // The "same audio" case can't be told apart by speaker: check only that nothing appears twice.
   judge(id, title, r, expect, opts);

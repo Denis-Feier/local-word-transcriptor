@@ -678,13 +678,24 @@ try {
   c.json({ type: 'updateProfile', id: alt?.id, model: CLOUD });
   await sleep(300);
   const same = c.last('micModels');
+  // A profile that was in use deleted: its mic goes back to the room's model.
+  c.json({ type: 'createProfile', name: 'De șters', model: notHere?.id, ref: 'm3' });
+  await sleep(300);
+  const doomed = c.msgs.find((m) => m.type === 'profileDone' && m.ref === 'm3')?.id;
+  c.json({ type: 'assign', mic: 0, profile: doomed });
+  await sleep(300);
+  const onIt = c.last('micModels').mics[0];
+  c.json({ type: 'deleteProfile', id: doomed });
+  await sleep(300);
+  const afterDelete = c.last('micModels');
   c.json({ type: 'micMode', mode: 'shared' });
   await sleep(300);
   const shared = c.last('micModels');
-  mmCheck('PROT-MICMODEL-03', 'Mic 2\'s profile changed to the room\'s own model: Mic 2 ready on it, still one model loaded (one copy for both mics); back to the same settings for all mics: every mic on the room\'s model',
+  mmCheck('PROT-MICMODEL-03', 'Mic 2\'s profile changed to the room\'s own model: Mic 2 ready on it, still one model loaded (one copy for both mics); a profile with its own model on Mic 1, then deleted: Mic 1 back on the room\'s model; back to the same settings for all mics: every mic on the room\'s model',
     same.mics[1].model === CLOUD && same.mics[1].state === 'ready' && same.loaded.join() === CLOUD
+      && onIt.model === notHere?.id && afterDelete.mics[0].model === CLOUD && afterDelete.mics[0].state === 'ready' && c.last('micSettings').assign[0] === null
       && shared.mics.every((m: any) => m.model === CLOUD && m.state === 'ready'),
-    `${JSON.stringify(same.mics.slice(0, 2))}; loaded ${same.loaded}; shared: ${shared.mics.map((m: any) => m.model).join(', ')}`);
+    `${JSON.stringify(same.mics.slice(0, 2))}; loaded ${same.loaded}; Mic 1 on the profile: ${onIt.model}, after its delete: ${afterDelete.mics[0].model} ${afterDelete.mics[0].state}; shared: ${shared.mics.map((m: any) => m.model).join(', ')}`);
 
   // A local model next to the cloud, when one is downloaded here (TESTING.md §5: the Mac has them).
   const local = models.find((m: any) => m.installed && !m.cloud);

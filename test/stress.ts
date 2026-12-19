@@ -2,7 +2,7 @@
 // against real servers. Groups run separately so run-all.ts can put them in parallel lanes.
 //
 //   node test/stress.ts --group meet [--short] [--hours 4] [--speed 8] [--recordings a.wav,b.wav]
-//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | permic | conn,conc,tune,disk,cal
+//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | permic [--mic-models a,b] | conn,conc,tune,disk,cal
 // Reports (per block and per 10 minutes) go to STRESS_OUT (run-all.ts: test-results/<run>/stress/).
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,6 +25,8 @@ type Played = {
   finals: any[]; allFinals: any[]; partials: any[]; starts: Set<number>; errors: any[]; files: any[]; statuses: any[]; tuning: any[]; behind: any[];
   /** Per-mic settings (micSettings, the last one) and the answers to this client's profile changes (profileDone, profileRefused). */
   micSettings: any; profileAnswers: any[];
+  /** Each mic's model and its state (micModels), every one received. */
+  micModels: any[];
   unknown: any[]; sentSec: number; sentPerMic: number[]; probes: any[]; memory: any[]; heat: { at: number, level: number | null }[]; backlog: any[]; closed: boolean; ws: WebSocket; wallSec: number; missingFinals: number;
 };
 type PlayOptions = {
@@ -94,7 +96,7 @@ const familyRss = (serverPid) => Math.round(family(serverPid).reduce((sum, r) =>
  */
 async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio = true, onChunk, cutAt = Infinity, startAt = 0, probe = true, waitMs = 300000, room = new Room(m), from = 0, resume = null }: PlayOptions = {}): Promise<Played> {
   const ws = new WebSocket(server.ws('?mics'));
-  const r: Played = { finals: [], allFinals: [], partials: [], starts: new Set(), errors: [], files: [], statuses: [], tuning: [], behind: [], micSettings: null, profileAnswers: [], unknown: [], sentSec: from * STEP, sentPerMic: [0, 0, 0], probes: [], memory: [], heat: [], backlog: [], closed: false, ws, wallSec: 0, missingFinals: 0 };
+  const r: Played = { finals: [], allFinals: [], partials: [], starts: new Set(), errors: [], files: [], statuses: [], tuning: [], behind: [], micSettings: null, profileAnswers: [], micModels: [], unknown: [], sentSec: from * STEP, sentPerMic: [0, 0, 0], probes: [], memory: [], heat: [], backlog: [], closed: false, ws, wallSec: 0, missingFinals: 0 };
   const finalIds = new Set();
   ws.on('message', (data) => {
     const msg = JSON.parse(data.toString());
@@ -114,6 +116,7 @@ async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio
     else if (msg.type === 'behind') r.behind.push({ seconds: msg.seconds, sentSec: r.sentSec });
     else if (msg.type === 'micSettings') r.micSettings = msg;
     else if (msg.type === 'profileDone' || msg.type === 'profileRefused') r.profileAnswers.push(msg);
+    else if (msg.type === 'micModels') r.micModels.push({ ...msg, sentSec: r.sentSec });
     else if (!['models', 'mics', 'progress', 'options'].includes(msg.type)) r.unknown.push(msg);
   });
   ws.on('close', () => (r.closed = true));
@@ -1019,6 +1022,161 @@ async function perMicSettings() {
   }
 }
 
+/**
+ * Local models downloaded here other than the tier's, for a mic of its own: --mic-models a,b, or the recommended ones
+ * first. Never the cloud model (TESTING.md §2 rule 9).
+ */
+const micModels = (): string[] => (option('--mic-models', null)?.split(',') ?? MODELS
+  .filter((m) => !m.cloud && m.id !== MODEL)
+  .sort((a, b) => Number(b.tier === 'recommended') - Number(a.tier === 'recommended'))
+  .map((m) => m.id)).filter((id) => id !== MODEL && usable(id) && !MODELS.find((m) => m.id === id)?.cloud);
+
+/** A second connection that changes the per-mic settings as the page would, and sees the server's answers. */
+async function control(server: TestServer) {
+  const ws = new WebSocket(server.ws(''));
+  const msgs: any[] = [];
+  ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+  await new Promise((resolve, reject) => (ws.once('open', resolve), ws.once('error', reject)));
+  const last = (type: string) => msgs.filter((m) => m.type === type).at(-1);
+  const until = async (cond: () => unknown, ms: number) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (cond()) return true;
+    return false;
+  };
+  const send = (msg: object) => ws.send(JSON.stringify(msg));
+  let refs = 0;
+  /** A new profile on the room's settings with `model` (null: the room's); resolves with its id. */
+  const profile = async (name: string, model: string | null) => {
+    const ref = `p${++refs}`;
+    send({ type: 'createProfile', name, model, ref });
+    await until(() => msgs.some((m) => m.ref === ref), 10000);
+    const answer = msgs.find((m) => m.ref === ref);
+    if (answer?.type !== 'profileDone') throw new Error(`profile ${name} not made: ${answer?.message ?? 'no answer'}`);
+    return answer.id as string;
+  };
+  return { ws, msgs, last, until, send, profile };
+}
+
+/**
+ * STRESS-PERMIC-02/03. A meeting at 2× with each mic on its own model: Mic 1 on the tier's model (the room's), Mic 2 on a
+ * second local model, both loaded before it starts. The two share the computer (and its GPU) for the whole meeting.
+ */
+async function twoModels() {
+  const second = micModels()[0];
+  if (!second) {
+    for (const id of ['STRESS-PERMIC-02', 'STRESS-PERMIC-03']) t.skip(id, 'a meeting with each mic on its own model', `no second local model is downloaded (the tier's is ${MODEL})`);
+    return;
+  }
+  const server = await startServer({ model: MODEL, timeoutMs: 900000 });
+  try {
+    const v = await voicesFor(server);
+    const c = await control(server);
+    const id = await c.profile(`Mic 2 on ${second}`, second);
+    c.send({ type: 'micMode', mode: 'perMic' });
+    c.send({ type: 'assign', mic: 1, profile: id });
+    await c.until(() => c.last('micModels')?.mics[1].model === second && c.last('micModels').mics[1].state !== 'loading', 900000);
+    const start = c.last('micModels');
+    if (start?.mics[1].state !== 'ready') {
+      for (const tid of ['STRESS-PERMIC-02', 'STRESS-PERMIC-03']) t.check(tid, `a meeting with Mic 2 on ${second}`, false, `Mic 2's model did not load: ${start?.mics[1].message}`);
+      return;
+    }
+    await warmUp(server, v);
+    const m = meeting(v, { minutes: { R: short ? 10 : 30 } });
+    const length = m.toSession(m.length);
+    const mem0 = await settledMemory(server.pid);
+    const r = await play(server, m, { speed: 2, saveAudio: false, waitMs: 1800000 });
+    await close(r.ws);
+    await sleep(1500);
+    const mem1 = await settledMemory(server.pid);
+    const end = c.last('micModels');
+    c.ws.close();
+    const j = judge(truth(m), lineList(r));
+    const wrote = [0, 1].map((mic) => [...new Set(r.finals.filter((f) => f.mic === mic).map((f) => f.model))].join('+') || '—');
+    const attribution = j.all.wrong + j.all.both <= Math.max(1, 0.01 * j.all.lines);
+    const caught = rate(j.all.solo) >= 0.98 && rate(j.all.overlapped) >= 0.9;
+    const twoLocal = start.loaded.join() === `${MODEL},${second}` && Boolean(start.warning); // two local models: the page is warned
+    t.check('STRESS-PERMIC-02', `a ${Math.round(length / 60)}-min meeting at 2×, Mic 2 on its own model (${second}): both loaded and the page warned, each mic's lines from its own model, on the right mic, nothing lost, no phantom lines`,
+      twoLocal && wrote[0] === MODEL && wrote[1] === second && attribution && caught && j.all.phantom === 0 && r.errors.length === 0,
+      `loaded ${start.loaded.join(' + ')}, warning: ${start.warning ?? 'none'}; models: mic1 ${wrote[0]}, mic2 ${wrote[1]}; ${j.all.lines} lines, ${j.all.wrong} wrong mic, ${j.all.both} on both, ${j.all.phantom} phantom; solo caught ${pc(j.all.solo.caught, j.all.solo.n)}, overlapped ${pc(j.all.overlapped.caught, j.all.overlapped.n)}; ${r.errors.length} errors`);
+    // Keeping up, per mic, as STRESS-CAP-01 judges one model: the median delay at the end no more than 2 s above the
+    // start, each model busy at most 80 % of the time, every sentence finished, never "behind".
+    const span = Math.min(300, length / 3);
+    const delays = (mic: number, from: number, to: number) => r.finals.filter((f) => f.mic === mic && f.end >= from && f.end < to).map((f) => f.sentSec - f.end);
+    const perMic = [0, 1].map((mic) => {
+      const first = quantile(delays(mic, 0, span), 0.5);
+      const last = quantile(delays(mic, length - span, Infinity), 0.5);
+      const busy = r.finals.filter((f) => f.mic === mic).reduce((sum, f) => sum + (f.ms ?? 0), 0) / 1000 / r.wallSec;
+      return { first, last, busy, ok: last <= first + 2 && busy <= 0.8 };
+    });
+    const keptUp = perMic.every((x) => x.ok) && r.missingFinals === 0 && !r.behind.some((b) => b.seconds > 0);
+    const heat = heatIn(r.heat, 0, Infinity);
+    const memOk = mem1 - mem0 <= 100;
+    const devs = [start, end].map((x) => x?.mics.map((mm: any) => mm.device ?? '—').join(' / '));
+    t.check('STRESS-PERMIC-03', 'two models at once keep up and stay in memory: each mic\'s median delay at the end ≤ its start + 2 s, each model busy ≤ 80 %, nothing unfinished, never behind; the server\'s memory ≤ +100 MB over the meeting',
+      keptUp && memOk,
+      perMic.map((x, mic) => `mic ${mic + 1}: median delay ${p(x.first, 1)} → ${p(x.last, 1)} s, busy ${(x.busy * 100).toFixed(0)} %`).join('; ')
+      + `; ${r.missingFinals} unfinished; behind ${r.behind.length ? Math.max(...r.behind.map((b) => b.seconds)) : 0} s; memory ${mem0} → ${mem1} MB; loaded ${start.loaded.join(' + ')} (about ${start.needMb} MB of ${start.totalMb}); warning: ${start.warning ?? 'none'}; devices ${devs[0]} → ${devs[1]}${heatWords(heat)}`,
+      { known: !keptUp && memOk && heavy(heat) });
+  } finally {
+    await server.stop();
+  }
+}
+
+/**
+ * STRESS-PERMIC-04. Mic 2's model changed every 2 minutes of a meeting at 2×: to a second model, back to the room's,
+ * to a third (or the second again), and so on, as someone trying models would. Each change loads a model or lets one
+ * go once its sentences are done. Then the same settings for all mics: only the room's model is left.
+ */
+async function micModelSwitches() {
+  const plan = micModels().slice(0, 2);
+  if (!plan.length) {
+    t.skip('STRESS-PERMIC-04', 'Mic 2\'s model changed during a meeting', `no second local model is downloaded (the tier's is ${MODEL})`);
+    return;
+  }
+  const server = await startServer({ model: MODEL, timeoutMs: 900000 });
+  try {
+    const v = await voicesFor(server);
+    const c = await control(server);
+    const ids = new Map<string | null, string>();
+    for (const model of [...plan, null]) ids.set(model, await c.profile(`Mic 2 on ${model ?? 'the room\'s model'}`, model));
+    c.send({ type: 'micMode', mode: 'perMic' });
+    c.send({ type: 'assign', mic: 1, profile: ids.get(null) });
+    await warmUp(server, v);
+    const switches = short ? 3 : 7;
+    const order = Array.from({ length: switches }, (_, k) => (k % 2 ? null : plan[(k / 2) % plan.length]));
+    const m = meeting(v, { minutes: { R: 2 * (switches + 1) } });
+    const at = order.map((_, k) => Math.round((120 * (k + 1)) / STEP));
+    let mem0 = null as number | null;
+    const r = await play(server, m, {
+      speed: 2,
+      waitMs: 1800000,
+      onChunk(i) {
+        if (i === at[0] - 50) mem0 = familyRss(server.pid);
+        const k = at.indexOf(i);
+        if (k >= 0) c.send({ type: 'assign', mic: 1, profile: ids.get(order[k]) });
+      },
+    });
+    await close(r.ws);
+    c.send({ type: 'micMode', mode: 'shared' });
+    const unloaded = await c.until(() => c.last('micModels')?.loaded.join() === MODEL, 120000);
+    await sleep(10000); // a model process let go of has exited by now
+    const mem1 = familyRss(server.pid);
+    const left = family(server.pid).filter((x) => x.pid !== server.pid).length;
+    c.ws.close();
+    await sleep(1500);
+    const txt = txtLines(server.transcripts);
+    const j = judge(truth(m), lineList(r));
+    const onMic2 = new Set(r.finals.filter((f) => f.mic === 1).map((f) => f.model));
+    const used = [...new Set(order.map((x) => x ?? MODEL))];
+    t.check('STRESS-PERMIC-04', `Mic 2's model changed ${switches} times during a meeting (${[MODEL, ...order.map((x) => x ?? MODEL)].join(' → ')}): no line lost, every line in the .txt, Mic 1 always on the room's model, each of Mic 2's models wrote; afterwards only the room's model loaded and the memory of the server and its model processes back`,
+      r.errors.length === 0 && rate(j.all.solo) >= 0.98 && txt.length === r.finals.length && r.finals.filter((f) => f.mic === 0).every((f) => f.model === MODEL)
+        && used.every((x) => onMic2.has(x)) && unloaded && mem1 - (mem0 as number) <= 100 && left === 0,
+      `${r.errors.length} errors${r.errors.length ? ` (${r.errors.slice(0, 2).map((e) => e.message).join('; ')})` : ''}; solo caught ${pc(j.all.solo.caught, j.all.solo.n)}; ${txt.length} .txt lines for ${r.finals.length} finals; Mic 2 wrote with ${[...onMic2].join(', ')}; `
+      + `after: ${c.last('micModels')?.loaded.join(' + ')} loaded; memory (server + model processes) ${mem0} → ${mem1} MB; ${left} model process(es) left running`);
+  } finally {
+    await server.stop();
+  }
+}
+
 // ---------- CAL: a speaker's calibration recordings, saved while the server also serves meetings (#83) ----------
 
 /**
@@ -1107,7 +1265,11 @@ const GROUPS = {
   disk,
   cal: calibration,
   eng: () => (short ? t.skip('STRESS-ENG-01', 'the model process killed', 'not in --short') : engines()),
-  permic: perMicSettings,
+  permic: async () => {
+    await perMicSettings();
+    await twoModels();
+    await micModelSwitches();
+  },
 };
 for (const g of groups) {
   const t0 = Date.now();

@@ -304,7 +304,7 @@ export async function serverMemory(server: TestServer): Promise<ServerMemory> {
   }
 }
 
-/** Run test/stream-wav.ts against a server; returns its sentences ({ id, mic, start, end, text }), live guesses and exit code. */
+/** Run test/stream-wav.ts against a server; returns its sentences ({ id, mic, start, end, ms, model, text }), live guesses and exit code. */
 export function streamWav(port: number, args: string[], { timeoutMs = 300000 }: { timeoutMs?: number } = {}): Promise<StreamResult> {
   return new Promise((resolve) => {
     const child = spawn(NODE, [path.join(ROOT, 'test', 'stream-wav.ts'), ...args], { env: { ...process.env, PORT: String(port) } });
@@ -315,8 +315,8 @@ export function streamWav(port: number, args: string[], { timeoutMs = 300000 }: 
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.on('exit', (code) => {
       clearTimeout(timer);
-      const finals = [...out.matchAll(/✔ #(\d+)(?: mic (\d))? \[([\d.]+)–([\d.]+)s\] \((\d+) ms\) (.*)/g)]
-        .map(([, id, mic, start, end, ms, text]) => ({ id: +id, mic: mic ? +mic : 1, start: +start, end: +end, ms: +ms, text }));
+      const finals = [...out.matchAll(/✔ #(\d+)(?: mic (\d))? \[([\d.]+)–([\d.]+)s\] \((\d+) ms, ([^)\s]+)\) (.*)/g)]
+        .map(([, id, mic, start, end, ms, model, text]) => ({ id: +id, mic: mic ? +mic : 1, start: +start, end: +end, ms: +ms, model, text }));
       const partials = [...out.matchAll(/… #\d+(?: mic (\d))?/g)].map((m) => +(m[1] ?? 1));
       resolve({ finals, partials, code, out, timedOut: Date.now() - t0 >= timeoutMs, seconds: (Date.now() - t0) / 1000 });
     });

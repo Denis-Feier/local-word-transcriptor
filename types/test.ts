@@ -42,6 +42,8 @@ export interface StreamedFinal {
   start: number;
   end: number;
   ms: number;
+  /** The model that wrote it (each mic can have its own). */
+  model: string;
   text: string;
 }
 

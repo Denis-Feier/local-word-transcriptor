@@ -90,7 +90,8 @@ ws.on('message', (data) => {
     if (msg.text) {
       finals.push(msg);
       const who = second ? ` mic ${msg.mic + 1}` : '';
-      console.log(`${elapsed()} ✔ #${msg.id}${who} [${(msg.start as number).toFixed(1)}–${(msg.end as number).toFixed(1)}s] (${msg.ms} ms) ${msg.text}`); // a final with text has its times
+      // A final with text has its times and its model (each mic can have its own).
+      console.log(`${elapsed()} ✔ #${msg.id}${who} [${(msg.start as number).toFixed(1)}–${(msg.end as number).toFixed(1)}s] (${msg.ms} ms, ${msg.model}) ${msg.text}`);
     }
     if (doneSending && outstanding.size === 0) finish();
   } else if (msg.type === 'error') {
