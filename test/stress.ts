@@ -2,7 +2,7 @@
 // against real servers. Groups run separately so run-all.ts can put them in parallel lanes.
 //
 //   node test/stress.ts --group meet [--short] [--hours 4] [--speed 8] [--recordings a.wav,b.wav]
-//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | conn,conc,tune,disk,cal
+//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | permic | conn,conc,tune,disk,cal
 // Reports (per block and per 10 minutes) go to STRESS_OUT (run-all.ts: test-results/<run>/stress/).
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ import type { TestServer } from '../types/test.ts';
 import { config } from '../lib/config.ts';
 import { MODELS, isInstalled, isAvailable } from '../lib/models.ts';
 import { wordKey } from '../lib/steady.ts';
-import { TUNING, sanitizeTuning } from '../lib/tuning.ts';
+import { MIC_TUNING_KEYS, TUNING, sanitizeMicTuning, sanitizeTuning } from '../lib/tuning.ts';
 import { sharedWords } from '../lib/wer.ts';
 import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure } from './helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, WINDOWS, openFiles, processRows } from './system.ts';
@@ -23,6 +23,8 @@ import { CHUNK, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWord
 /** What play() records: every message with the audio sent when it arrived (sentSec), the probes and the memory samples. */
 type Played = {
   finals: any[]; allFinals: any[]; partials: any[]; starts: Set<number>; errors: any[]; files: any[]; statuses: any[]; tuning: any[]; behind: any[];
+  /** Per-mic settings (micSettings, the last one) and the answers to this client's profile changes (profileDone, profileRefused). */
+  micSettings: any; profileAnswers: any[];
   unknown: any[]; sentSec: number; sentPerMic: number[]; probes: any[]; memory: any[]; heat: { at: number, level: number | null }[]; backlog: any[]; closed: boolean; ws: WebSocket; wallSec: number; missingFinals: number;
 };
 type PlayOptions = {
@@ -92,7 +94,7 @@ const familyRss = (serverPid) => Math.round(family(serverPid).reduce((sum, r) =>
  */
 async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio = true, onChunk, cutAt = Infinity, startAt = 0, probe = true, waitMs = 300000, room = new Room(m), from = 0, resume = null }: PlayOptions = {}): Promise<Played> {
   const ws = new WebSocket(server.ws('?mics'));
-  const r: Played = { finals: [], allFinals: [], partials: [], starts: new Set(), errors: [], files: [], statuses: [], tuning: [], behind: [], unknown: [], sentSec: from * STEP, sentPerMic: [0, 0, 0], probes: [], memory: [], heat: [], backlog: [], closed: false, ws, wallSec: 0, missingFinals: 0 };
+  const r: Played = { finals: [], allFinals: [], partials: [], starts: new Set(), errors: [], files: [], statuses: [], tuning: [], behind: [], micSettings: null, profileAnswers: [], unknown: [], sentSec: from * STEP, sentPerMic: [0, 0, 0], probes: [], memory: [], heat: [], backlog: [], closed: false, ws, wallSec: 0, missingFinals: 0 };
   const finalIds = new Set();
   ws.on('message', (data) => {
     const msg = JSON.parse(data.toString());
@@ -110,6 +112,8 @@ async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio
     else if (msg.type === 'status') r.statuses.push({ ...msg, wall: now });
     else if (msg.type === 'tuning') r.tuning.push(msg);
     else if (msg.type === 'behind') r.behind.push({ seconds: msg.seconds, sentSec: r.sentSec });
+    else if (msg.type === 'micSettings') r.micSettings = msg;
+    else if (msg.type === 'profileDone' || msg.type === 'profileRefused') r.profileAnswers.push(msg);
     else if (!['models', 'mics', 'progress', 'options'].includes(msg.type)) r.unknown.push(msg);
   });
   ws.on('close', () => (r.closed = true));
@@ -902,6 +906,119 @@ async function engines() {
   }
 }
 
+// ---------- PERMIC: each mic its own settings (per-mic profiles), changed throughout a meeting ----------
+
+/**
+ * STRESS-PERMIC-01. Profiles made, changed, renamed, assigned to a mic or taken off it and deleted, and the mode
+ * switched, at random through a meeting, as someone trying settings in the page would. Each mic's threshold differs,
+ * so the detector pool keeps spares per threshold and must let go of the ones no mic wants. The client keeps what the
+ * server should end with and compares: the last micSettings, profiles.json and the settings file.
+ */
+async function perMicSettings() {
+  const server = await startServer({ model: MODEL });
+  try {
+    const v = await voices({ people: 3 });
+    const m = meeting(v, { minutes: { R: short ? 10 : 30 } });
+    const changes = short ? 100 : 500;
+    const from = Math.round((0.25 * m.length) / STEP);
+    const to = Math.round((0.95 * m.length) / STEP);
+    const every = Math.max(1, Math.floor((to - from) / changes));
+    let rng = 5;
+    const rand = () => (rng = (rng * 16807) % 2147483647) / 2147483647;
+    const pick = <T>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
+    const randomTuning = () => {
+      const keys = MIC_TUNING_KEYS.filter(() => rand() < 0.5);
+      return Object.fromEntries((keys.length ? keys : ['vadThreshold' as const]).map((k) => [k, TUNING[k].min + rand() * (TUNING[k].max - TUNING[k].min)]));
+    };
+    // What the server should end with: the profiles it has confirmed (by the answers' refs), the mode, each mic's profile.
+    const want = new Map<string, { name: string, tuning: Record<string, number> }>();
+    const pending = new Map<string, { name: string, tuning: Record<string, number> }>(); // ref -> a profile not confirmed yet
+    let mode = 'shared';
+    const assign: (string | null)[] = [null, null];
+    let names = 0;
+    let sent = 0;
+    let room: Record<string, number> | null = null;
+    let mem0: Promise<number> | null = null;
+    const send = (ws: WebSocket, msg: object) => {
+      ws.send(JSON.stringify(msg));
+      sent++;
+    };
+    const r = await play(server, m, {
+      async onChunk(i, res, ws) {
+        // Profiles the server made since the last chunk: known by id from now on.
+        for (const a of res.profileAnswers.splice(0)) {
+          if (a.type === 'profileDone' && a.action === 'create' && pending.has(a.ref)) want.set(a.id, pending.get(a.ref) as { name: string, tuning: Record<string, number> });
+          else if (a.type === 'profileRefused') res.errors.push({ message: `profile change refused: ${a.code} ${a.message}`, sentSec: res.sentSec });
+          pending.delete(a.ref);
+        }
+        if (i === from) {
+          mem0 = settledMemory(server.pid).catch(() => NaN);
+          room = Object.fromEntries(MIC_TUNING_KEYS.map((k) => [k, res.tuning[0].values[k]]));
+        }
+        if (i < from || i >= to || (i - from) % every || sent >= changes) return;
+        const ids = [...want.keys()];
+        const roll = rand();
+        if (!ids.length || (roll < 0.2 && want.size + pending.size < 8)) {
+          const name = `Profil ${++names}`;
+          const tuning = randomTuning();
+          const ref = `c${names}`;
+          pending.set(ref, { name, tuning: sanitizeMicTuning(tuning, room as any) });
+          send(ws, { type: 'createProfile', name, tuning, ref });
+        } else if (roll < 0.5) {
+          const id = pick(ids);
+          const tuning = randomTuning();
+          const p = want.get(id) as { name: string, tuning: Record<string, number> };
+          p.tuning = sanitizeMicTuning(tuning, p.tuning as any);
+          send(ws, { type: 'updateProfile', id, tuning });
+        } else if (roll < 0.6) {
+          const id = pick(ids);
+          const name = `Profil ${++names}`;
+          (want.get(id) as { name: string }).name = name;
+          send(ws, { type: 'updateProfile', id, name });
+        } else if (roll < 0.85) {
+          const mic = rand() < 0.5 ? 0 : 1;
+          assign[mic] = rand() < 0.2 ? null : pick(ids);
+          if (mode !== 'perMic') send(ws, { type: 'micMode', mode: (mode = 'perMic') });
+          send(ws, { type: 'assign', mic, profile: assign[mic] });
+        } else if (roll < 0.95) {
+          send(ws, { type: 'micMode', mode: (mode = mode === 'perMic' ? 'shared' : 'perMic') });
+        } else if (ids.length > 1) {
+          const id = pick(ids);
+          want.delete(id);
+          for (let k = 0; k < assign.length; k++) if (assign[k] === id) assign[k] = null;
+          send(ws, { type: 'deleteProfile', id });
+        }
+      },
+    });
+    await close(r.ws);
+    await sleep(1500);
+    const mem1 = await settledMemory(server.pid);
+    const memBefore = await (mem0 as Promise<number> | null);
+    for (const a of r.profileAnswers) if (a.type === 'profileDone' && a.action === 'create' && pending.has(a.ref)) want.set(a.id, pending.get(a.ref) as { name: string, tuning: Record<string, number> });
+    const read = (file: string) => {
+      try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        return null;
+      }
+    };
+    const last = r.micSettings;
+    const onDisk = read(server.profilesFile);
+    const settings = read(server.settingsFile);
+    const same = (list: any[] | undefined) => Boolean(list) && list?.length === want.size
+      && (list as any[]).every((p) => want.get(p.id)?.name === p.name && MIC_TUNING_KEYS.every((k) => want.get(p.id)?.tuning[k] === p.tuning[k]));
+    const ends = Boolean(last) && last.mode === mode && assign.every((id, mic) => last.assign[mic] === id) && same(last.profiles);
+    const saved = same(onDisk?.profiles) && settings?.micMode === mode && assign.every((id, mic) => settings?.micProfiles?.[mic] === id);
+    const late = r.finals.filter((f) => f.end > 0.8 * m.length).length;
+    t.check('STRESS-PERMIC-01', `${sent} per-mic changes during a meeting (profiles made, changed, renamed, assigned, deleted; the mode switched): memory flat, no error, the server ends where the changes say, and it is saved`,
+      memBefore !== null && mem1 - memBefore <= 30 && r.errors.length === 0 && ends && saved && late > 0,
+      `memory ${memBefore} → ${mem1} MB; ${r.errors.length} errors${r.errors.length ? ` (${r.errors.slice(0, 3).map((e) => e.message).join('; ')})` : ''}; ${want.size} profiles, mode ${mode}, mics ${JSON.stringify(assign)}: `
+      + `server ${ends ? 'the same' : JSON.stringify({ mode: last?.mode, assign: last?.assign, profiles: last?.profiles?.length })}, files ${saved ? 'the same' : JSON.stringify({ profiles: onDisk?.profiles?.length, micMode: settings?.micMode, micProfiles: settings?.micProfiles })}; ${late} lines in the last fifth`);
+  } finally {
+    await server.stop();
+  }
+}
+
 // ---------- CAL: a speaker's calibration recordings, saved while the server also serves meetings (#83) ----------
 
 /**
@@ -990,6 +1107,7 @@ const GROUPS = {
   disk,
   cal: calibration,
   eng: () => (short ? t.skip('STRESS-ENG-01', 'the model process killed', 'not in --short') : engines()),
+  permic: perMicSettings,
 };
 for (const g of groups) {
   const t0 = Date.now();

@@ -7,6 +7,7 @@
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import WebSocket from 'ws';
 import { sharedWords, wordErrorRate } from '../lib/wer.ts';
 import { SR, startServer, streamWav, speakers, loadWav, saveWav, silence, concat, twoMics, scratch, suite } from './helpers.ts';
 import type { StreamResult } from '../types/test.ts';
@@ -44,6 +45,37 @@ async function two(name: string, m1: Float32Array, m2: Float32Array) {
   if (r.timedOut || r.code !== 0) console.log(r.out.split('\n').slice(-12).join('\n'));
   modelMs.push(...r.finals.map((f) => f.ms));
   return r;
+}
+
+/**
+ * Per-mic profiles (each mic its own), set as the page would, on a connection of their own: `profile` (a name, its
+ * settings, and on a later step its model) on mic slot `mic`, the rest on the room's. Returns a function that puts
+ * the room's settings back on every mic and deletes the profile. Settings are the server's, for every connection.
+ */
+async function ownSettings(mic: number, profile: Record<string, unknown>) {
+  const ws = new WebSocket(server.ws(''));
+  const msgs: any[] = [];
+  ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+  await new Promise((resolve, reject) => (ws.once('open', resolve), ws.once('error', reject)));
+  const answer = async (pick: (m: any) => boolean) => {
+    for (const t0 = Date.now(); Date.now() - t0 < 10000; await new Promise((r) => setTimeout(r, 50))) {
+      const m = msgs.find(pick);
+      if (m) return m;
+    }
+    throw new Error(`no answer from the server to the per-mic settings (${JSON.stringify(profile)})`);
+  };
+  ws.send(JSON.stringify({ type: 'createProfile', ...profile, ref: 'scn' }));
+  const done = await answer((m) => (m.type === 'profileDone' || m.type === 'profileRefused') && m.ref === 'scn');
+  if (done.type === 'profileRefused') throw new Error(`profile refused: ${done.message}`);
+  ws.send(JSON.stringify({ type: 'micMode', mode: 'perMic' }));
+  ws.send(JSON.stringify({ type: 'assign', mic, profile: done.id }));
+  await answer((m) => m.type === 'micSettings' && m.mode === 'perMic' && m.assign[mic] === done.id);
+  return async () => {
+    ws.send(JSON.stringify({ type: 'micMode', mode: 'shared' }));
+    ws.send(JSON.stringify({ type: 'deleteProfile', id: done.id }));
+    await answer((m) => m.type === 'micSettings' && m.mode === 'shared' && !m.profiles.length);
+    ws.close();
+  };
 }
 
 // One-mic references: what the model writes for each speaker alone.
@@ -108,6 +140,15 @@ const scenarios: [id: string, title: string, run: () => Promise<StreamResult>, e
     const [m] = twoMics(lead(A), silence(1.5 + len(A)), { bleedDb: 60 });
     return two('s6', m, new Float32Array(m.length));
   }, { 1: 'A', 2: null }, { maxWer: { 1: 0.25 } }],
+  // Each mic its own settings (per-mic profiles): the copy check across mics that cut sentences in different places.
+  ['SCN-09', 'both talk at once, table mics (6 dB), Mic 1 on a profile that waits 3 s before a sentence ends, Mic 2 on the room\'s settings', async () => {
+    const restore = await ownSettings(0, { name: 'SCN-09 Mic 1', tuning: { silenceMs: 3000 } });
+    try {
+      return await two('s9', ...twoMics(lead(A), lead(B), { bleedDb: 6 }));
+    } finally {
+      await restore();
+    }
+  }, { 1: 'A', 2: 'B' }],
   ['KNOWN-01', 'turn-taking where the close mic is much noisier than the other (-50 vs -70 dBFS)', () =>
     two('k1', ...twoMics(lead(concat(A, silence(1), silence(len(B)))), lead(concat(silence(len(A) + 1), B)), { bleedDb: 12, noise1: -50, noise2: -70 })),
   { 1: 'A', 2: 'B' }, { known: true }],
