@@ -42,6 +42,7 @@ import { parseArgs as denoiseArgs, GATE_MODELS, runSizes } from '../scripts/deno
 import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '../scripts/bundle.ts';
 import { APP_PORT, appPort, tryPort } from '../desktop/port.ts';
 import { installedAsLocked, runInTurn } from './preflight.ts';
+import { nameSlug, saveRecording } from '../lib/calibration-recording.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort } from './helpers.ts';
@@ -487,6 +488,38 @@ const grown = fs.readFileSync(fullWav);
 t.check('UNIT-WAV-03', 'a disk that fills up: the chunk that does not fit throws ENOSPC; the WAV keeps every whole sample written, header included, and carries on once there is room',
   full?.code === 'ENOSPC' && chunk === 7 && kept === 12345 && grown.readUInt32LE(40) === 2 * (12345 + 1600) && grown.length === 44 + 2 * (12345 + 1600) && decodeWav(grown).samples.length === 12345 + 1600,
   `${full?.code ?? 'no error'} on chunk ${chunk + 1}; the header kept ${kept} of the 12,345 samples that fit; then ${grown.readUInt32LE(40) / 2} samples in the header, ${(grown.length - 44) / 2} in the file`);
+// A calibration saved on a disk that fills up while the WAV is written (#83): neither file stays, another recording
+// under the name is left as it is, and the save goes through once there is room. Its name in the file name: whole
+// letters, at most 40, no dash where the 40 cut it.
+{
+  const calDir = scratch('calibration-full');
+  const now = new Date(2026, 11, 19, 15, 0, 0);
+  const take = { samples: tone.subarray(0, 16000), marks: [{ id: 'S', kind: 'silence' as const, start: 0, end: 1 }], name: 'Ana', now };
+  const first = saveRecording(calDir, take);
+  const onDisk = (shown: string) => path.resolve(ROOT, shown.replace(/^"|"$/g, '')); // typed(): relative to the app, quoted if need be
+  const firstWav = onDisk(first.wav);
+  const firstBytes = fs.readFileSync(firstWav);
+  const calDisk = smallDisk(1000); // room for 1000 bytes of the next WAV (32 KB)
+  let calFull: any = null;
+  try {
+    saveRecording(calDir, take);
+  } catch (err) {
+    calFull = err;
+  }
+  calDisk.restore();
+  const leftAfterFull = fs.readdirSync(calDir).sort();
+  const second = saveRecording(calDir, take);
+  const slugs = {
+    cut: nameSlug(`${'A'.repeat(39)} B`), // the 40th character a dash
+    astral: nameSlug('𝒜'.repeat(45)), // letters of two UTF-16 units each
+    ends: nameSlug(' - Ion - Popescu - '),
+  };
+  t.check('UNIT-CAL-15', 'a calibration saved on a disk that fills while its WAV is written: ENOSPC, no half WAV or marks left, another recording under the name untouched; saved again once there is room; the name in the file name keeps whole letters, at most 40, with no dash at either end, also where the 40 cut it',
+    calFull?.code === 'ENOSPC' && leftAfterFull.length === 2 && fs.readFileSync(firstWav).equals(firstBytes)
+      && /_Ana-2\.wav$/.test(onDisk(second.wav)) && fs.readdirSync(calDir).length === 4
+      && slugs.cut === 'A'.repeat(39) && slugs.astral === '𝒜'.repeat(40) && slugs.ends === 'Ion-Popescu',
+    `${calFull?.code ?? 'no error'}; left after it: ${leftAfterFull.join(' ')}; then saved ${path.basename(onDisk(second.wav))}, ${fs.readdirSync(calDir).length} files; names: ${slugs.cut.length} characters ending "${slugs.cut.slice(-2)}", ${[...slugs.astral].length} two-unit letters, "${slugs.ends}"`);
+}
 disk = smallDisk(0);
 let refused: any = null;
 try {

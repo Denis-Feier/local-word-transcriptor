@@ -96,6 +96,8 @@ export interface FakeServer {
   posts: FakeCalibrationPost[];
   /** The answers to the next POSTs, first first; with none left, 200 and a SavedRecording. */
   answers: { status: number; body: object }[];
+  /** How long the next GET /calibrate/script answers wait, in ms, first first; with none left, at once. */
+  scriptDelays: number[];
   close(): Promise<unknown>;
 }
 

@@ -63,10 +63,13 @@ export function checkMarks(header: string | undefined, { mixed, seconds }: { mix
   return marks;
 }
 
-/** The person's name as part of a file name: letters, digits and dashes, at most 40; empty when nothing is left. */
+/**
+ * The person's name as part of a file name: letters, digits and dashes, at most 40 characters (never half of one: a
+ * letter outside the BMP is two UTF-16 units), no dash at either end, also where the 40 cut it; empty when nothing is left.
+ */
 export function nameSlug(name: string) {
-  return name.normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}-]/gu, '').replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '').slice(0, 40);
+  const slug = name.normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}-]/gu, '').replace(/-{2,}/g, '-');
+  return [...slug].slice(0, 40).join('').replace(/^-+|-+$/g, '');
 }
 
 /** A path as a person types it in the app's folder: relative when it is inside it, quoted when it needs to be. */
@@ -79,7 +82,8 @@ function typed(file: string) {
 /**
  * Saves the recording (a 16 kHz mono 16-bit WAV) and its marks ([{ id, start, end }], what `npm run calibrate --marks`
  * reads) as <stamp>[_name].wav and <stamp>[_name].marks.json in `dir`. A name already taken (two saves in the same
- * second) gets -2, -3, …: each file is created exclusively, so nothing is ever overwritten.
+ * second) gets -2, -3, …: each file is created exclusively, so nothing is ever overwritten. A save that fails (a full
+ * disk) leaves neither file behind.
  */
 export function saveRecording(dir: string, { samples, marks, name = '', mixed = false, now = new Date() }:
   { samples: Float32Array; marks: Mark[]; name?: string; mixed?: boolean; now?: Date }): SavedRecording {
@@ -94,7 +98,10 @@ export function saveRecording(dir: string, { samples, marks, name = '', mixed = 
     try {
       fs.writeFileSync(wav, encodeWav(samples), { flag: 'wx' });
     } catch (err: any) {
-      if (err.code === 'EEXIST') continue;
+      if (err.code === 'EEXIST') continue; // another recording's: left as it is
+      try {
+        fs.rmSync(wav, { force: true }); // this one's, written in part before the disk filled: no half recording stays
+      } catch {} // the error worth reporting is the write's
       throw err;
     }
     try {

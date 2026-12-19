@@ -224,6 +224,31 @@ try {
   t.check('PROT-WS-05', 'a WebSocket from another website is refused; the page\'s own origin and clients without one connect',
     /401/.test(foreign) && own === 'open', `example.com: ${foreign}; own page: ${own}`);
 
+  // DNS rebinding: a website whose name was pointed at 127.0.0.1 sends its own name as the Host, and an Origin that
+  // matches it. The server listens on this computer only, so it answers only to this computer's names.
+  const port = new URL(server.url).port;
+  const asNamed = (host: string, pathname = '/') => new Promise<number>((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: pathname, headers: { Host: host } }, (res) => (res.resume(), resolve(res.statusCode as number)));
+    req.on('error', () => resolve(0));
+  });
+  const wsAsNamed = (host: string): Promise<string> => new Promise((resolve) => {
+    const ws = new WebSocket(server.ws('?mics'), { headers: { Host: host }, origin: `http://${host}` });
+    ws.once('open', () => (ws.close(), resolve('open')));
+    ws.once('error', (err) => resolve(err.message));
+  });
+  const named = {
+    page: await asNamed(`rebound.example:${port}`),
+    script: await asNamed(`rebound.example:${port}`, '/calibrate/script'),
+    ws: await wsAsNamed(`rebound.example:${port}`),
+    localhost: await asNamed(`localhost:${port}`),
+    loopback: await asNamed(`127.0.0.1:${port}`),
+    ipv6: await asNamed(`[::1]:${port}`),
+    wsLocalhost: await wsAsNamed(`localhost:${port}`),
+  };
+  t.check('PROT-WS-07', 'a request that names the server as another website (DNS rebinding: its Host and a matching Origin) is refused, the page, the script route and the WebSocket alike; localhost, 127.0.0.1 and [::1] are served',
+    named.page === 403 && named.script === 403 && /401/.test(named.ws) && named.localhost === 200 && named.loopback === 200 && named.ipv6 === 200 && named.wsLocalhost === 'open',
+    Object.entries(named).map(([k, v]) => `${k} ${v}`).join(', '));
+
   // ---------- mic layouts, Stop, files ----------
   c = await connect(server);
   c.json({ type: 'options', saveAudio: true });
