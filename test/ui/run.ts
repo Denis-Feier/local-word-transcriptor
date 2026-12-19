@@ -291,6 +291,107 @@ app.whenReady().then(async () => {
     t.check('UI-LOOK-02', 'phone width in SENS light: the green header wraps, nothing scrolls sideways', narrowWidth[0] <= narrowWidth[1], `${narrowWidth[0]} px page in ${narrowWidth[1]} px`);
     await shot('theme-phone', narrow);
 
+    // One design in four sets of colours (the redesign of 2026-12-19): the Simple themes have the shapes and type the
+    // SENS themes have, in their own colours, and nothing of the brand.
+    await openShelf();
+    const design = (id) => js(`(async () => {
+      document.querySelector('.bar [data-set-theme="${id}"]').click();
+      await document.fonts.ready;
+      const css = (sel, ...props) => { const c = getComputedStyle(document.querySelector(sel)); return props.map((p) => c[p]).join(' '); };
+      const mark = getComputedStyle(document.querySelector('#micsTitle'), '::before');
+      return {
+        // What does not depend on the colours: the faces, the capitals, the corners and the widths of the lines.
+        shape: [
+          css('#toggle', 'fontFamily', 'fontSize', 'textTransform', 'letterSpacing', 'borderTopLeftRadius', 'borderTopWidth'),
+          css('#projector', 'fontFamily', 'fontSize', 'textTransform', 'borderTopLeftRadius', 'borderTopWidth'),
+          css('#model', 'fontFamily', 'borderTopLeftRadius', 'borderTopWidth'),
+          css('#micsTitle', 'fontFamily', 'fontSize', 'textTransform', 'letterSpacing'),
+          css('h1', 'fontFamily', 'fontSize', 'textTransform'),
+          css('.bar', 'borderBottomWidth', 'minHeight'),
+          css('#lang', 'fontFamily', 'borderTopLeftRadius'),
+          css('.status .dot', 'borderTopLeftRadius'),
+          css('#transcript', 'fontFamily', 'borderTopLeftRadius'),
+          css('.bar .sw', 'borderTopLeftRadius'),
+          mark.width + ' ' + mark.height,
+        ].join(' ; '),
+        page: css('body', 'backgroundColor'), header: css('.bar', 'backgroundColor'), rule: css('.bar', 'borderBottomColor'), chip: css('#lang', 'backgroundColor'),
+        start: css('#toggle', 'backgroundColor'), ghost: css('#projector', 'backgroundColor'), outline: css('#projector', 'borderTopColor'), text: css('body', 'color'),
+        mark: mark.backgroundColor, logo: css('.bar .logo', 'display'), separator: css('.logo-sep', 'display'),
+      };
+    })()`, tw);
+    const looks = { dark: await design('simple-dark'), light: await design('simple-light'), sens: await design('sens-dark') };
+    const ORANGE = 'rgb(249, 115, 22)';
+    t.check('UI-THEME-11', 'the Simple themes have the SENS themes\' shapes and type (square buttons in Oswald capitals with 1.5 px outlines, mono section labels with a square mark, a header band with a 4 px rule) in their own colours: an orange rule, chip and Start on neutral greys, no logo',
+      looks.dark.shape === looks.sens.shape && looks.light.shape === looks.sens.shape && /^Oswald[^;]* 15px uppercase 1\.5px 0px \d/.test(looks.sens.shape) // the outline's 1.5 px is drawn in whole device pixels: compared between the themes only
+        && looks.dark.page === 'rgb(20, 20, 18)' && looks.dark.header === 'rgb(29, 28, 26)' && looks.light.page === 'rgb(246, 245, 242)' && looks.light.header === 'rgb(28, 27, 25)'
+        && [looks.dark, looks.light].every((x) => x.rule === ORANGE && x.chip === ORANGE && x.logo === 'none' && x.separator === 'none' && x.ghost === 'rgba(0, 0, 0, 0)' && x.outline === x.text)
+        && looks.dark.start === ORANGE && looks.dark.mark === ORANGE && looks.light.start === 'rgb(194, 65, 12)' && looks.light.mark === 'rgb(194, 65, 12)'
+        && looks.sens.header === 'rgb(12, 81, 24)' && looks.sens.rule === 'rgb(145, 255, 0)' && looks.sens.logo === 'block',
+      `shape, Simple dark: ${looks.dark.shape}${looks.dark.shape === looks.sens.shape && looks.light.shape === looks.sens.shape ? ' (the same in Simple light and SENS dark)' : `; Simple light: ${looks.light.shape}; SENS dark: ${looks.sens.shape}`}; `
+        + `Simple dark: header ${looks.dark.header}, rule ${looks.dark.rule}, Start ${looks.dark.start}, logo ${looks.dark.logo}; Simple light: header ${looks.light.header}, rule ${looks.light.rule}, Start ${looks.light.start}, logo ${looks.light.logo}`);
+
+    // Every button has one place (the layout of 2026-12-19): a mic more, Start, a mute, a warning move none of them, and
+    // a mic's meter, state and Mute keep their columns whatever the state says.
+    await choose('.bar [data-set-theme="simple-dark"]');
+    const places = (w = tw) => js(`(() => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((x) => Math.round(x * 10) / 10); };
+      const fields = [...document.querySelectorAll('#mics .field')], levels = [...document.querySelectorAll('#levels .level')];
+      const side = document.querySelector('.side').getBoundingClientRect(), work = document.querySelector('.work').getBoundingClientRect();
+      return {
+        buttons: ['toggle', 'projector', 'openSettings', 'copy', 'download', 'clear'].map((id) => id + ' ' + box(document.getElementById(id)).join(',')).join(' '),
+        toggle: document.getElementById('toggleText').textContent,
+        // per mic: its menu, then its meter, state and Mute: [left, top, width, height] each
+        rows: fields.map((f, i) => ({ menu: box(f.querySelector('select')), meter: levels[i] && box(levels[i].querySelector('.meter')), state: levels[i] && box(levels[i].querySelector('.speaking')), mute: levels[i] && box(levels[i].querySelector('.mute')) })),
+        says: levels.map((l) => l.querySelector('.speaking').textContent + '/' + l.querySelector('.mute').textContent),
+        beside: side.right <= work.left && Math.abs(side.top - work.top) < 1, above: side.bottom <= work.top,
+        transcript: box(document.getElementById('transcript')), foot: box(document.querySelector('.foot')),
+        page: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, innerWidth, innerHeight], error: !document.getElementById('error').hidden,
+      };
+    })()`, w);
+    const oneMicPlaces = await places();
+    await js(`(() => { const s = document.querySelectorAll('#mics select')[1]; s.value = 'mic-b'; s.dispatchEvent(new Event('change')); })()`, tw);
+    await sleep(300);
+    const twoMicPlaces = await places();
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await places()).toggle === 'Stop', 5000);
+    shelf.send({ type: 'vad', mic: 0, speaking: true, id: 90 }); // Mic 1 says "speech", Mic 2 "listening"
+    await sleep(300);
+    const recordingPlaces = await places();
+    await js(`document.querySelectorAll('#levels .level')[1].querySelector('.mute').click()`, tw);
+    shelf.send({ type: 'error', message: 'Mic 2 (AirPods) is not connected; it joins again as soon as it is back.' });
+    await sleep(300);
+    const mutedPlaces = await places();
+    await shot('layout-two-mics', tw);
+    await js(`document.getElementById('toggle').click()`, tw);
+    const steps = [oneMicPlaces, twoMicPlaces, recordingPlaces, mutedPlaces];
+    const columns = (x) => x.rows.filter((r) => r.meter).map((r) => ['menu', 'meter', 'state', 'mute'].map((k) => `${r[k][0]}+${r[k][2]}`).join(' '));
+    const sameColumns = steps.every((x) => new Set(columns(x)).size === 1) && new Set(steps.slice(1).map((x) => columns(x)[0])).size === 1;
+    t.check('UI-LOOK-03', 'every button keeps its place: Start, Projector, Settings, Copy, Download and Clear are where they were after a second mic is chosen, after Start (now Stop), after a mute and with a warning shown; each mic has a row, and its menu, meter, state and Mute keep the same left edge and width in every row and state',
+      new Set(steps.map((x) => x.buttons)).size === 1 && sameColumns && oneMicPlaces.rows.filter((r) => r.meter).length === 1 && twoMicPlaces.rows.filter((r) => r.meter).length === 2
+        && twoMicPlaces.rows[1].menu[1] > twoMicPlaces.rows[0].menu[1] && recordingPlaces.toggle === 'Stop' && recordingPlaces.says.join() === 'speech/Mute,listening/Mute'
+        && mutedPlaces.says.join() === 'speech/Mute,muted/Unmute' && mutedPlaces.error && !recordingPlaces.error,
+      `buttons ${new Set(steps.map((x) => x.buttons)).size === 1 ? `unmoved in ${steps.length} states (${oneMicPlaces.buttons})` : steps.map((x) => x.buttons).join(' → ')}; `
+        + `columns (left+width of menu, meter, state, Mute) ${sameColumns ? columns(twoMicPlaces)[0] : steps.map((x) => columns(x).join(' / ')).join(' → ')}; states ${recordingPlaces.says.join(' ')} → ${mutedPlaces.says.join(' ')}`);
+
+    // A wide window: the controls in a column beside the transcript, which takes the rest of the window's height. A
+    // narrow one: the controls above it, a mic on one line.
+    const wide = twoMicPlaces;
+    const midWindow = newWindow(800, 800);
+    await openShelf(midWindow);
+    await js(`(() => { const s = document.querySelectorAll('#mics select')[1]; s.value = 'mic-b'; s.dispatchEvent(new Event('change')); })()`, midWindow);
+    await sleep(300);
+    const stacked = await places(midWindow);
+    await shot('layout-narrow', midWindow);
+    midWindow.destroy();
+    const onPhone = await places(narrow);
+    const oneLine = (r) => Math.abs((r.menu[1] + r.menu[3] / 2) - (r.mute[1] + r.mute[3] / 2)) < 2; // the menu and Mute on one line
+    t.check('UI-LOOK-04', 'a wide window (1100 px): the controls are a column beside the transcript, the page does not scroll and the transcript reaches down to its footer at the window\'s bottom; 800 px: the controls above the transcript, each mic on one line; phone width: above it, a mic\'s meter under its menu, nothing scrolls sideways',
+      wide.beside && wide.page[1] <= wide.page[3] && wide.page[0] <= wide.page[2] && wide.foot[1] + wide.foot[3] > wide.page[3] - 40 && wide.transcript[3] > wide.page[3] * 0.6 && !oneLine(wide.rows[0])
+        && stacked.above && stacked.rows.filter((r) => r.meter).every(oneLine) && stacked.page[0] <= stacked.page[2]
+        && onPhone.above && !oneLine(onPhone.rows[0]) && onPhone.rows[0].meter[1] > onPhone.rows[0].menu[1] && onPhone.page[0] <= onPhone.page[2],
+      `1100 px: ${wide.beside ? 'beside' : 'not beside'}, page ${wide.page[1]} px in ${wide.page[3]} px, transcript ${wide.transcript[3]} px high; 800 px: ${stacked.above ? 'above' : 'not above'}, mic rows on one line: ${stacked.rows.filter((r) => r.meter).map(oneLine).join()}; `
+        + `phone: ${onPhone.above ? 'above' : 'not above'}, ${onPhone.page[0]} px page in ${onPhone.page[2]} px`);
+
     // Storage that takes no theme (full, or the site's data blocked): the choice still lasts until the page closes.
     nativeTheme.themeSource = 'dark';
     await openShelf();

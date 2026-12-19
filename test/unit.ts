@@ -277,8 +277,9 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   };
 
   const THEME_IDS = ['simple-dark', 'simple-light', 'sens-dark', 'sens-light'];
-  const COLOURS = ['bg', 'surface', 'text', 'muted', 'faint', 'partial', 'border', 'control-border', 'accent', 'accent-text', 'primary-bg', 'primary-fg',
-    'hover-bg', 'hover-fg', 'header-bg', 'header-fg', 'header-muted', 'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'stage-bg', 'stage-fg', 'stage-dim',
+  const COLOURS = ['bg', 'surface', 'text', 'muted', 'faint', 'partial', 'border', 'control-border', 'accent', 'accent-text', 'mark', 'primary-bg', 'primary-fg',
+    'primary-hover-bg', 'primary-hover-fg', 'hover-bg', 'hover-fg', 'header-bg', 'header-fg', 'header-muted', 'header-rule', 'chip-fg', 'header-ok', 'header-warn', 'header-bad',
+    'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'stage-bg', 'stage-fg', 'stage-dim',
     'stage-accent', 'stage-ok', 'stage-mic-1', 'stage-mic-2', 'stage-mic-3', 'stage-mic-4', 'toolbar-bg', 'toolbar-fg', 'toolbar-line'].map((k) => `--${k}`);
   const themes = new Map(THEME_IDS.map((id) => [id, tokens(id)]));
   const notColours = [...themes].flatMap(([id, tk]) => COLOURS.filter((k) => {
@@ -288,8 +289,9 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
       return true;
     }
   }).map((k) => `${id} ${k}=${tk.get(k)}`));
-  // Simple dark and Simple light are today's two looks, apart from the colours lifted to 4.5:1 (#77): --faint in both,
-  // --partial in Simple light. The speaker colours are today's in every theme: the dark set in the dark themes.
+  // Simple dark and Simple light keep the colours they had before #77, apart from the ones lifted to 4.5:1 then: --faint
+  // in both, --partial in Simple light. (Their shapes and type are the SENS themes' since 2026-12-19; the colours stayed.)
+  // The speaker colours are the same in every theme: the dark set in the dark themes.
   const before: Record<string, Record<string, string>> = {
     'simple-dark': { bg: '#141412', surface: '#1d1c1a', text: '#ecebe7', muted: '#a19d95', faint: '#8a857c', border: '#2f2d2a', accent: '#f97316', 'accent-text': '#1a0d02', ok: '#4ade80', warn: '#fbbf24', bad: '#f87171', partial: '#8f8a81', 'mic-1': '#60a5fa', 'mic-2': '#fb923c', 'mic-3': '#34d399', 'mic-4': '#c084fc' },
     'simple-light': { bg: '#f6f5f2', surface: '#ffffff', text: '#1c1b19', muted: '#6f6b64', faint: '#736e68', border: '#e4e1da', accent: '#c2410c', 'accent-text': '#ffffff', ok: '#15803d', warn: '#b45309', bad: '#b91c1c', partial: '#77726a', 'mic-1': '#1d4ed8', 'mic-2': '#b45309', 'mic-3': '#047857', 'mic-4': '#7e22ce' },
@@ -307,6 +309,11 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     ['--muted', '--surface', 4.5, 'notes in the drawer'], ['--faint', '--surface', 4.5, 'timestamps'], ['--faint', '--bg', 4.5, 'the footer'],
     ['--partial', '--surface', 4.5, 'live text'], ['--accent', '--surface', 3, 'the focus ring, sliders, values'], ['--accent-text', '--accent', 4.5, 'text on the accent'],
     ['--primary-fg', '--primary-bg', 4.5, 'the Start label'], ['--header-fg', '--header-bg', 4.5, 'the header'], ['--header-muted', '--header-bg', 4.5, 'the status in the header'],
+    // Since 2026-12-19 every theme has the header band, the chip on it, outlined controls and buttons that invert under the pointer.
+    ['--chip-fg', '--header-rule', 4.5, 'the language chip'], ['--header-rule', '--header-bg', 3, 'the rule under the header'],
+    ['--header-ok', '--header-bg', 3, 'the header\'s ready light'], ['--header-warn', '--header-bg', 3, 'the header\'s loading light'], ['--header-bad', '--header-bg', 3, 'the header\'s error light'],
+    ['--hover-fg', '--hover-bg', 4.5, 'a button under the pointer'], ['--primary-hover-fg', '--primary-hover-bg', 4.5, 'Start under the pointer'],
+    ['--control-border', '--bg', 3, 'a control\'s outline'], ['--control-border', '--surface', 3, 'a control\'s outline on a card'],
     ['--bad', '--bg', 4.5, 'errors'], ['--bad', '--surface', 4.5, 'errors on a card'], ['--warn', '--bg', 4.5, 'the behind banner'],
     ['--mic-1', '--surface', 4.5, 'speaker 1'], ['--mic-2', '--surface', 4.5, 'speaker 2'], ['--mic-3', '--surface', 4.5, 'speaker 3'], ['--mic-4', '--surface', 4.5, 'speaker 4'],
     ['--stage-fg', '--stage-bg', 4.5, 'captions'], ['--stage-dim', '--stage-bg', 3, 'older captions'], ['--stage-accent', '--stage-bg', 3, 'the caption caret'],
@@ -329,10 +336,10 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     const toolbar = `rgb(${over(rgba(tk.get('--toolbar-bg') as string), rgba(tk.get('--stage-bg') as string)).join(',')})`;
     if (contrast(tk.get('--toolbar-fg') as string, toolbar) < 4.5) low.push(`${id}: the projector toolbar`);
   }
-  // The SENS header is deep green in both themes; its lights (lime, amber, pink) are drawn there.
-  const lights = ['#91FF00', '#FBBF24', '#FF7A7A'].filter((c) => contrast(c, '#0C5118') < 3);
-  t.check('UNIT-THEME-02', 'every text pair of the design\'s contrast table is 4.5:1 or better in all four themes (older captions, the caret and the focus ring 3:1); the projector toolbar 4.5:1; the SENS header lights 3:1 on deep green',
-    !low.length && !lights.length, low.concat(lights.map((c) => `header light ${c}`)).join('; ') || `${PAIRS.length + 1} pairs × 4 themes, the closest at ${lowest.toFixed(2)}× its minimum`);
+  // The header is a band of its own colour in every theme (deep green in the SENS themes, dark grey in the Simple ones,
+  // light page or not), so its lights and its rule are checked on it: the --header-* pairs above.
+  t.check('UNIT-THEME-02', 'every text pair of the design\'s contrast table is 4.5:1 or better in all four themes (older captions, the caret, the focus ring and the outlines of controls 3:1); the projector toolbar 4.5:1; the header\'s lights and its rule 3:1 on the header, in every theme',
+    !low.length, low.join('; ') || `${PAIRS.length + 1} pairs × 4 themes, the closest at ${lowest.toFixed(2)}× its minimum`);
 
   // index.html sets the theme before the first paint with its own copy of the rule; it must accept the four ids
   // (web/theme.ts THEMES) and nothing else, e.g. the projector's old colour names.

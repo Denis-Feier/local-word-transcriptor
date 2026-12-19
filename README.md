@@ -81,6 +81,11 @@ npm start                        # or: PORT=3421 npm start
 
 Open **http://localhost:3000**, press **Start**, and allow the microphone.
 
+The controls are one column beside the transcript (above it in a narrow window), and each has one place: **Start**,
+**Projector** and **Settings** at the top, then a row per microphone (its menu, level meter, state and **Mute**), then
+the options (model, speaker, noise suppression, save audio, steady live text). **Copy**, **Download .txt** and
+**Clear** sit over the transcript. Choosing another mic adds a row to the list; no button moves.
+
 - Grey text with a cursor is the live guess while someone speaks. With **Steady live text** (on by default) a word
   shows only once two live guesses in a row agree on it (LocalAgreement-2), and a word once shown never changes, so the
   text does not jump around on a projector; words appear about one guess (~0.5 s) later. Untick it to see every guess
@@ -94,8 +99,10 @@ Open **http://localhost:3000**, press **Start**, and allow the microphone.
 ## Themes
 
 Four themes, one for the page, the projector view and the caption window: **Simple dark**, **Simple light**,
-**SENS dark** and **SENS light** (the SENS ones carry the SENS look: a deep-green header with the logo, lime accents,
-League Spartan, Oswald and JetBrains Mono). Switch with one click on the four swatches in the header, beside the
+**SENS dark** and **SENS light**. They are one design in four sets of colours: square corners, outlined buttons in
+Oswald capitals, section labels in JetBrains Mono, text in League Spartan, a header band with a rule under it. The
+Simple themes have it in neutral greys with an orange accent and no logo; the SENS ones add the brand: the deep-green
+header with the SENS logo, lime accents and the band under the projector's captions. Switch with one click on the four swatches in the header, beside the
 status, or in the projector toolbar; with <kbd>T</kbd> in the projector view; or with the tiles at the top of
 **Settings**. The choice is remembered in the browser. Until you choose one, the page follows the computer's
 appearance: Simple dark or Simple light. The fonts and the logo come with the app (`public/fonts/`, `public/logo.svg`,

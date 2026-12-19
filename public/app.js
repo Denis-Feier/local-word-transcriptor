@@ -247,7 +247,10 @@ async function refreshDevices() {
     }
     speakerDevicesChanged();
 }
-/** One menu per mic. Mic 1 is always used; the next one offers "None", up to the server's limit. */
+/**
+ * One menu per mic. Mic 1 is always used; the next one offers "None", up to the server's limit. Each menu and its mic's
+ * meter (micsUpdated) share a row of the list: --row says which, and style.css's .mic-list puts them there.
+ */
 function renderMicFields() {
     const count = Math.min(maxMics, picks.length + 1);
     els.mics.replaceChildren();
@@ -256,6 +259,7 @@ function renderMicFields() {
         const taken = new Set(picks.filter((_, other) => other !== mic && other < maxMics).map(resolve));
         const field = document.createElement('label');
         field.className = 'field';
+        field.style.setProperty('--row', String(mic + 1));
         const name = document.createElement('span');
         name.textContent = maxMics > 1 ? micName(mic) : 'Microphone';
         const select = document.createElement('select');
@@ -299,6 +303,7 @@ function micsUpdated() {
         used().forEach((_, mic) => {
             const el = document.createElement('div');
             el.className = 'level';
+            el.style.setProperty('--row', String(mic + 1));
             el.innerHTML = '<span class="who"></span><div class="meter" title="Microphone level"><div class="meter-fill"></div></div><span class="speaking"></span><button class="ghost mute" type="button"></button>';
             el.querySelector('.mute').addEventListener('click', () => toggleMute(mic));
             if (multiMic()) {
