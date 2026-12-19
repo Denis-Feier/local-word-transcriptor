@@ -7,8 +7,10 @@
 //   npm run setup:tests -- --models all         benchmark every model this computer can run (default: the four below)
 //   npm run setup:tests -- --label my-pc        the benchmark's name for this computer (letters, digits, - and .)
 //   npm run setup:tests -- --no-engines         skip the extra engines the stress tier switches between (STRESS-ENG)
-//   npm run setup:tests -- --run                then run the stress tier (~5 h) and the benchmark (~1 h), in that order
+//   npm run setup:tests -- --run                then run the benchmark (~1 h) and, once it has ended, the stress tier (~5 h)
 //   npm run setup:tests -- --run --allow-battery     … on battery or in Low Power Mode too (speeds not comparable)
+//   npm run benchmark-then-stress               the same as --run: set up this computer, the benchmark, then the stress tier
+//                                               (any option above goes after --, e.g. npm run benchmark-then-stress -- --models all)
 //
 // Only Node's own modules are imported up front: the dependencies may not be installed yet (step 2 installs them).
 import { spawnSync } from 'node:child_process';
@@ -42,19 +44,19 @@ if (major < 22 || (major === 22 && minor < 18)) {
 }
 console.log(`Setting up ${os.platform()} ${os.arch()} for ${[wantStress && 'the stress tier', wantBench && 'the benchmark'].filter(Boolean).join(' and ')}${checkOnly ? ' (check only)' : ''}`);
 
-// 2. The dependencies (Electron among them, for the stress tier's page groups).
-const lock = path.join(ROOT, 'package-lock.json');
-const installed = path.join(ROOT, 'node_modules', '.package-lock.json');
-const stale = !fs.existsSync(installed) || fs.statSync(installed).mtimeMs < fs.statSync(lock).mtimeMs;
+// 2. The dependencies (Electron among them, for the stress tier's page groups). preflight.ts imports only Node's own
+// modules up front, so it loads before them; installedAsLocked() compares the versions npm installed with the lockfile's.
+const { installedAsLocked } = await import('../test/preflight.ts');
+const stale = !installedAsLocked(ROOT);
 if (stale && !checkOnly) {
   step('npm ci (the dependencies, as package-lock.json pins them)');
   if (sh(npm, ['ci', '--no-audit', '--no-fund'])) process.exit(1);
-} else console.log(stale ? '! node_modules is missing or older than package-lock.json: npm ci' : '✔ dependencies installed');
+} else console.log(stale ? '! node_modules is missing or not what package-lock.json pins: npm ci' : '✔ dependencies installed as package-lock.json pins them');
 if (!fs.existsSync(path.join(ROOT, 'node_modules'))) process.exit(1);
 
 const { MODELS, isAvailable, isInstalled } = await import('../lib/models.ts');
 const { config } = await import('../lib/config.ts');
-const { STRESS_MODELS, STRESS_WANTED, STRESS_ENGINES, preflight, describe } = await import('../test/preflight.ts');
+const { STRESS_MODELS, STRESS_WANTED, STRESS_ENGINES, preflight, describe, runInTurn } = await import('../test/preflight.ts');
 const runnable = (id: string) => {
   const m = MODELS.find((x) => x.id === id);
   return Boolean(m && !m.cloud && isAvailable(m, { whisperBin: config.whisper.bin }));
@@ -104,22 +106,20 @@ const benchReady = wantBench && !benchFindings.some((f) => f.blocks);
 // 6. What to run, and what to send back.
 const benchArgs = ['--models', benchModels.filter(runnable).join(','), ...(label ? ['--label', label] : [])];
 step('Next');
+if (wantBench) console.log(`  ${benchReady ? '✔' : '✖'} benchmark (~1 h):  npm run benchmark:suite -- ${benchArgs.join(' ')}`
+  + '\n      results: benchmarks/runs/<date>_<label>/ (report.md, run.json). Send the whole folder back; it holds no personal data.');
 if (wantStress) console.log(`  ${stressReady ? '✔' : '✖'} stress tier (~5 h; a cool, idle computer on AC; nothing else running):  npm run test:stress${allowBattery ? ' -- --allow-battery' : ''}`
   + `\n      to try it first (~1 h):  npm run test:stress -- --short`
   + `\n      results: test-results/<date>_<commit>/ (report.md, run.json, stress/*.md). Send the whole folder back; the voices are synthetic or FLEURS readings (no --recordings), nothing personal.`);
-if (wantBench) console.log(`  ${benchReady ? '✔' : '✖'} benchmark (~1 h):  npm run benchmark:suite -- ${benchArgs.join(' ')}`
-  + '\n      results: benchmarks/runs/<date>_<label>/ (report.md, run.json). Send the whole folder back; it holds no personal data.');
+if (wantBench && wantStress) console.log('  or both, one after the other (~6 h):  npm run benchmark-then-stress');
 if (!args.includes('--run')) process.exit((wantStress && !stressReady) || (wantBench && !benchReady) ? 1 : 0);
 
-// 7. --run: the stress tier first, on a computer that has not been working yet, then the benchmark.
-let code = 0;
-if (stressReady) {
-  step('Stress tier (npm run test:stress)');
-  code ||= sh(process.execPath, ['test/run-all.ts', 'stress', ...(allowBattery ? ['--allow-battery'] : [])]);
-}
-if (benchReady) {
-  step('Benchmark suite (npm run benchmark:suite)');
-  code ||= sh(process.execPath, ['scripts/benchmark-suite.ts', ...benchArgs]);
-}
-step('Done: send back the newest folders in test-results/ and benchmarks/runs/');
-process.exit(code || (wantStress && !stressReady) || (wantBench && !benchReady) ? 1 : 0);
+// 7. --run (npm run benchmark-then-stress): the benchmark, then, once it has ended, the stress tier, each whether or
+// not the one before passed (runInTurn). The stress tier checks the computer again as it starts (STRESS-PRE), and its
+// speed-judged groups wait for a computer the benchmark warmed to cool down (up to 15 min).
+const code = runInTurn([
+  ...(wantBench ? [{ name: 'Benchmark suite (npm run benchmark:suite)', ready: benchReady, run: () => sh(process.execPath, ['scripts/benchmark-suite.ts', ...benchArgs]) }] : []),
+  ...(wantStress ? [{ name: 'Stress tier (npm run test:stress)', ready: stressReady, run: () => sh(process.execPath, ['test/run-all.ts', 'stress', ...(allowBattery ? ['--allow-battery'] : [])]) }] : []),
+]);
+step('Done: send back the newest folders in benchmarks/runs/ and test-results/');
+process.exit(code);
