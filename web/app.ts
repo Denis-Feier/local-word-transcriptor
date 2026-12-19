@@ -306,8 +306,9 @@ async function refreshDevices() {
 }
 
 /**
- * One menu per mic. Mic 1 is always used; the next one offers "None", up to the server's limit. Each menu and its mic's
- * meter (micsUpdated) share a row of the list: --row says which, and style.css's .mic-list puts them there.
+ * One menu per mic. Mic 1 is always used; after the last mic chosen comes a free slot, "Add a microphone", up to the
+ * server's limit (four). Each menu and its mic's meter (micsUpdated) share a row of the list: --row says which, and
+ * style.css's .mic-list puts them there.
  */
 function renderMicFields() {
   const count = Math.min(maxMics, picks.length + 1);
@@ -319,9 +320,11 @@ function renderMicFields() {
     field.className = 'field';
     field.style.setProperty('--row', String(mic + 1));
     const name = document.createElement('span');
+    name.className = 'mic-name';
     name.textContent = maxMics > 1 ? micName(mic) : 'Microphone';
     const select = document.createElement('select');
-    const first = new Option(mic === 0 ? 'System default' : 'None', mic === 0 ? '' : NONE);
+    const chosen = Boolean(pick) || mic === 0; // the last menu is a free slot until a mic is picked in it
+    const first = new Option(mic === 0 ? 'System default' : chosen ? 'None' : 'Add a microphone', mic === 0 ? '' : NONE);
     first.disabled = mic === 0 && taken.has(defaultId);
     select.add(first);
     inputs.forEach((d, i) => {
@@ -335,7 +338,19 @@ function renderMicFields() {
     select.value = pick ? (pick.id ? resolve(pick) : '') : NONE;
     select.addEventListener('change', () => chooseMic(mic, select.value));
     if (multiMic() && pick) field.dataset.mic = String(mic + 1);
-    field.append(name, select);
+    field.append(name);
+    if (maxMics > 1) {
+      // The mic's tile: its number in its colour (the meter's and its sentences' too); a free slot has a hollow one.
+      const tile = document.createElement('span');
+      tile.className = 'mic-tile';
+      tile.setAttribute('aria-hidden', 'true');
+      tile.textContent = chosen ? String(mic + 1) : '+';
+      field.classList.add('tiled');
+      field.classList.toggle('free', !chosen);
+      if (chosen) field.dataset.slot = String(mic + 1);
+      field.append(tile);
+    }
+    field.append(select);
     els.mics.append(field);
   }
 }
@@ -360,6 +375,7 @@ function micsUpdated() {
       const el = document.createElement('div');
       el.className = 'level';
       el.style.setProperty('--row', String(mic + 1));
+      if (maxMics > 1) el.dataset.slot = String(mic + 1); // its tile's colour on its meter, also while it is the only mic
       el.innerHTML = '<span class="who"></span><div class="meter" title="Microphone level"><div class="meter-fill"></div></div><span class="speaking"></span><button class="ghost mute" type="button"></button>';
       (el.querySelector('.mute') as HTMLButtonElement).addEventListener('click', () => toggleMute(mic));
       if (multiMic()) {
@@ -508,6 +524,13 @@ function closeCapture() {
   capture = null;
 }
 
+/** How long this recording has run, shown in the Stop button (style.css draws data-clock; the button's text stays "Stop"). */
+let recordingSince = 0;
+let clockTimer = 0;
+function showClock() {
+  els.toggle.dataset.clock = fmtTime((performance.now() - recordingSince) / 1000);
+}
+
 async function start() {
   lost = '';
   hideError();
@@ -521,6 +544,9 @@ async function start() {
     return;
   }
   recording = true;
+  recordingSince = performance.now();
+  showClock();
+  clockTimer = window.setInterval(showClock, 1000);
   keepAwake(true);
   refreshDevices(); // device names become available once permission is granted
   devicesChanged();
@@ -529,6 +555,8 @@ async function start() {
 
 function stop() {
   recording = false;
+  window.clearInterval(clockTimer);
+  delete els.toggle.dataset.clock;
   closeCapture();
   send({ type: 'flush' }); // finalise whatever was being said
   keepAwake(Boolean(speaker)); // the speaker plays on

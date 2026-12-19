@@ -2,7 +2,7 @@
 // voice detector (models/silero_vad.onnx) and are skipped without it. Case ids match TESTING.md.
 //
 //   node test/unit.ts
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -81,6 +81,21 @@ applyTuning(cfg, { vadThreshold: 0.35, silenceMs: 1200, minSpeechMs: 300, maxSeg
 const back = tuningFrom(cfg);
 t.check('UNIT-TUNE-02', 'every setting round-trips through the config', back.vadThreshold === 0.35 && back.silenceMs === 1200 && back.minSpeechMs === 300 && back.maxSegmentSec === 12 && back.partialEverySec === 1 && back.crosstalkDb === 5, JSON.stringify(back));
 t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Object.keys(tuningFrom(config)).every((k) => TUNING[k]));
+
+// ---------- how many mics (MAX_MICS) ----------
+// The page has four mic colours and room for four rows, so four is the default and the most; lib/config.ts reads the
+// variable when it loads, so each value gets a process of its own (and no .env.local: ENV_FILE names a file that is not there).
+{
+  const limit = (value?: string) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, ENV_FILE: path.join(os.tmpdir(), 'no-such-env-file') };
+    delete env.MAX_MICS;
+    if (value !== undefined) env.MAX_MICS = value;
+    return execFileSync(process.execPath, ['--input-type=module', '-e', "import { config } from './lib/config.ts'; console.log(config.maxMics);"], { cwd: ROOT, env, encoding: 'utf8' }).trim();
+  };
+  const limits = [undefined, '', '1', '2', '3', '4', '9', '0', '-2', '2.7', 'many'].map((v) => `${v === undefined ? 'unset' : JSON.stringify(v)} → ${limit(v)}`);
+  t.check('UNIT-MICS-01', 'MAX_MICS: four mics unless it says fewer (unset, empty or not a number: 4), never more than 4 nor fewer than 1, a fraction rounded down',
+    limits.join(', ') === 'unset → 4, "" → 4, "1" → 1, "2" → 2, "3" → 3, "4" → 4, "9" → 4, "0" → 1, "-2" → 1, "2.7" → 2, "many" → 4', limits.join(', '));
+}
 
 // ---------- model list ----------
 // The ranking (#28): every model has a tier for the menu's two groups and a one-line reason; the recommended ones are
@@ -279,7 +294,7 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   const THEME_IDS = ['simple-dark', 'simple-light', 'sens-dark', 'sens-light'];
   const COLOURS = ['bg', 'surface', 'text', 'muted', 'faint', 'partial', 'border', 'control-border', 'accent', 'accent-text', 'mark', 'primary-bg', 'primary-fg',
     'primary-hover-bg', 'primary-hover-fg', 'hover-bg', 'hover-fg', 'header-bg', 'header-fg', 'header-muted', 'header-rule', 'chip-fg', 'header-ok', 'header-warn', 'header-bad',
-    'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'stage-bg', 'stage-fg', 'stage-dim',
+    'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'on-mic', 'stage-bg', 'stage-fg', 'stage-dim',
     'stage-accent', 'stage-ok', 'stage-mic-1', 'stage-mic-2', 'stage-mic-3', 'stage-mic-4', 'toolbar-bg', 'toolbar-fg', 'toolbar-line'].map((k) => `--${k}`);
   const themes = new Map(THEME_IDS.map((id) => [id, tokens(id)]));
   const notColours = [...themes].flatMap(([id, tk]) => COLOURS.filter((k) => {
@@ -316,6 +331,9 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     ['--control-border', '--bg', 3, 'a control\'s outline'], ['--control-border', '--surface', 3, 'a control\'s outline on a card'],
     ['--bad', '--bg', 4.5, 'errors'], ['--bad', '--surface', 4.5, 'errors on a card'], ['--warn', '--bg', 4.5, 'the behind banner'],
     ['--mic-1', '--surface', 4.5, 'speaker 1'], ['--mic-2', '--surface', 4.5, 'speaker 2'], ['--mic-3', '--surface', 4.5, 'speaker 3'], ['--mic-4', '--surface', 4.5, 'speaker 4'],
+    // The full design of 2026-12-19: each mic has a tile in its colour with its number on it, and its meter and state on the page's ground.
+    ['--on-mic', '--mic-1', 4.5, 'the number on mic 1\'s tile'], ['--on-mic', '--mic-2', 4.5, 'the number on mic 2\'s tile'], ['--on-mic', '--mic-3', 4.5, 'the number on mic 3\'s tile'], ['--on-mic', '--mic-4', 4.5, 'the number on mic 4\'s tile'],
+    ['--mic-1', '--bg', 4.5, 'mic 1\'s state on the page'], ['--mic-2', '--bg', 4.5, 'mic 2\'s state on the page'], ['--mic-3', '--bg', 4.5, 'mic 3\'s state on the page'], ['--mic-4', '--bg', 4.5, 'mic 4\'s state on the page'],
     ['--stage-fg', '--stage-bg', 4.5, 'captions'], ['--stage-dim', '--stage-bg', 3, 'older captions'], ['--stage-accent', '--stage-bg', 3, 'the caption caret'],
     ['--stage-mic-1', '--stage-bg', 4.5, 'captions of speaker 1'], ['--stage-mic-2', '--stage-bg', 4.5, 'captions of speaker 2'],
     ['--stage-mic-3', '--stage-bg', 4.5, 'captions of speaker 3'], ['--stage-mic-4', '--stage-bg', 4.5, 'captions of speaker 4'],
@@ -1960,6 +1978,26 @@ if (!silero) {
     { margin: config.crosstalkDb, more: [mic3] });
   t.check('UNIT-TAIL-01', 'three mics, only the person on mic 3 talks, mics 1 and 2 hear the last word 3 dB less clearly: no line on mics 1 and 2',
     s.finals.some((f) => f.mic === 2 && f.text === SENTENCE) && s.finals.every((f) => f.mic === 2), spans(s));
+  // Four mics, the limit (MAX_MICS, 4 by default since 2026-12-19): the person on mic 4 talks and the other three hear
+  // them 12 dB less clearly, each with noise of its own.
+  const [mic4, far4a] = twoMics(lead(A), quietMic, { bleedDb: 12 });
+  const [, far4b] = twoMics(lead(A), quietMic, { bleedDb: 12, seed: 11 });
+  const [, far4c] = twoMics(lead(A), quietMic, { bleedDb: 12, seed: 23 });
+  s = await run(far4a, far4b, (n, seg) => (seg.mic === 3 ? SENTENCE : 'altceva aici'), { margin: config.crosstalkDb, more: [far4c, mic4] });
+  t.check('UNIT-SESS-25', 'four mics, only the person on mic 4 talks, the other three hear them 12 dB less clearly: the line is on mic 4 and nowhere else',
+    s.finals.some((f) => f.mic === 3 && f.text === SENTENCE) && s.finals.every((f) => f.mic === 3), spans(s));
+  // Two people, on mics 2 and 4 of four, one after the other: each line on its speaker's mic.
+  // Mics 1 and 3 are on the table between them and hear both, 14 dB less clearly.
+  const turnA = concat(lead(A), silence(1 + B.length / SR));
+  const turnB = concat(silence(1.5 + A.length / SR + 1), B);
+  const bothTurns = Float32Array.from(turnA, (x, i) => x + turnB[i]);
+  const [turn2, turn4] = twoMics(turnA, turnB, { bleedDb: 14 });
+  const [turn1] = twoMics(silence(bothTurns.length / SR), bothTurns, { bleedDb: 14, seed: 11 });
+  const [turn3] = twoMics(silence(bothTurns.length / SR), bothTurns, { bleedDb: 14, seed: 23 });
+  s = await run(turn1, turn2, (n, seg) => `fraza${n} mic${seg.mic + 1}`, { margin: config.crosstalkDb, more: [turn3, turn4] });
+  const turns = s.finals.map((f) => f.mic + 1);
+  t.check('UNIT-SESS-26', 'four mics, the people on mics 2 and 4 talk in turn: lines on mics 2 and 4 only, mic 2\'s first',
+    turns.includes(2) && turns.includes(4) && turns.every((m) => m === 2 || m === 4) && turns.indexOf(2) < turns.indexOf(4), spans(s));
   // Issue #46. A stops, B on mic 2 goes on 0.3 s later, and mic 1 hears B's first second only 8 dB less clearly: the gate
   // lets enough of it through to keep A's sentence going, and the model wrote B's words at the end of A's line.
   const aEnd = 1.5 + 5.95; // A's speech ends here

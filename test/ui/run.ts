@@ -164,12 +164,12 @@ app.whenReady().then(async () => {
     const fonts = await js(`document.fonts.ready.then(() => ({
       files: performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.pathname.startsWith('/fonts/')).map((u) => u.pathname.slice(7)),
       away: performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.origin !== location.origin).map((u) => u.host),
-      spartan: document.fonts.check('16px "League Spartan"', 'ășț'), oswald: document.fonts.check('500 16px Oswald', 'START'), // the buttons are in capitals
+      spartan: document.fonts.check('16px "League Spartan"', 'ășț'), oswald: document.fonts.check('600 16px Oswald', 'START'), // the buttons are in capitals
       body: getComputedStyle(document.querySelector('#transcript .text')).fontFamily, button: getComputedStyle(document.getElementById('toggle')).fontFamily,
     }))`, tw);
     t.check('UI-THEME-08', 'SENS fonts: the transcript is in League Spartan, ă, ș and ț load its latin-ext file, the buttons Oswald; every file comes from the app itself (offline)',
       /^"League Spartan"/.test(fonts.body) && /^Oswald/.test(fonts.button) && fonts.files.includes('league-spartan-latin-ext-400-normal.woff2')
-        && fonts.files.includes('oswald-latin-500-normal.woff2') && fonts.spartan && fonts.oswald && !fonts.away.length,
+        && fonts.files.includes('oswald-latin-600-normal.woff2') && fonts.spartan && fonts.oswald && !fonts.away.length,
       `text ${fonts.body.split(',')[0]}, buttons ${fonts.button.split(',')[0]}; loaded ${fonts.files.join(', ')}; ready: League Spartan ${fonts.spartan}, Oswald ${fonts.oswald}${fonts.away.length ? `; from elsewhere: ${fonts.away.join(', ')}` : ''}`);
 
     // The projector: one mic gives plain captions; with two mics they take the speaker colours, a set per dark or light.
@@ -322,7 +322,7 @@ app.whenReady().then(async () => {
     const looks = { dark: await design('simple-dark'), light: await design('simple-light'), sens: await design('sens-dark') };
     const ORANGE = 'rgb(249, 115, 22)';
     t.check('UI-THEME-11', 'the Simple themes have the SENS themes\' shapes and type (square buttons in Oswald capitals with 1.5 px outlines, mono section labels with a square mark, a header band with a 4 px rule) in their own colours: an orange rule, chip and Start on neutral greys, no logo',
-      looks.dark.shape === looks.sens.shape && looks.light.shape === looks.sens.shape && /^Oswald[^;]* 15px uppercase 1\.5px 0px \d/.test(looks.sens.shape) // the outline's 1.5 px is drawn in whole device pixels: compared between the themes only
+      looks.dark.shape === looks.sens.shape && looks.light.shape === looks.sens.shape && /^Oswald[^;]* 18px uppercase 2\.88px 0px \d/.test(looks.sens.shape) // Start: 18 px, its letters 0.16 em apart; the outline's 1.5 px is drawn in whole device pixels: compared between the themes only
         && looks.dark.page === 'rgb(20, 20, 18)' && looks.dark.header === 'rgb(29, 28, 26)' && looks.light.page === 'rgb(246, 245, 242)' && looks.light.header === 'rgb(28, 27, 25)'
         && [looks.dark, looks.light].every((x) => x.rule === ORANGE && x.chip === ORANGE && x.logo === 'none' && x.separator === 'none' && x.ghost === 'rgba(0, 0, 0, 0)' && x.outline === x.text)
         && looks.dark.start === ORANGE && looks.dark.mark === ORANGE && looks.light.start === 'rgb(194, 65, 12)' && looks.light.mark === 'rgb(194, 65, 12)'
@@ -391,6 +391,119 @@ app.whenReady().then(async () => {
         && onPhone.above && !oneLine(onPhone.rows[0]) && onPhone.rows[0].meter[1] > onPhone.rows[0].menu[1] && onPhone.page[0] <= onPhone.page[2],
       `1100 px: ${wide.beside ? 'beside' : 'not beside'}, page ${wide.page[1]} px in ${wide.page[3]} px, transcript ${wide.transcript[3]} px high; 800 px: ${stacked.above ? 'above' : 'not above'}, mic rows on one line: ${stacked.rows.filter((r) => r.meter).map(oneLine).join()}; `
         + `phone: ${onPhone.above ? 'above' : 'not above'}, ${onPhone.page[0]} px page in ${onPhone.page[2]} px`);
+
+    // The full design (2026-12-19). Each mic has a tile with its number in its colour, which its meter has too; the
+    // slot after the last mic offers "Add a microphone"; four mics is the most (the stand-in's limit is the server's
+    // default). The page's fake devices get a fourth mic for it.
+    await openShelf();
+    await choose('.bar [data-set-theme="simple-dark"]');
+    await js(`(() => { const f = window.__fake; f.devices.push({ deviceId: 'mic-d', label: 'Desk Microphone', groupId: 'g-d', audio: 'a' }); f.present.push('mic-d'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`, tw);
+    await sleep(400);
+    const micRows = () => js(`[...document.querySelectorAll('#mics .field')].map((f, i) => {
+      const tile = f.querySelector('.mic-tile'), menu = f.querySelector('select'), level = document.querySelectorAll('#levels .level')[i];
+      return { tile: tile.textContent, colour: getComputedStyle(tile).backgroundColor, number: getComputedStyle(tile).color, free: f.classList.contains('free'), text: menu.selectedOptions[0].text, name: f.querySelector('span').textContent,
+        outline: getComputedStyle(menu).borderTopStyle, meter: level ? getComputedStyle(level.querySelector('.meter-fill')).backgroundColor : null };
+    })`, tw);
+    const chooseMic = async (slot, id) => {
+      await js(`(() => { const s = document.querySelectorAll('#mics select')[${slot}]; s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`, tw);
+      await sleep(300);
+    };
+    const alone = await micRows();
+    await chooseMic(1, 'mic-b');
+    await chooseMic(2, 'mic-c');
+    const threeRows = await micRows();
+    await chooseMic(3, 'mic-d');
+    const fourRows = await micRows();
+    await shot('layout-four-mics', tw);
+    await chooseMic(1, 'none'); // Mic 2 taken out: the two after it move up, and the slot is back
+    const backToThree = await micRows();
+    const MIC_COLOURS = ['rgb(96, 165, 250)', 'rgb(251, 146, 60)', 'rgb(52, 211, 153)', 'rgb(192, 132, 252)']; // blue, orange, green, purple
+    const tiles = (rows) => rows.map((r) => `${r.tile} ${r.text}`).join(' | ');
+    const slot = (r) => r.free && r.tile === '+' && r.text === 'Add a microphone' && r.outline === 'dashed' && r.meter === null;
+    const used = (rows, n) => rows.slice(0, n).every((r, i) => !r.free && r.tile === String(i + 1) && r.colour === MIC_COLOURS[i] && r.meter === MIC_COLOURS[i] && r.number === 'rgb(20, 20, 18)' && r.outline === 'solid' && r.name === `Mic ${i + 1}`);
+    t.check('UI-LOOK-05', 'each mic has a tile with its number in its colour (1 blue, 2 orange, 3 green, 4 purple), the colour of its meter; after the last mic a hollow slot offers "Add a microphone"; with four mics there is no slot, so four is the most; a mic taken out brings the slot back',
+      alone.length === 2 && used(alone, 1) && slot(alone[1]) && threeRows.length === 4 && used(threeRows, 3) && slot(threeRows[3])
+        && fourRows.length === 4 && used(fourRows, 4) && fourRows[3].text === 'Desk Microphone' && backToThree.length === 4 && used(backToThree, 3) && slot(backToThree[3]) && backToThree[1].text === 'USB Microphone',
+      `one mic: ${tiles(alone)}; three: ${tiles(threeRows)}; four: ${tiles(fourRows)} in ${fourRows.map((r) => r.colour).join(' ')}; one taken out: ${tiles(backToThree)}`);
+
+    // Stop shows for how long it has recorded, at its edge; the word in it stays "Stop".
+    const clock = () => js(`(() => { const b = document.getElementById('toggle'); return { attr: b.dataset.clock ?? null, shown: getComputedStyle(b, '::after').content, word: document.getElementById('toggleText').textContent }; })()`, tw);
+    const clockBefore = await clock();
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await clock()).word === 'Stop', 5000);
+    const clockAtStart = await clock();
+    await sleep(2300);
+    const clockLater = await clock();
+    // The window made low: the controls' column scrolls by itself under Start, Projector and Settings, which stay where
+    // they are; the page itself does not scroll, and the transcript still ends at the window's bottom.
+    tw.setContentSize(1100, 620);
+    await sleep(400);
+    const lowTop = await places();
+    const lowColumn = await js(`(() => { const side = document.querySelector('.side'); const before = side.scrollTop; side.scrollTop = 1e5; return [before, side.scrollTop, side.scrollHeight, side.clientHeight]; })()`, tw);
+    await sleep(200);
+    const lowScrolled = await places();
+    const lowOptions = await js(`document.getElementById('speaker').getBoundingClientRect().bottom <= innerHeight`, tw);
+    await shot('layout-low-window', tw);
+    await js(`document.querySelector('.side').scrollTop = 0`, tw);
+    tw.setContentSize(1100, 800);
+    await sleep(400);
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await clock()).word === 'Start', 5000);
+    const clockAfter = await clock();
+    t.check('UI-LOOK-06', 'while it records, Stop shows the recording\'s clock at its edge (mm:ss, counting), and its word stays "Stop"; no clock before Start nor after Stop',
+      clockBefore.attr === null && clockBefore.shown === 'none' && /^00:0[01]$/.test(clockAtStart.attr ?? '') && clockAtStart.shown.includes(clockAtStart.attr) && clockAtStart.word === 'Stop'
+        && /^00:0[2-5]$/.test(clockLater.attr ?? '') && clockLater.word === 'Stop' && clockAfter.attr === null && clockAfter.shown === 'none',
+      `before ${clockBefore.attr}; at Start ${clockAtStart.attr} (drawn ${clockAtStart.shown}), 2.3 s later ${clockLater.attr}; after Stop ${clockAfter.attr}`);
+    t.check('UI-LOOK-07', 'a low window (1100 × 620) with three mics: the controls\' column scrolls by itself, Start, Projector and Settings stay where they are over it, the page does not scroll and the transcript still ends at the window\'s bottom',
+      lowColumn[2] > lowColumn[3] && lowColumn[0] === 0 && lowColumn[1] > 0 && lowTop.buttons === lowScrolled.buttons && lowOptions
+        && lowScrolled.page[1] <= lowScrolled.page[3] && lowScrolled.foot[1] + lowScrolled.foot[3] > lowScrolled.page[3] - 2,
+      `the column is ${lowColumn[2]} px in ${lowColumn[3]} px and scrolled ${lowColumn[1]} px; buttons ${lowTop.buttons === lowScrolled.buttons ? 'unmoved' : `${lowTop.buttons} → ${lowScrolled.buttons}`}; page ${lowScrolled.page[1]} px in ${lowScrolled.page[3]} px`);
+
+    // Settings from the main window: a sheet over the transcript, so the mics and their meters stay in view. Over the
+    // projector, and in a window too narrow for two columns, a panel at the right.
+    const sheet = (w = tw) => js(`(() => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+      const d = document.getElementById('settings');
+      return { open: !d.hidden, position: getComputedStyle(d).position, box: box(d), work: box(document.querySelector('.work')), side: box(document.querySelector('.side')), bar: box(document.querySelector('.bar')),
+        start: box(document.getElementById('toggle')), mute: box(document.querySelector('#levels .mute')), window: [document.documentElement.clientWidth, innerHeight], focus: document.activeElement?.id ?? '',
+        columns: getComputedStyle(d).gridTemplateColumns.split(' ').length, page: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+    })()`, w);
+    const sheetClosed = await sheet();
+    await js(`document.getElementById('openSettings').click()`, tw);
+    await sleep(300);
+    const sheetOpen = await sheet();
+    await shot('settings-sheet', tw);
+    tw.setContentSize(1400, 800);
+    await sleep(400);
+    const sheetWide = await sheet();
+    await shot('settings-sheet-wide', tw);
+    tw.setContentSize(1100, 800);
+    await sleep(400);
+    await js(`document.getElementById('projector').click()`, tw);
+    await sleep(400);
+    const overProjector = await sheet();
+    await js(`document.querySelector('.stage-toolbar [data-action="close"]').click()`, tw);
+    await sleep(300);
+    const sheetAgain = await sheet();
+    await js(`document.getElementById('settingsClose').click()`, tw);
+    const narrowSheet = newWindow(800, 800);
+    await openShelf(narrowSheet);
+    await js(`document.getElementById('openSettings').click()`, narrowSheet);
+    await sleep(300);
+    const inNarrow = await sheet(narrowSheet);
+    narrowSheet.destroy();
+    const overTranscript = (x) => x.open && x.position === 'relative' && Math.abs(x.box[0] - x.work[0]) <= 1 && x.box[1] === x.bar[3] && x.box[2] === x.window[0] && x.box[3] === x.window[1] && x.side[2] <= x.box[0];
+    const panel = (x) => x.open && x.position === 'fixed' && x.box[2] === x.window[0] && x.box[1] === 0 && x.box[2] - x.box[0] <= 440 && x.columns === 1;
+    const sheetWrong = Object.entries({
+      'closed at first': !sheetClosed.open, 'a sheet over the transcript at 1100 px': overTranscript(sheetOpen), 'one column at 1100 px': sheetOpen.columns === 1, 'Close focused': sheetOpen.focus === 'settingsClose',
+      'Start unmoved': String(sheetOpen.start) === String(sheetClosed.start), 'Mute unmoved': String(sheetOpen.mute) === String(sheetClosed.mute),
+      'the page does not scroll': sheetOpen.page[0] <= sheetOpen.window[0] && sheetOpen.page[1] <= sheetOpen.window[1], 'a sheet at 1400 px': overTranscript(sheetWide), 'three columns at 1400 px': sheetWide.columns === 3,
+      'a panel over the projector': panel(overProjector), 'a sheet again after the projector': overTranscript(sheetAgain), 'a panel at 800 px': panel(inNarrow),
+    }).filter(([, right]) => !right).map(([what]) => what);
+    t.check('UI-LOOK-08', 'Settings from the main window is a sheet over the transcript: from the transcript\'s left edge to the window\'s right, under the header, down to the window\'s bottom, with the controls\' column (Start, the mics, their meters) left in view and unmoved, and Close focused; one column at 1100 px, three at 1400 px; over the projector and in an 800 px window it is a panel of at most 440 px at the right',
+      !sheetWrong.length,
+      `${sheetWrong.length ? `wrong: ${sheetWrong.join(', ')}; ` : ''}1100 px: ${sheetOpen.position} ${sheetOpen.box.join(',')} (transcript from ${sheetOpen.work[0]}, header to ${sheetOpen.bar[3]}, window ${sheetOpen.window.join('×')}), ${sheetOpen.columns} column, focus ${sheetOpen.focus}; 1400 px: ${sheetWide.columns} columns; `
+        + `over the projector: ${overProjector.position} ${overProjector.box.join(',')}, ${overProjector.columns} column; back: ${sheetAgain.position}; 800 px: ${inNarrow.position} ${inNarrow.box.join(',')} in ${inNarrow.window.join('×')}, ${inNarrow.columns} column`);
 
     // Storage that takes no theme (full, or the site's data blocked): the choice still lasts until the page closes.
     nativeTheme.themeSource = 'dark';

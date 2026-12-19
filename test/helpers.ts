@@ -389,7 +389,7 @@ export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propozi»
 /**
  * A stand-in for server.ts, for tests of the page alone: serves the page's files (the routes server.ts lists) and
  * sends the page whatever the test wants. On connecting the page gets a ready fake model, then `greet` (e.g. the
- * tuning message), then a limit of two mics. send() goes to the newest connection.
+ * tuning message), then the limit of four mics. send() goes to the newest connection.
  */
 export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }: FakeServerOptions = {}): Promise<FakeServer> {
   const routes = Object.fromEntries(pageRoutes().map(({ route, file, type }) => [route, [file, type]] as [string, [string, string]]));
@@ -432,7 +432,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     send({ type: 'models', active: 'fake', models: [{ id: 'fake', label: 'Fake model', engine: 'fake', size: '0 MB', download: '0 MB', notes: 'Stand-in for the tests.', installed: true, progress: null }] });
     send({ type: 'status', state: 'ready', message: 'Fake model ready', model: 'fake', detector: 'silero', language: 'ro' });
     for (const msg of greet) send(msg);
-    send({ type: 'mics', max: 2 });
+    send({ type: 'mics', max: 4 }); // the server's default (MAX_MICS)
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
   return {

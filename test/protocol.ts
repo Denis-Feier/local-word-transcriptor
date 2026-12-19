@@ -179,8 +179,8 @@ try {
   const types = c.msgs.map((m) => m.type);
   const status = c.last('status');
   const tuning = c.last('tuning');
-  t.check('PROT-WS-01', 'on connect: models, status (ready, detector, language), tuning, mics',
-    ['models', 'status', 'tuning', 'mics'].every((x) => types.includes(x)) && status.state === 'ready' && status.detector && status.language && c.last('mics').max === 2,
+  t.check('PROT-WS-01', 'on connect: models, status (ready, detector, language), tuning, mics (up to four, the default)',
+    ['models', 'status', 'tuning', 'mics'].every((x) => types.includes(x)) && status.state === 'ready' && status.detector && status.language && c.last('mics').max === 4,
     `${types.join(',')}; detector ${status.detector}; max mics ${c.last('mics')?.max}`);
   t.check('PROT-WS-02', 'the models message lists installed/available models and the active one',
     c.last('models').models.length > 0 && c.last('models').active === 'parakeet-ro-110m' && c.last('models').models.every((m) => 'installed' in m && 'download' in m));

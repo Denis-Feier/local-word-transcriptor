@@ -138,7 +138,7 @@ async function screenshots() {
   const fit = async () => {
     win.setContentSize(width, 540);
     await sleep(150);
-    const column = await js(`Math.ceil(document.querySelector('.side').getBoundingClientRect().bottom) + 20`); // main's bottom padding
+    const column = await js(`Math.ceil(document.querySelector('.side').getBoundingClientRect().bottom) + 20`); // a little room under it
     win.setContentSize(width, Math.max(540, column));
     await sleep(300);
   };
