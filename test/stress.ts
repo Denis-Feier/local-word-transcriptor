@@ -1188,7 +1188,7 @@ async function micModelSwitches() {
     });
     await close(r.ws);
     c.send({ type: 'micMode', mode: 'shared' });
-    const unloaded = await c.until(() => c.last('micModels')?.loaded.join() === MODEL, 120000);
+    const unloaded = await c.until(() => c.last('micModels')?.mics[1].model === MODEL && c.last('micModels').loaded.join() === MODEL, 120000); // after the switch, not before it
     await sleep(10000); // a model process let go of has exited by now
     const mem1 = familyRss(server.pid);
     const left = family(server.pid).filter((x) => x.pid !== server.pid).length;

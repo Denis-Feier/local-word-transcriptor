@@ -759,7 +759,8 @@ try {
   else {
     c.json({ type: 'updateProfile', id: alt?.id, model: local.id });
     c.json({ type: 'micMode', mode: 'perMic' });
-    await waitFor(() => c.last('micModels')?.mics[1].state === 'ready', 180000);
+    // On Mic 2's own model, not the last message before the change (Mic 2 ready on the cloud model).
+    await waitFor(() => c.last('micModels')?.mics[1].model === local.id && c.last('micModels').mics[1].state !== 'loading', 180000);
     const both = c.last('micModels');
     const before = c.finals().length;
     await c.audio([m1, m2], Math.floor(m1.length / SR));
@@ -768,7 +769,7 @@ try {
     await sleep(500);
     const lines = c.finals().slice(before);
     c.json({ type: 'micMode', mode: 'shared' });
-    await waitFor(() => c.last('micModels')?.loaded.length === 1, 30000);
+    await waitFor(() => c.last('micModels')?.mics[1].model === CLOUD && c.last('micModels').loaded.length === 1, 30000);
     mmCheck('PROT-MICMODEL-04', 'a downloaded local model on Mic 2: it loads and is ready next to the cloud model (two loaded); Mic 1\'s lines come from the cloud model and Mic 2\'s from the local one; back to the same settings for all mics, the local model is let go of',
       both.mics[0].model === CLOUD && both.mics[1].model === local.id && both.loaded.join() === `${CLOUD},${local.id}`
         && lines.some((f) => f.mic === 0) && lines.filter((f) => f.mic === 0).every((f) => f.model === CLOUD)
