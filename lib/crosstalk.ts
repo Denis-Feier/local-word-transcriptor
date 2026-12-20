@@ -11,6 +11,8 @@ const MIN_CLARITY = 10; // dB above a mic's noise; the detector stays on briefly
 const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, for deficit() and louder()
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
 const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech theirsFrom() cuts off, and of one's own it keeps
+const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
+const LOWS = 3; // a mic's quietest frames kept (NoiseFloor.lowest is the loudest of them): one odd frame is no evidence
 
 const db = (level: number) => 20 * Math.log10(Math.max(level, 1e-9));
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
@@ -24,14 +26,38 @@ type Entry = { frames: Frame[]; speech: boolean[]; clarity: number[] };
  * QUIET_FRAMES frames in which no mic heard speech (CrosstalkGate.#learn). Not an average: the detector can take most
  * of a second to notice someone starting softly ("Era…"), and those frames, learned as noise, made a mic look 10–20 dB
  * noisier until the next long pause, so the other mic's bleed won (issue #3). Being louder than the room, they rarely
- * reach the quietest fifth, and neither do a door or a chair. Until the first quiet frame every mic counts as equally
- * noisy.
+ * reach the quietest fifth, and neither do a door or a chair. Until its first quiet frame a mic counts as noisy as the
+ * others, and no noisier than its own quietest frame (CrosstalkGate.floorDb).
  */
 class NoiseFloor {
   db = db(MIN_FLOOR);
   learned = false;
+  lows: number[] = []; // dB: the LOWS quietest whole frames the mic has sent, speech or not, quietest first
+  silent = true; // the frame before had no signal, or there was none yet
   levels: number[] = []; // dB, oldest first
   frames: number[] = []; // the frame index of each level
+
+  /** The mic's noise is no louder than this: the loudest of its LOWS quietest frames (Infinity until it has that many). */
+  get lowest() {
+    return this.lows.length === LOWS ? this.lows[LOWS - 1] : Infinity;
+  }
+
+  /**
+   * Any frame of the mic, whatever is being said. Not a frame without signal (not connected, or muted in the page),
+   * and not the first one after it: the frame in which a mic is unmuted, plugged back in or added is part silence,
+   * and would count as a noise far below the real one.
+   */
+  hear(level: number) {
+    const signal = level >= NO_SIGNAL;
+    const whole = signal && !this.silent;
+    this.silent = !signal;
+    if (!whole) return;
+    const value = db(Math.max(level, MIN_FLOOR));
+    if (this.lows.length === LOWS && value >= this.lows[LOWS - 1]) return;
+    this.lows.push(value);
+    this.lows.sort((a, b) => a - b);
+    if (this.lows.length > LOWS) this.lows.pop();
+  }
 
   push(level: number, index: number) {
     if (level < NO_SIGNAL) return;
@@ -61,6 +87,9 @@ class NoiseFloor {
   }
 }
 
+/** A mic's noise level before anything is known about it (the session keeps one per device, Session.setDevices). */
+export const noiseFloor = (): Floor => new NoiseFloor();
+
 /**
  * Mics in one room all hear every speaker, the farther ones more quietly ("bleed"). Each mic should only
  * transcribe its own speaker, so a mic's frame keeps its speech only while that mic hears it nearly as clearly
@@ -80,6 +109,7 @@ export class CrosstalkGate {
   past: Entry[];
   ahead: Entry[];
   counts: { speech: number; kept: number }[];
+  settling: number;
 
   /** floors: each mic's noise as learned before the mics changed (the same devices, most likely), kept if given. */
   constructor(count: number, marginDb: number, floors: Floor[] = []) {
@@ -92,6 +122,7 @@ export class CrosstalkGate {
     this.past = []; // decided entries, kept as look-back
     this.ahead = []; // entries waiting for look-ahead
     this.counts = frames0(count); // speech frames per mic, and how many were kept, for report()
+    this.settling = floors.some((floor) => floor?.learned) ? SETTLE : 0; // the mics changed while the meeting goes on
   }
 
   setMargin(marginDb: number) {
@@ -101,8 +132,10 @@ export class CrosstalkGate {
   /** One frame per mic, all from the same moment (Segmenter.analyze). Returns the frames from HOLD frames ago, decided, or null. */
   push(frames: Frame[]): Frame[] | null {
     const speech = frames.map((f) => f.loud);
+    const settling = this.settling > 0; // a device may still be starting: its frames are no evidence of its noise
     const clarity = frames.map((f, mic) => {
-      const value = db(f.level) - this.floors[mic].db;
+      if (!settling) this.floors[mic].hear(f.level);
+      const value = db(f.level) - this.floorDb(mic);
       this.history[mic][f.index % HISTORY] = value;
       this.heard[mic][f.index % HISTORY] = f.loud ? 1 : 0;
       return value;
@@ -111,6 +144,24 @@ export class CrosstalkGate {
     this.#learn(frames, speech);
     this.ahead.push({ frames, speech, clarity });
     return this.ahead.length > HOLD ? this.#decide() : null;
+  }
+
+  /**
+   * A mic's noise level for its clarity: as learned, or, until its first quiet frame, the level of the mics that have
+   * one (their median). A mic chosen in the middle of a lively meeting, or one that connects late, may hear nobody
+   * pause for a long time; counted as almost silent (MIN_FLOOR) beside mics measured at their real, higher noise, it
+   * looked some 10 dB clearer than it was, and what it overheard of the others passed as its own speech.
+   * But never above the quietest frames the mic itself has sent (NoiseFloor.lowest): a quiet mic (low gain, noise
+   * cancelling) beside noisier ones would count as noisy as they are, its own person would be less than MIN_CLARITY
+   * above that, and nothing they said would be kept until the whole room paused. Between two words a mic falls close
+   * to its real noise, so the first few of those moments correct the guess. With no mic measured yet they all count
+   * the same.
+   */
+  floorDb(mic: number) {
+    const floor = this.floors[mic];
+    if (floor.learned) return floor.db;
+    const known = this.floors.filter((f) => f.learned).map((f) => f.db);
+    return known.length ? Math.min(median(known), floor.lowest) : floor.db;
   }
 
   /** Decide the frames still waiting for look-ahead (Stop pressed). */
@@ -137,9 +188,16 @@ export class CrosstalkGate {
    * NaN if this mic heard no speech there. Over a whole sentence, the other person's words that got through for a
    * moment come out well above zero (5–10 dB in the tests), the mic's own speech below zero even where it overlaps the
    * other person, and the same audio on two mics exactly 0.
+   * With three mics or more, two people talking at once reach a mic that is neither's as the sum of both: on table
+   * mics (each person 6 dB down on the others' mics) that is only some 3 dB under each of their own mics, less than
+   * a sentence must be behind to be someone else's, and the mic's line was a jumble of both sentences that no line
+   * elsewhere had word for word (found by SCN-11). So where more than one other mic heard a moment more clearly than
+   * this one, this mic is compared with them together, by the sum of their power: two equally clear ones count 3 dB
+   * clearer than each. One clearer mic, the usual case and the only one with two mics, counts as before, and so does
+   * a mic that is itself the clearest or second clearest (a person talking over another).
    */
   deficit(mic: number, start: number, end: number) {
-    const gaps = this.#gaps(mic, start, end).map(({ gap }) => gap);
+    const gaps = this.#gaps(mic, start, end, true).map(({ gap }) => gap);
     return gaps.length ? median(gaps) : NaN;
   }
 
@@ -195,8 +253,10 @@ export class CrosstalkGate {
   /**
    * At every frame between two session times where this mic's detector heard speech: how much more clearly the
    * clearest other mic heard that moment (dB), each mic at its clearest within HOLD frames, allowing for lag.
+   * together: when more than one other mic heard the moment more clearly than this one, they count together, by the
+   * sum of their power (deficit()).
    */
-  #gaps(mic: number, start: number, end: number) {
+  #gaps(mic: number, start: number, end: number, together = false) {
     const from = Math.max(Math.floor(start / FRAME_SEC), this.latest - HISTORY + 1 + HOLD);
     const to = Math.min(Math.ceil(end / FRAME_SEC), this.latest + 1 - HOLD);
     const peak = (m: number, i: number) => {
@@ -208,8 +268,13 @@ export class CrosstalkGate {
     for (let i = from; i < to; i++) {
       if (!this.heard[mic][i % HISTORY]) continue;
       const own = peak(mic, i);
-      const rival = Math.max(...this.history.map((_, other) => (other === mic ? -Infinity : peak(other, i))));
-      if (Number.isFinite(own) && Number.isFinite(rival)) gaps.push({ index: i, own, gap: rival - own });
+      const others = this.history.map((_, other) => (other === mic ? -Infinity : peak(other, i)));
+      let rival = Math.max(...others);
+      if (!Number.isFinite(own) || !Number.isFinite(rival)) continue;
+      // Two people at once: the mics that heard the moment more clearly than this one count together (their power).
+      const clearer = together ? others.filter((p) => p > own) : [];
+      if (clearer.length > 1) rival = 10 * Math.log10(clearer.reduce((sum, p) => sum + 10 ** (p / 10), 0));
+      gaps.push({ index: i, own, gap: rival - own });
     }
     return gaps;
   }
@@ -233,10 +298,17 @@ export class CrosstalkGate {
   /**
    * Each mic's background noise, from frames in which no mic hears speech, now or in the next HOLD frames: the detector
    * often notices speech a little after it starts (and after speech it stays on a little longer by itself).
+   * Not from the first SETTLE frames after the mics changed in mid-meeting: every detector starts again then, in the
+   * middle of whatever is being said, and takes longer than HOLD frames to notice it. One such frame, of speech, was
+   * all a newly chosen mic had as its noise level (-22 dBFS, say): it then heard its own person as barely above its
+   * noise, their words went to the other mics, and that lasted until the next pause. The mics that were there keep
+   * their levels meanwhile, and a new one counts as noisy as they are (floorDb).
    */
   #learn(frames: Frame[], speech: boolean[]) {
+    const settling = this.settling > 0;
+    if (settling) this.settling--;
     if (speech.some(Boolean)) this.floors.forEach((floor) => floor.forget(this.latest - HOLD));
-    else frames.forEach((f, mic) => this.floors[mic].push(f.level, f.index));
+    else if (!settling) frames.forEach((f, mic) => this.floors[mic].push(f.level, f.index));
   }
 
   #decide() {
