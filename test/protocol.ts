@@ -258,6 +258,43 @@ try {
       && deleted.profiles.length === 0 && deleted.assign[0] === null && afterDelete.micProfiles[0] === null
       && JSON.parse(fs.readFileSync(prof.profilesFile, 'utf8')).profiles.length === 0,
     `${JSON.stringify(pop)}; unknown id: ${notFound?.code}; after delete ${JSON.stringify(deleted.assign)}`);
+
+  // Profiles follow the device (followDevices in server.ts): the page names each mic's device by its own numbers, and
+  // moves the mics after one taken out up. Three profiles on Mics 1–3, devices 0, 1, 2.
+  for (const name of ['Unu', 'Doi', 'Trei']) a.json({ type: 'createProfile', name, ref: name });
+  await sleep(300);
+  const ids = ['Unu', 'Doi', 'Trei'].map((name) => b.last('micSettings').profiles.find((p: any) => p.name === name)?.id);
+  ids.forEach((id, mic) => a.json({ type: 'assign', mic, profile: id }));
+  const names = (assign: (string | null)[]) => assign.map((id) => b.last('micSettings').profiles.find((p: any) => p.id === id)?.name ?? '–').join(' ');
+  const steps: string[] = [];
+  const devices = async (mics: unknown) => {
+    a.json({ type: 'devices', mics });
+    await sleep(300);
+    const now = names(b.last('micSettings').assign); // by name while the profiles are there
+    steps.push(`${JSON.stringify(mics)} → ${now}`);
+    return now;
+  };
+  const tail = (max as number) > 3 ? ' –'.repeat((max as number) - 3) : '';
+  const firstList = await devices([0, 1, 2]); // the first list: the slots stay as saved
+  const out = await devices([0, 2]); // Mic 2 taken out: Mic 3 becomes Mic 2
+  const back = await devices([0, 2, 1]); // device 1 chosen again, now as Mic 3
+  const followed = names(JSON.parse(fs.readFileSync(prof.settingsFile, 'utf8')).micProfiles);
+  const none = await devices([0, 0]); // a list that is none (a device twice): by place from here
+  const afterNone = await devices([2, 0, 1]); // the next good list is taken as a first one: the places stay
+  a.json({ type: 'deleteProfile', id: ids[1] });
+  await sleep(300);
+  const goneOut = await devices([2, 1]); // Mic 2 (device 0) taken out: device 1, whose profile was deleted, moves up
+  const fresh = await connect(prof); // another page numbers its devices its own way: its first list changes nothing
+  fresh.json({ type: 'devices', mics: [7, 8] });
+  await sleep(300);
+  const otherPage = names(b.last('micSettings').assign);
+  await fresh.close();
+  profCheck('PROT-PROF-07', 'a mic\'s profile follows its device: Mic 2 of three taken out, Mic 3 (now Mic 2) keeps its own and Mic 3\'s place is emptied; the device chosen again gets its own back in its new place, in every window and the settings file; a list that is none, and the good one after it, change nothing; a deleted profile does not come back; another page\'s first list changes nothing',
+    firstList === `Unu Doi Trei${tail}` && out === `Unu Trei –${tail}` && back === `Unu Trei Doi${tail}` && followed === back && none === back && afterNone === back
+      && goneOut === `Unu – –${tail}` && otherPage === goneOut,
+    `${steps.join('; ')}; settings file ${followed}; another page's [7,8] → ${otherPage}`);
+  for (const id of [ids[0], ids[2]]) a.json({ type: 'deleteProfile', id });
+  await sleep(300);
   await a.close();
   await b.close();
 
@@ -274,7 +311,7 @@ try {
     await again.stop();
   }
 } catch (err: any) {
-  for (const id of ['PROT-PROF-01', 'PROT-PROF-02', 'PROT-PROF-03', 'PROT-PROF-04', 'PROT-PROF-05', 'PROT-PROF-06'].filter((id) => !profRan.has(id))) t.check(id, 'the per-mic settings\' checks ran', false, err.stack);
+  for (const id of ['PROT-PROF-01', 'PROT-PROF-02', 'PROT-PROF-03', 'PROT-PROF-04', 'PROT-PROF-05', 'PROT-PROF-06', 'PROT-PROF-07'].filter((id) => !profRan.has(id))) t.check(id, 'the per-mic settings\' checks ran', false, err.stack);
 } finally {
   await prof.stop();
   fs.rmSync(restartDir, { recursive: true, force: true });

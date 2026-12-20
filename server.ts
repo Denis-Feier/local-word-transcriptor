@@ -161,6 +161,29 @@ function assignProfile(mic: unknown, id: unknown) {
 }
 
 /**
+ * The page said which device each mic holds now (DevicesMessage, the page's own numbers): a profile follows its device,
+ * not its place. With Mic 2 of three taken out, the page's Mic 3 becomes Mic 2 and keeps its profile, and the place it
+ * left is emptied; a device chosen again gets back the profile it had on this connection. The first list of a
+ * connection keeps the slots as saved (the page opens the mics it had), and a device not seen before takes the
+ * profile of the place it lands in. As with the noise levels (Session.setDevices), a list that is none keeps the
+ * profiles by place, and the next good one is taken as a first list. `known` is the connection's own: another page
+ * numbers its devices its own way.
+ */
+function followDevices(known: Map<number, string | null>, before: number[], after: number[]) {
+  if (after === before) return; // the session took no list (a closed connection)
+  before.forEach((device, mic) => known.set(device, micProfiles[mic] ?? null));
+  if (!before.length || !after.length) return;
+  const next = micProfiles.map((id, mic) => {
+    if (mic >= after.length) return mic < before.length ? null : id;
+    const had = known.has(after[mic]) ? (known.get(after[mic]) as string | null) : id;
+    return had && profiles.get(had) ? had : null; // a profile deleted since is gone
+  });
+  if (next.every((id, mic) => id === micProfiles[mic])) return;
+  micProfiles = next;
+  micSettingsChanged();
+}
+
+/**
  * Create, change or delete a profile for the window that asked (`send`): it gets profileDone or profileRefused, with
  * its `ref`, and every window the new settings. Mics follow a changed profile at once; a deleted one's mics go back to
  * the room's settings.
@@ -350,6 +373,7 @@ wss.on('connection', (ws, req) => {
   send(tuningMessage());
   send({ type: 'mics', max: config.maxMics });
   send(micSettingsMessage());
+  const deviceProfiles = new Map<number, string | null>(); // the profile each of this page's devices had (followDevices)
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
@@ -379,7 +403,11 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'reset') session.reset();
     else if (msg.type === 'resume') session.resume(msg, [...sessions]);
     else if (msg.type === 'options') session.setOptions(msg);
-    else if (msg.type === 'devices') session.setDevices(msg.mics);
+    else if (msg.type === 'devices') {
+      const before = session.devices;
+      session.setDevices(msg.mics);
+      followDevices(deviceProfiles, before, session.devices);
+    }
     else if (msg.type === 'select') selectModel(msg.id);
     else if (msg.type === 'install') install(msg.id);
     else if (msg.type === 'tuning') updateTuning(msg);
