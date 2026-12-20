@@ -24,6 +24,7 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/mics.js': ['mics.js', 'text/javascript; charset=utf-8'],
   '/speaker.js': ['speaker.js', 'text/javascript; charset=utf-8'],
   '/backlog.js': ['backlog.js', 'text/javascript; charset=utf-8'],
+  '/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
   '/order.js': ['order.js', 'text/javascript; charset=utf-8'],
   '/calibrate.js': ['calibrate.js', 'text/javascript; charset=utf-8'],
   '/pcm-worklet.js': ['pcm-worklet.js', 'text/javascript; charset=utf-8'],

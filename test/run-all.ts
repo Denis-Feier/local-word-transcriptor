@@ -291,7 +291,7 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   ['protocol', 'quick', () => run('protocol', node, ['test/protocol.ts'], { minutes: 8 })],
   ['smoke', 'standard', () => run('smoke', node, ['test/smoke.ts'], { minutes: 15, env: { SMOKE_MODELS_DIR: process.env.SMOKE_MODELS_DIR ?? path.join(ROOT, 'models') } })],
   ['scenarios', 'standard', () => run('scenarios', node, ['test/scenarios.ts'], { minutes: 15 })],
-  ['ui', 'standard', () => run('ui', electron, ['test/ui/run.ts'], { minutes: 10, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'screenshots') } })],
+  ['ui', 'standard', () => run('ui', electron, ['test/ui/run.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'screenshots') } })],
   ['engines', 'full', async () => {
     const { MODELS, isInstalled, isAvailable } = await import('../lib/models.ts');
     for (const id of ENGINES) {

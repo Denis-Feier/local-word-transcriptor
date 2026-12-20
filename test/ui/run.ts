@@ -511,9 +511,13 @@ app.whenReady().then(async () => {
     // (System default, the USB mic, the desk mic), and nothing records.
     await js(`(() => {
       window.__out = [];
+      const sockets = [];
       const send = WebSocket.prototype.send;
       WebSocket.prototype.send = function (d) {
-        window.__out.push(typeof d === 'string' ? { at: performance.now(), msg: JSON.parse(d) } : { at: performance.now(), mics: new Uint32Array(d, 0, 1)[0] });
+        if (!sockets.includes(this)) sockets.push(this);
+        window.__socket = this; // the connection in use, for a test to drop
+        const from = { at: performance.now(), ws: sockets.indexOf(this) }; // ws: which connection, in order
+        window.__out.push(typeof d === 'string' ? { ...from, msg: JSON.parse(d) } : { ...from, mics: new Uint32Array(d, 0, 1)[0] });
         return send.call(this, d);
       };
     })()`, tw);
@@ -537,6 +541,11 @@ app.whenReady().then(async () => {
     await sleep(700);
     await pickNow([2, 'mic-c']); // and the USB mic again there
     await sleep(700);
+    await pickNow([0, 'mic-a']); // Mic 1 is System default: the device behind it, chosen by its name
+    await sleep(700);
+    const byName = await js(`document.querySelectorAll('#mics select')[0].value`, tw);
+    await pickNow([0, '']); // and System default again
+    await sleep(700);
     const outbox = await sentOut();
     const lists = outbox.filter((x) => x.msg?.type === 'devices').map((x) => x.msg.mics);
     // Every chunk of audio holds as many mics as the list sent last before it: the list comes before its capture's audio.
@@ -546,11 +555,11 @@ app.whenReady().then(async () => {
       if (x.msg?.type === 'devices') listed = x.msg.mics.length;
       else if (x.mics && x.mics !== listed) early++;
     }
-    const [l1 = [], l2 = [], l3 = [], l4 = []] = lists;
-    t.check('UI-MIC-06', 'the page tells the server which device each mic holds, before that capture\'s audio: a number per device; with Mic 2 of three taken out the third is Mic 2 with its number; a device not used before gets a number of its own; a device chosen again has the number it had',
-      lists.length === 4 && l1.length === 3 && new Set(l1).size === 3 && String(l2) === String([l1[0], l1[2]]) && l3.length === 3 && String(l3.slice(0, 2)) === String(l2) && !l1.includes(l3[2])
-        && String(l4) === String([l1[0], l1[2], l1[1]]) && early === 0 && outbox.some((x) => x.mics),
-      `lists ${lists.map((l) => `[${l.join(', ')}]`).join(' → ')}; ${outbox.filter((x) => x.mics).length} chunks of audio, ${early} of them with another number of mics than the list before them`);
+    const [l1 = [], l2 = [], l3 = [], l4 = [], l5 = [], l6 = []] = lists;
+    t.check('UI-MIC-06', 'the page tells the server which device each mic holds, before that capture\'s audio: a number per device; with Mic 2 of three taken out the third is Mic 2 with its number; a device not used before gets a number of its own; a device chosen again has the number it had; the device behind System default, chosen by its name, keeps System default\'s number',
+      lists.length === 6 && l1.length === 3 && new Set(l1).size === 3 && String(l2) === String([l1[0], l1[2]]) && l3.length === 3 && String(l3.slice(0, 2)) === String(l2) && !l1.includes(l3[2])
+        && String(l4) === String([l1[0], l1[2], l1[1]]) && byName === 'mic-a' && String(l5) === String(l4) && String(l6) === String(l4) && early === 0 && outbox.some((x) => x.mics),
+      `lists ${lists.map((l) => `[${l.join(', ')}]`).join(' → ')} (the fifth with Mic 1 chosen as ${byName || 'System default'}); ${outbox.filter((x) => x.mics).length} chunks of audio, ${early} of them with another number of mics than the list before them`);
 
     // Opening the mics takes a moment, and another opening may begin meanwhile: only the newest one's capture may run.
     await pickNow([2, 'none']);
@@ -579,6 +588,65 @@ app.whenReady().then(async () => {
     t.check('UI-CAP-03', 'Start pressed twice in the same moment: one capture (four mics, ten chunks a second); after Stop no audio is sent and the button shows no clock',
       afterTwice.mics === '4' && afterTwice.perSec > 5 && afterTwice.perSec < 14 && afterTwiceStop.perSec === 0 && idle.word === 'Start' && idle.clock === null,
       `recording: chunks of ${afterTwice.mics || 'no'} mics, ${afterTwice.perSec.toFixed(1)} a second; after Stop: ${afterTwiceStop.perSec.toFixed(1)} a second, the button: ${idle.word}${idle.clock ? ` ${idle.clock}` : ''}`);
+
+    // The cases the second review found. Each chunk must hold as many mics as the list sent last before it on its
+    // connection; `since` leaves out what was sent before.
+    const mismatched = (out, since = 0) => {
+      const listedOn = new Map();
+      let wrong = 0;
+      out.slice(since).forEach((x) => {
+        if (x.msg?.type === 'devices') listedOn.set(x.ws, x.msg.mics.length);
+        else if (x.mics && x.mics !== listedOn.get(x.ws)) wrong++;
+      });
+      return wrong;
+    };
+    // A mic taken out while Start's mics are still opening (a Bluetooth mic takes a second; here every mic half a
+    // second): the mics that record are the ones chosen now. The page did nothing, as nothing recorded yet, so Start
+    // went on with the four mics it began with while the page showed three, under a list of three devices.
+    await js(`(() => { const md = navigator.mediaDevices; window.__open = md.getUserMedia; md.getUserMedia = async (c) => { await new Promise((r) => setTimeout(r, 500)); return window.__open.call(md, c); }; })()`, tw);
+    const nowThree = [l1[0], l3[2], l1[1]]; // System default, the device first used in UI-MIC-06, the USB mic: the first three chosen now
+    const beforeSlow = (await sentOut()).length;
+    await js(`document.getElementById('toggle').click()`, tw);
+    await sleep(150);
+    await pickNow([3, 'none']); // Mic 4 out, 0.15 s into the half second
+    await until(async () => (await button()).word === 'Stop', 6000);
+    await sleep(1200);
+    const slowAudio = await audioFor(1200);
+    const slowOut = (await sentOut()).slice(beforeSlow);
+    const slowLists = slowOut.filter((x) => x.msg?.type === 'devices').map((x) => x.msg.mics);
+    const slowChunks = [...new Set(slowOut.filter((x) => x.mics).map((x) => x.mics))].join();
+    const slowButton = await button();
+    await js(`(() => { navigator.mediaDevices.getUserMedia = window.__open; })()`, tw);
+    t.check('UI-CAP-04', 'a mic taken out while Start\'s mics are still opening (each takes half a second): the three mics chosen now record, under a list of those three devices, at ten chunks a second; no chunk of four mics is sent',
+      slowAudio.mics === '3' && slowAudio.perSec > 5 && slowAudio.perSec < 14 && slowChunks === '3' && slowLists.length >= 1 && String(slowLists.at(-1)) === String(nowThree)
+        && mismatched(slowOut) === 0 && slowButton.word === 'Stop',
+      `chunks of ${slowChunks || 'no'} mics, ${slowAudio.perSec.toFixed(1)} a second; lists ${slowLists.map((l) => `[${l.join(', ')}]`).join(' → ') || 'none'}; ${mismatched(slowOut)} chunks with another number of mics than their list; the button: ${slowButton.word}`);
+
+    // The connection drops while three mics record, a fourth is added while the server is away, and the page
+    // reconnects: the audio kept meanwhile is of two captures, and each must come after its own list. The page sent
+    // the newest list alone, so the server took the three mics' kept audio under the list of four.
+    const beforeDrop = (await sentOut()).length;
+    await js(`window.__socket.close()`, tw);
+    await sleep(500); // half a second of three mics is kept
+    await pickNow([3, 'mic-d']); // a fourth mic while the server is away
+    await until(async () => (await sentOut()).slice(beforeDrop).some((x) => x.msg?.type === 'options'), 6000); // connected again
+    await sleep(900);
+    const back = (await sentOut()).slice(beforeDrop);
+    const next = back.find((x) => x.msg?.type === 'options')?.ws;
+    const onNext = back.filter((x) => x.ws === next);
+    const order: string[] = []; // the new connection's lists and audio in the order sent: "list 3", "3 mics" …, runs joined
+    onNext.forEach((x) => {
+      const word = x.msg?.type === 'devices' ? `list ${x.msg.mics.length}` : x.mics ? `${x.mics} mics` : '';
+      if (word && order.at(-1) !== word) order.push(word);
+    });
+    const count = (n) => onNext.filter((x) => x.mics === n).length;
+    const nextLists = onNext.filter((x) => x.msg?.type === 'devices').map((x) => x.msg.mics);
+    t.check('UI-NET-02', 'the connection drops, a fourth mic is added while the server is away, the page reconnects: the audio kept is sent in order, the three mics\' after the list of their three devices and the four mics\' after the list of four, and the audio recorded from then on is of four mics',
+      String(order) === 'list 3,3 mics,list 4,4 mics' && count(3) >= 3 && count(4) >= 5 && mismatched(onNext) === 0
+        && String(nextLists[0]) === String(nowThree) && String(nextLists[1]?.slice(0, 3)) === String(nowThree) && new Set(nextLists[1]).size === 4,
+      `sent on the new connection: ${order.join(', ') || 'no audio'} (${count(3)} chunks of three mics, ${count(4)} of four); lists ${nextLists.map((l) => `[${l.join(', ')}]`).join(' → ') || 'none'}; ${mismatched(onNext)} chunks with another number of mics than their list`);
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await button()).word === 'Start', 5000);
 
     // A warning while Settings is open: the sheet covers the transcript and the warnings over it, so Settings shows them
     // too, in its head. A mic is unplugged while it records, then the server says it is behind.

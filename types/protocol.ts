@@ -165,7 +165,9 @@ export interface ResumeMessage {
  * lives (no device id leaves the browser). Sent before the first audio of every capture. The server keeps each mic's
  * noise level by it (Session.setDevices): when a mic is taken out, the mics after it move up and keep their levels,
  * and a device chosen where another one was does not start with that one's. A client that does not send it (the
- * tests' players, `stream-wav.ts`) has its levels kept by position.
+ * tests' players, `stream-wav.ts`) has its levels kept by position, and so has one whose list is none (not whole
+ * numbers from 0, or a device twice), from that list until its next good one. After a reconnect the page sends the
+ * audio it kept meanwhile capture by capture, each after its own list.
  */
 export interface DevicesMessage {
   type: 'devices';

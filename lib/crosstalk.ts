@@ -12,6 +12,7 @@ const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, f
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
 const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech theirsFrom() cuts off, and of one's own it keeps
 const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
+const LOWS = 3; // a mic's quietest frames kept (NoiseFloor.lowest is the loudest of them): one odd frame is no evidence
 
 const db = (level: number) => 20 * Math.log10(Math.max(level, 1e-9));
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
@@ -31,14 +32,31 @@ type Entry = { frames: Frame[]; speech: boolean[]; clarity: number[] };
 class NoiseFloor {
   db = db(MIN_FLOOR);
   learned = false;
-  lowest = Infinity; // dB: the quietest frame the mic has sent, speech or not
+  lows: number[] = []; // dB: the LOWS quietest whole frames the mic has sent, speech or not, quietest first
+  silent = true; // the frame before had no signal, or there was none yet
   levels: number[] = []; // dB, oldest first
   frames: number[] = []; // the frame index of each level
 
-  /** Any frame of the mic, whatever is being said: its noise is no louder than this. */
+  /** The mic's noise is no louder than this: the loudest of its LOWS quietest frames (Infinity until it has that many). */
+  get lowest() {
+    return this.lows.length === LOWS ? this.lows[LOWS - 1] : Infinity;
+  }
+
+  /**
+   * Any frame of the mic, whatever is being said. Not a frame without signal (not connected, or muted in the page),
+   * and not the first one after it: the frame in which a mic is unmuted, plugged back in or added is part silence,
+   * and would count as a noise far below the real one.
+   */
   hear(level: number) {
-    if (level < NO_SIGNAL) return; // not connected, or muted in the page: no news about its noise
-    this.lowest = Math.min(this.lowest, db(Math.max(level, MIN_FLOOR)));
+    const signal = level >= NO_SIGNAL;
+    const whole = signal && !this.silent;
+    this.silent = !signal;
+    if (!whole) return;
+    const value = db(Math.max(level, MIN_FLOOR));
+    if (this.lows.length === LOWS && value >= this.lows[LOWS - 1]) return;
+    this.lows.push(value);
+    this.lows.sort((a, b) => a - b);
+    if (this.lows.length > LOWS) this.lows.pop();
   }
 
   push(level: number, index: number) {
@@ -114,8 +132,9 @@ export class CrosstalkGate {
   /** One frame per mic, all from the same moment (Segmenter.analyze). Returns the frames from HOLD frames ago, decided, or null. */
   push(frames: Frame[]): Frame[] | null {
     const speech = frames.map((f) => f.loud);
+    const settling = this.settling > 0; // a device may still be starting: its frames are no evidence of its noise
     const clarity = frames.map((f, mic) => {
-      this.floors[mic].hear(f.level);
+      if (!settling) this.floors[mic].hear(f.level);
       const value = db(f.level) - this.floorDb(mic);
       this.history[mic][f.index % HISTORY] = value;
       this.heard[mic][f.index % HISTORY] = f.loud ? 1 : 0;
@@ -132,10 +151,11 @@ export class CrosstalkGate {
    * one (their median). A mic chosen in the middle of a lively meeting, or one that connects late, may hear nobody
    * pause for a long time; counted as almost silent (MIN_FLOOR) beside mics measured at their real, higher noise, it
    * looked some 10 dB clearer than it was, and what it overheard of the others passed as its own speech.
-   * But never above the quietest frame the mic itself has sent: a quiet mic (low gain, noise cancelling) beside
-   * noisier ones would count as noisy as they are, its own person would be less than MIN_CLARITY above that, and
-   * nothing they said would be kept until the whole room paused. Between two words a mic falls close to its real
-   * noise, so the first of those moments corrects the guess. With no mic measured yet they all count the same.
+   * But never above the quietest frames the mic itself has sent (NoiseFloor.lowest): a quiet mic (low gain, noise
+   * cancelling) beside noisier ones would count as noisy as they are, its own person would be less than MIN_CLARITY
+   * above that, and nothing they said would be kept until the whole room paused. Between two words a mic falls close
+   * to its real noise, so the first few of those moments correct the guess. With no mic measured yet they all count
+   * the same.
    */
   floorDb(mic: number) {
     const floor = this.floors[mic];

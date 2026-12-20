@@ -112,6 +112,19 @@ md.getUserMedia = async ({ audio }) => {
   const [track] = dest.stream.getAudioTracks();
   const settings = track.getSettings.bind(track);
   track.getSettings = () => ({ ...settings(), sampleRate: f.rates[id] ?? 48000 });
+  // The mic's audio context ends with its track: the page stops the track when it closes the capture, the test when
+  // it unplugs the device. Left running, every opening of every mic held one of the 50 audio output streams Chromium
+  // gives a process, for as long as the page lived; past that a new context gets none, reports "The AudioContext
+  // encountered an error from the audio device or the WebAudio renderer" and stays suspended, and the page's capture
+  // sent no audio (found with UI-NET-02 on 2026-12-20: a window that had opened its mics some twenty times). Not
+  // while looping: there the first mic's context is the clock every mic plugged back in follows.
+  if (!LOOP) {
+    const stop = track.stop.bind(track);
+    track.stop = () => {
+      stop();
+      if (ctx.state !== 'closed') ctx.close();
+    };
+  }
   f.tracks[id] = track;
   return dest.stream;
 };

@@ -4,6 +4,7 @@ import { createSettings } from './settings.js';
 import { listInputs, openCapture } from './mics.js';
 import { canChooseOutput, listOutputs, openSpeaker } from './speaker.js';
 import { createBacklog, lostNote } from './backlog.js';
+import { createDeviceNumbers } from './devices.js';
 import { spokenOrder } from './order.js';
 /** An element of the page, by id; the markup has every one asked for. */
 const $ = (id) => document.getElementById(id);
@@ -113,11 +114,17 @@ function connect() {
         send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
         if (resumeName || sentSamples)
             send({ type: 'resume', name: resumeName, samples: sentSamples });
-        if (recording)
-            sendDevices(); // before the audio kept meanwhile
+        // The audio kept meanwhile, each capture's after the list of its devices (the mics may have changed meanwhile).
         const kept = backlog.take();
-        for (const chunk of kept.chunks)
+        let listed = null;
+        for (const chunk of kept.chunks) {
+            const list = keptDevices.get(chunk) ?? listed;
+            if (list && list !== listed)
+                send({ type: 'devices', mics: (listed = list) });
             sendAudio(chunk);
+        }
+        if (recording && captureDevices !== listed)
+            send({ type: 'devices', mics: captureDevices });
         lost = lostNote(kept) || lost;
         if (lost)
             showError(lost);
@@ -416,20 +423,11 @@ function showLevels(buffer) {
         showLevel(Math.sqrt(sum / length), mic);
     }
 }
-/** A number for every device this page has opened, for the server to keep each mic's noise level by (sendDevices). */
-const deviceNumbers = new Map();
-function deviceNumber(id) {
-    if (!deviceNumbers.has(id))
-        deviceNumbers.set(id, deviceNumbers.size);
-    return deviceNumbers.get(id);
-}
-/**
- * Tell the server which device each mic holds now, before that capture's audio (protocol.ts DevicesMessage). Also
- * when the connection is back (connect): a list sent meanwhile went nowhere.
- */
-function sendDevices() {
-    send({ type: 'devices', mics: used().map((pick) => deviceNumber(openId(pick))) });
-}
+/** The number the server knows a mic pick's device by (devices.ts). */
+const deviceNumbers = createDeviceNumbers();
+const deviceNumber = (pick) => deviceNumbers.number(pick.id, defaultId);
+let captureDevices = []; // the devices of the capture that is open, as told to the server
+const keptDevices = new WeakMap(); // and of each chunk kept while the server cannot be reached
 /**
  * Every opening of the mics has a number, and only the newest one's capture is used. Opening takes a moment (a
  * Bluetooth mic a second or more), and meanwhile Start may be pressed again, another mic chosen, or Stop pressed. The
@@ -439,9 +437,11 @@ function sendDevices() {
 let captureTurn = 0;
 async function openMics() {
     const turn = ++captureTurn;
+    const mics = used(); // as they are now: the list sent is of the mics that are opened, whatever is chosen meanwhile
+    const devices = mics.map(deviceNumber);
     let opened;
     try {
-        opened = await openCapture(used().map(openId), {
+        opened = await openCapture(mics.map(openId), {
             noiseSuppression: els.noise.checked,
             muted: mutedMics(),
             onChunk: (buffer) => {
@@ -460,7 +460,8 @@ async function openMics() {
         opened.close();
         return null;
     }
-    sendDevices(); // before this capture's first chunk, which comes in a task of its own
+    captureDevices = devices;
+    send({ type: 'devices', mics: devices }); // before this capture's first chunk, which comes in a task of its own
     syncMutes(opened);
     return opened;
 }
@@ -470,6 +471,7 @@ function heard(buffer) {
     if (ws?.readyState === WebSocket.OPEN)
         sendAudio(buffer);
     else {
+        keptDevices.set(buffer, captureDevices);
         backlog.push(buffer);
         if (backlog.dropped === 1) {
             engine = { ...engine, message: 'Server unreachable; still recording, keeping the last 5 minutes…' };
@@ -521,22 +523,26 @@ let clockTimer = 0;
 function showClock() {
     els.toggle.dataset.clock = fmtTime((performance.now() - recordingSince) / 1000);
 }
+let starting = 0; // Start pressed, the mics still opening
 async function start() {
     lost = '';
     hideError();
     let opened;
+    starting++;
     try {
         opened = await openMics();
     }
     catch (err) {
+        starting--;
         const missing = err.name === 'NotFoundError' || err.name === 'OverconstrainedError';
         showError(err.name === 'NotAllowedError'
             ? 'Microphone access was blocked. Allow it in the browser address bar (and in System Settings → Privacy & Security → Microphone), then try again.'
             : missing ? 'The microphone is not connected. Connect it, or pick another one.' : `Could not open the microphone: ${err.message}`);
         return;
     }
+    starting--;
     if (!opened)
-        return; // Start pressed again meanwhile: that opening goes on
+        return; // Start pressed again meanwhile, or another mic chosen: that opening goes on
     capture = opened;
     recording = true;
     recordingSince = performance.now();
@@ -562,6 +568,8 @@ function stop() {
 }
 /** Mics or noise setting changed mid-recording: reopen the capture without ending the session. */
 async function restartCapture() {
+    if (starting)
+        return void start(); // Start's mics are still opening: open the ones chosen now instead
     if (!recording)
         return;
     closeCapture();

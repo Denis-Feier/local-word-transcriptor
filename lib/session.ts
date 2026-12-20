@@ -130,9 +130,11 @@ const overlap = (a: { start: number; end: number }, b: { start: number; end: num
  * the transcript's path; the newest KEPT_FLOORS, a few kB each.
  */
 const KEPT_FLOORS = 32;
-const keptFloors = new Map<string, NoiseFloor[]>();
+/** floors: by mic, as the mics were when the connection closed; devices, deviceFloors: as Session has them (setDevices). */
+type KeptFloors = { floors: NoiseFloor[]; devices: number[]; deviceFloors: Map<number, NoiseFloor> };
+const keptFloors = new Map<string, KeptFloors>();
 
-function keepFloors(key: string, floors: NoiseFloor[]) {
+function keepFloors(key: string, floors: KeptFloors) {
   keptFloors.delete(key);
   keptFloors.set(key, floors);
   if (keptFloors.size > KEPT_FLOORS) keptFloors.delete(keptFloors.keys().next().value as string); // not empty here
@@ -290,15 +292,24 @@ export class Session {
    * mic's noise level belongs to its device, not to its position: with Mic 2 of four taken out, the page's Mic 3 and
    * Mic 4 become Mic 2 and Mic 3, and by position each would be judged by its neighbour's noise, and a device chosen
    * later in the free place by the noise of the one that was there, until some 1.3 s of quiet had replaced it. A device
-   * seen for the first time has no level (CrosstalkGate.floorDb guesses until its first quiet frame). The first list
-   * of a connection names the levels it has by position: a resumed transcript's (#44). Anything else is ignored.
+   * seen for the first time has no level (CrosstalkGate.floorDb guesses until its first quiet frame). With no list in
+   * force (a client that sent none so far), the list names the levels the mics have by position. A list that is none
+   * (not whole numbers from 0, or a device twice: two picks the page cannot tell apart) ends the list in force, and
+   * the levels go by position from there, which is all that is known then.
    */
   setDevices(mics: unknown) {
-    if (this.closed || !Array.isArray(mics) || !mics.length || mics.length > MAX_DEVICES) return;
-    if (mics.some((device) => !Number.isInteger(device) || device < 0 || device >= MAX_DEVICES) || new Set(mics).size !== mics.length) return;
-    const list = mics as number[]; // whole numbers, each once, as checked
+    if (this.closed) return;
     const now = this.#allFloors();
-    (this.devices.length ? this.devices : list).forEach((device, mic) => now[mic] && this.deviceFloors.set(device, now[mic]));
+    this.devices.forEach((device, mic) => now[mic] && this.deviceFloors.set(device, now[mic])); // as learned so far
+    const valid = Array.isArray(mics) && mics.length > 0 && mics.length <= MAX_DEVICES
+      && mics.every((device) => Number.isInteger(device) && device >= 0 && device < MAX_DEVICES) && new Set(mics).size === mics.length;
+    if (!valid) {
+      this.floors = now;
+      this.devices = [];
+      return;
+    }
+    const list = mics as number[]; // whole numbers, each once, as checked
+    if (!this.devices.length) list.forEach((device, mic) => now[mic] && this.deviceFloors.set(device, now[mic]));
     this.devices = list;
     this.floors = list.map((device) => this.#deviceFloor(device));
     // The same number of mics with another device in a place: no new gate follows, so this one learns about it here.
@@ -344,7 +355,10 @@ export class Session {
     if (!fs.existsSync(path.join(this.config.transcriptsDir, `${name}.txt`))) return;
     this.stamp = name;
     this.resumed = true;
-    this.floors = takeFloors(path.join(this.config.transcriptsDir, name)) ?? this.floors;
+    // The levels as that connection had them, also of the devices that were not chosen when it closed: the page
+    // numbers its devices the same on its next connection.
+    const kept = takeFloors(path.join(this.config.transcriptsDir, name));
+    if (kept) ({ floors: this.floors, devices: this.devices, deviceFloors: this.deviceFloors } = kept);
   }
 
   /** End the current utterances now (Stop pressed). */
@@ -372,7 +386,10 @@ export class Session {
     this.send = () => {};
     this.flush(); // still transcribe and save the last utterance (and try once more the lines waiting for room)
     const floors = this.#allFloors();
-    if (this.stamp && floors.some((floor) => floor.learned)) keepFloors(path.join(this.config.transcriptsDir, this.stamp), floors);
+    this.devices.forEach((device, mic) => floors[mic] && this.deviceFloors.set(device, floors[mic]));
+    if (this.stamp && [...floors, ...this.deviceFloors.values()].some((floor) => floor.learned)) {
+      keepFloors(path.join(this.config.transcriptsDir, this.stamp), { floors, devices: this.devices, deviceFloors: this.deviceFloors });
+    }
     this.#releaseDetectors();
     for (const audio of this.audioFiles) audio?.writer.close();
     this.audioFiles = [];

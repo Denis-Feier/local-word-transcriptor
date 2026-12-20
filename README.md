@@ -483,6 +483,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `web/speaker.ts` | Plays the mics on the speaker chosen for the room: full quality, low delay, separate from the transcription |
 | `web/app.ts` | UI: models, mic and speaker choice, live and final lines (coloured per mic), wake lock, reconnect buffering |
 | `web/backlog.ts` | The audio kept while the server is unreachable: the newest 5 minutes, and what a longer outage lost |
+| `web/devices.ts` | A number for every device the page has used, sent with each capture so the server keeps each mic's noise level by device |
 | `web/order.ts` | The order of the lines, the order they were spoken in: one rule for the page, Copy, Download and the saved `.txt` |
 | `web/stage.ts` | Projector view: large centred captions, display preferences, full screen; also the caption window (`/?display`) |
 | `web/settings.ts` | Settings panel: live speech-detection sliders (`lib/tuning.ts` on the server) and projector display options |

@@ -591,7 +591,7 @@ try {
     // The same, with the page saying which device each mic holds before every capture's audio (the `devices` message),
     // and lists that are none before each: a word, a device twice, fractions, an empty list, a negative number, nothing.
     r = await record(four, away, FOUR_MIC_ROOM.lines, { devices: true });
-    check('PROT-MIC-11', 'the page says which device each mic holds, the fourth mic taken out and chosen again: the same 7 lines on the same mics and a WAV per mic; lists that are none (a word, a device twice, fractions, an empty list, a negative number, nothing) are ignored and the connection stays open',
+    check('PROT-MIC-11', 'the page says which device each mic holds, the fourth mic taken out and chosen again: the same 7 lines on the same mics and a WAV per mic; lists that are none (a word, a device twice, fractions, an empty list, a negative number, nothing), each sent before a good one, change nothing and the connection stays open',
       r.seats.ok && r.finals.length === FOUR_MIC_ROOM.lines && r.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && r.wavs.length === 4 && r.open,
       `${r.seats.detail}; WAVs: ${wavWords(r)}; connection ${r.open ? 'open' : 'closed'}`);
 
