@@ -439,9 +439,16 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
   });
   const wss = new WebSocketServer({ server, path: '/ws' });
   const pages: import('ws').WebSocket[] = []; // every connection, oldest first
+  const received: object[] = []; // every JSON message a page sent, in order (the profiles checks of test/ui/run.ts)
   wss.on('connection', (ws) => {
     pages.push(ws);
     connections++;
+    ws.on('message', (data, binary) => {
+      if (binary) return;
+      try {
+        received.push(JSON.parse(data.toString()));
+      } catch {}
+    });
     const send = (msg: object) => ws.send(JSON.stringify(msg));
     send({ type: 'models', active: 'fake', models: [{ id: 'fake', label: 'Fake model', engine: 'fake', size: '0 MB', download: '0 MB', notes: 'Stand-in for the tests.', installed: true, progress: null }] });
     send({ type: 'status', state: 'ready', message: 'Fake model ready', model: 'fake', detector: 'silero', language: 'ro' });
@@ -454,6 +461,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     // To the page that connected last and is still there (a window closed since then gets nothing).
     send: (msg) => (pages.findLast((ws) => ws.readyState === ws.OPEN) as import('ws').WebSocket).send(JSON.stringify(msg)), // a page has connected
     connections: () => connections,
+    received,
     posts,
     answers,
     scriptDelays,

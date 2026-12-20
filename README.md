@@ -174,6 +174,30 @@ marked ⇄.
 - With *Save audio* on, each mic gets its own WAV (`<stamp>-mic1.wav`, `<stamp>-mic2.wav`).
 - `MAX_MICS` lowers the limit of 4 (`MAX_MICS=1` gives the page a single **Microphone** menu); four is the most.
 
+### Each mic its own settings (profiles)
+
+People differ: one speaks softly, another pauses in the middle of a sentence. By default every mic uses the room's
+settings (Settings → **Speech detection**) and the model chosen in **Options**. Under Settings → **Microphones**, pick
+**Each mic its own** to give each mic a *profile* instead: a named set of the four speech-detection settings
+(threshold, pause, shortest speech, longest sentence) and a model. Live text refresh and mic separation stay the room's.
+
+- **Settings → Profiles** lists the profiles saved on this computer. **New profile** starts from the room's settings:
+  give it a name (unique: "Ana" and "ana" are the same name), move the sliders, pick a model or keep the room's, and
+  save. **Edit** renames it or changes it, and the mics that use it follow at once; **Delete** asks on the card first,
+  and its mics go back to the room's settings.
+- **Giving a mic a profile:** with *each mic its own*, every mic has a square button after its device menu. It opens
+  the mic's menu: the room's settings, every profile, and *New profile for Mic N…*, which gives the new profile to that
+  mic once it is saved. The line under the mic says which profile and model it uses, and *loading…* while that model
+  loads. Settings → Microphones has the same choice as a menu per mic.
+- **A model per mic:** each model a profile names is loaded once, shared by the mics that use it, and unloaded when no
+  mic uses it any more. With more than one model loaded the page warns that they share the computer (or may not fit
+  in its memory). A profile can name a model that is not downloaded yet: saving it starts the download. If a mic's
+  profile uses ElevenLabs, the footer says that this mic's speech goes to the internet; the other mics stay local.
+- A profile follows its device: take out Mic 2 and Mic 3 becomes Mic 2 with its own profile.
+- **Same settings for all mics** brings back the room's settings on every mic, as before; the profiles and which mic
+  had which are kept for the next time. Profiles are saved in `profiles.json` (`PROFILES_FILE`), never in the
+  transcripts or in git.
+
 ## A speaker in the room
 
 If the audience needs to hear the people talking, for example through a karaoke or PA speaker, pick that speaker
@@ -487,13 +511,14 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `web/order.ts` | The order of the lines, the order they were spoken in: one rule for the page, Copy, Download and the saved `.txt` |
 | `web/stage.ts` | Projector view: large centred captions, display preferences, full screen; also the caption window (`/?display`) |
 | `web/settings.ts` | Settings panel: live speech-detection sliders (`lib/tuning.ts` on the server) and projector display options |
+| `web/profiles.ts` | Per-mic settings in the page: Settings › Microphones (the same settings for all mics, or each mic its own profile), Settings › Profiles (new, edit, delete, in place), and each mic's profile button, menu and line in the main window |
 | `web/theme.ts` | The four themes: the one chosen (or the system's, until one is), every switch, and the other windows following it; `public/style.css` holds their colours and fonts |
 | `public/` | The page as the browser loads it: `index.html`, `style.css` and the JavaScript `tsc` emits from `web/*.ts` (`npm run build:web`; committed, so no build step is needed to run the app) |
 | `server.ts` | Static files, WebSocket (only from its own page), model downloads and switching |
 | `lib/vad.ts` | Speech detectors: Silero (neural, default) and a loudness fallback |
 | `lib/segmenter.ts` | Turns detector frames into utterances: pre-roll, pause timeout, splits monologues longer than 20 s at the quietest point |
 | `lib/session.ts` | One browser tab: a segmenter per mic, schedules live guesses and finals (or streams each sentence to a streaming model), drops a sentence another mic heard more clearly, writes transcript/audio files |
-| `lib/profiles.ts` | Per-mic profiles: named speech-detection settings (threshold, pause, shortest speech, longest sentence) and a model, saved in `profiles.json`, names unique; with *each mic its own*, a mic uses the profile assigned to it, else the room's settings and model (the page for it comes next) |
+| `lib/profiles.ts` | Per-mic profiles: named speech-detection settings (threshold, pause, shortest speech, longest sentence) and a model, saved in `profiles.json`, names unique; with *each mic its own*, a mic uses the profile assigned to it, else the room's settings and model |
 | `lib/model-pool.ts` | A model per mic: the room's model, plus one loaded copy of each other model a mic's profile names, shared by the mics that name it and unloaded once none does; a memory estimate and a warning when more than one is loaded |
 | `lib/crosstalk.ts` | With several mics: decides which mic each moment of speech belongs to, by clarity above each mic's own noise |
 | `lib/transcriber.ts` | Owns the active model, serialises requests, switches models, restarts a crashed model (after 4 quick crashes, retries it every 30 s) |

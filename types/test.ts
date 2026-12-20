@@ -96,6 +96,8 @@ export interface FakeServer {
   send(msg: object): void;
   /** WebSocket connections the page opened so far. */
   connections(): number;
+  /** Every JSON message the pages sent (not their audio), oldest first. */
+  received: any[];
   /** Every POST /calibrate/recording, in order. */
   posts: FakeCalibrationPost[];
   /** The answers to the next POSTs, first first; with none left, 200 and a SavedRecording. */

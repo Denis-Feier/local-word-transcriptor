@@ -238,16 +238,19 @@ export function createProfiles(root, { send, openSettings, onChange }) {
         else if (act === 'delete') {
             deleting = id;
             renderList();
+            focusOn(id, 'confirm-delete'); // a click need not focus the button it pressed (Safari, a click from code)
         }
         else if (act === 'keep') {
             deleting = null;
             renderList();
+            focusOn(id, 'delete');
         }
         else if (act === 'confirm-delete') {
             deleting = null;
             send({ type: 'deleteProfile', id, ref: nextRef() });
         }
     });
+    const focusOn = (id, act) => listEl.querySelector(`.profile[data-id="${CSS.escape(id)}"] [data-act="${act}"]`)?.focus();
     const nextRef = () => `p${++refs}`;
     /** The model menu of a profile: the room's model first, then every model this computer can run. */
     function modelSelect(current) {
