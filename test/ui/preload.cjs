@@ -14,9 +14,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 // A test speaker's WAV as an AudioBuffer, which every opening of a mic that plays it shares: the audio is in the page's
-// process once. Kept as samples too and copied into a buffer per opening, the soak's two 20-minute mics held 293 MB
-// there, of the 473 MB the process had before the page showed a line, and STRESS-SOAK-04's 500 MB ceiling on the page
-// process measured the test's own audio (TESTING.md §12, 2026-12-20).
+// process once, not as samples plus a copy per opening. In the cloud container that halves what the soak's two
+// 20-minute mics hold there (the process 474 → 326 MB after the first minute); on the Mac it changed little (473 → 469
+// MB), so STRESS-SOAK-04 judges the page process on its rise instead (TESTING.md §14.5 #28).
 const read = (file) => {
   const dir = process.argv.find((a) => a.startsWith('--ui-speakers=')).slice('--ui-speakers='.length);
   const buf = fs.readFileSync(path.join(dir, file));
