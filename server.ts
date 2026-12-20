@@ -6,13 +6,15 @@ import { config, ROOT, MODELS_DIR } from './lib/config.ts';
 import { MODELS, SILERO_VAD, isInstalled, isAvailable, installModel, download } from './lib/models.ts';
 import { Transcriber } from './lib/transcriber.ts';
 import { Session } from './lib/session.ts';
-import { TUNING, tuningFrom, sanitizeTuning, applyTuning } from './lib/tuning.ts';
+import { TUNING, tuningFrom, sanitizeTuning, applyTuning, micTuningFrom, vadWith } from './lib/tuning.ts';
+import { ProfileRefusal, ProfileStore } from './lib/profiles.ts';
 import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from './lib/calibration-script.ts';
 import { MAX_BYTES, Refusal, checkMarks, samplesOf, saveRecording } from './lib/calibration-recording.ts';
 import { SAMPLE_RATE } from './lib/wav.ts';
-import type { Settings, TuningPatch } from './types/config.ts';
+import type { MicMode, Settings, TuningPatch, VadConfig } from './types/config.ts';
+import type { Profile } from './types/profile.ts';
 import type { CalibrationRefusal, ScriptResponse } from './types/calibration.ts';
-import type { ClientMessage, ModelsMessage, ServerMessage, StatusMessage, TuningMessage } from './types/protocol.ts';
+import type { ClientMessage, MicSettingsMessage, ModelsMessage, ServerMessage, StatusMessage, TuningMessage } from './types/protocol.ts';
 
 const PUBLIC = path.join(ROOT, 'public');
 const STATIC: Record<string, [file: string, type: string]> = {
@@ -107,8 +109,104 @@ const tuningMessage = (): TuningMessage => ({ type: 'tuning', values: tuningFrom
 function updateTuning({ values, reset }: { values?: TuningPatch; reset?: boolean }) {
   applyTuning(config, reset ? DEFAULT_TUNING : sanitizeTuning(values));
   writeSettings({ tuning: reset ? undefined : tuningFrom(config) });
-  for (const session of sessions) session.retune();
+  retuneAll();
   broadcast(tuningMessage());
+}
+
+// Per-mic settings: with micMode 'perMic', each mic slot uses the profile assigned to it (micProfiles, by slot), and a
+// mic without one the room's settings; with 'shared' (the default), every mic uses the room's settings, as before.
+// Profiles live in profiles.json (lib/profiles.ts), which mic uses which in .settings.json. Shared by every window.
+const profiles = new ProfileStore(config.profilesFile, micTuningFrom(config));
+const savedMics = readSettings();
+let micMode: MicMode = savedMics.micMode === 'perMic' ? 'perMic' : 'shared';
+const slots = () => Array.from({ length: config.maxMics }, (_, mic) => mic);
+let micProfiles: (string | null)[] = slots().map((mic) => {
+  const id = savedMics.micProfiles?.[mic];
+  return typeof id === 'string' && profiles.get(id) ? id : null;
+});
+
+/** The profile mic slot `mic` uses now: none in 'shared' mode, or when none is assigned to it. */
+const profileOf = (mic: number): Profile | null => (micMode === 'perMic' ? profiles.get(micProfiles[mic]) : null);
+
+/** A mic's voice-detection settings, read by its session on every use. Mics past MAX_MICS never get audio. */
+const micVad = (mic: number): VadConfig => {
+  const profile = profileOf(mic);
+  return profile ? vadWith(config.vad, profile.tuning) : config.vad;
+};
+
+const micSettingsMessage = (): MicSettingsMessage => ({ type: 'micSettings', mode: micMode, assign: [...micProfiles], profiles: profiles.list() });
+
+/** Apply the settings to every open session (each also lets go of spare voice detectors no mic will want again). */
+function retuneAll() {
+  for (const session of sessions) session.retune();
+}
+
+function micSettingsChanged() {
+  writeSettings({ micMode, micProfiles: [...micProfiles] });
+  retuneAll();
+  broadcast(micSettingsMessage());
+}
+
+function setMicMode(mode: unknown) {
+  if (mode !== 'shared' && mode !== 'perMic') return;
+  micMode = mode;
+  micSettingsChanged();
+}
+
+function assignProfile(mic: unknown, id: unknown) {
+  if (!Number.isInteger(mic) || (mic as number) < 0 || (mic as number) >= config.maxMics) return;
+  if (id !== null && !(typeof id === 'string' && profiles.get(id))) return;
+  micProfiles[mic as number] = id as string | null;
+  micSettingsChanged();
+}
+
+/**
+ * The page said which device each mic holds now (DevicesMessage, the page's own numbers): a profile follows its device,
+ * not its place. With Mic 2 of three taken out, the page's Mic 3 becomes Mic 2 and keeps its profile, and the place it
+ * left is emptied; a device chosen again gets back the profile it had on this connection. The first list of a
+ * connection keeps the slots as saved (the page opens the mics it had), and a device not seen before takes the
+ * profile of the place it lands in. As with the noise levels (Session.setDevices), a list that is none keeps the
+ * profiles by place, and the next good one is taken as a first list. `known` is the connection's own: another page
+ * numbers its devices its own way.
+ */
+function followDevices(known: Map<number, string | null>, before: number[], after: number[]) {
+  if (after === before) return; // the session took no list (a closed connection)
+  before.forEach((device, mic) => known.set(device, micProfiles[mic] ?? null));
+  if (!before.length || !after.length) return;
+  const next = micProfiles.map((id, mic) => {
+    if (mic >= after.length) return mic < before.length ? null : id;
+    const had = known.has(after[mic]) ? (known.get(after[mic]) as string | null) : id;
+    return had && profiles.get(had) ? had : null; // a profile deleted since is gone
+  });
+  if (next.every((id, mic) => id === micProfiles[mic])) return;
+  micProfiles = next;
+  micSettingsChanged();
+}
+
+/**
+ * Create, change or delete a profile for the window that asked (`send`): it gets profileDone or profileRefused, with
+ * its `ref`, and every window the new settings. Mics follow a changed profile at once; a deleted one's mics go back to
+ * the room's settings.
+ */
+function changeProfile(send: (msg: ServerMessage) => void, msg: Extract<ClientMessage, { type: 'createProfile' | 'updateProfile' | 'deleteProfile' }>) {
+  const ref = typeof msg.ref === 'string' ? msg.ref.slice(0, 100) : undefined;
+  const tuning = msg.type === 'deleteProfile' || !msg.tuning || typeof msg.tuning !== 'object' ? undefined : msg.tuning;
+  let profile: Profile;
+  try {
+    if (msg.type === 'createProfile') profile = profiles.create({ name: msg.name, tuning }, micTuningFrom(config));
+    else if (msg.type === 'updateProfile') profile = profiles.update(String(msg.id), { name: msg.name, tuning });
+    else {
+      profile = profiles.remove(String(msg.id));
+      micProfiles = micProfiles.map((id) => (id === profile.id ? null : id));
+    }
+  } catch (err: any) {
+    if (!(err instanceof ProfileRefusal)) throw err;
+    send({ type: 'profileRefused', code: err.code, message: err.message, ...(ref !== undefined && { ref }) });
+    return;
+  }
+  const action = msg.type === 'createProfile' ? 'create' : msg.type === 'updateProfile' ? 'update' : 'delete';
+  send({ type: 'profileDone', action, id: profile.id, ...(ref !== undefined && { ref }) });
+  micSettingsChanged();
 }
 
 function selectModel(id: string) {
@@ -267,13 +365,15 @@ wss.on('connection', (ws, req) => {
   const send = (msg: ServerMessage) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
-  const session = new Session({ send, transcriber, config });
+  const session = new Session({ send, transcriber, config, vadFor: micVad });
   clients.add(send);
   sessions.add(session);
   send(modelsMessage());
   send({ ...statusMessage(), detector: session.detector });
   send(tuningMessage());
   send({ type: 'mics', max: config.maxMics });
+  send(micSettingsMessage());
+  const deviceProfiles = new Map<number, string | null>(); // the profile each of this page's devices had (followDevices)
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
@@ -303,10 +403,17 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'reset') session.reset();
     else if (msg.type === 'resume') session.resume(msg, [...sessions]);
     else if (msg.type === 'options') session.setOptions(msg);
-    else if (msg.type === 'devices') session.setDevices(msg.mics);
+    else if (msg.type === 'devices') {
+      const before = session.devices;
+      session.setDevices(msg.mics);
+      followDevices(deviceProfiles, before, session.devices);
+    }
     else if (msg.type === 'select') selectModel(msg.id);
     else if (msg.type === 'install') install(msg.id);
     else if (msg.type === 'tuning') updateTuning(msg);
+    else if (msg.type === 'micMode') setMicMode(msg.mode);
+    else if (msg.type === 'assign') assignProfile(msg.mic, msg.profile);
+    else if (msg.type === 'createProfile' || msg.type === 'updateProfile' || msg.type === 'deleteProfile') changeProfile(send, msg);
   });
 
   ws.on('close', () => {

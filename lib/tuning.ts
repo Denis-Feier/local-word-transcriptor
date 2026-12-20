@@ -1,6 +1,6 @@
 // Speech-detection settings that can be changed live from the page's Settings panel.
 // The ranges here are the single source of truth: the page builds its sliders from them.
-import type { Config, Tuning, TuningKey, TuningRange, TuningRanges } from '../types/config.ts';
+import type { Config, MicTuning, MicTuningKey, Tuning, TuningKey, TuningRange, TuningRanges, VadConfig } from '../types/config.ts';
 
 export const TUNING = {
   vadThreshold: { min: 0.1, max: 0.9, step: 0.05 },
@@ -40,3 +40,31 @@ export function applyTuning(config: Config, t: Partial<Tuning>) {
   if (t.partialEverySec !== undefined) config.partialEverySec = t.partialEverySec;
   if (t.crosstalkDb !== undefined) config.crosstalkDb = t.crosstalkDb;
 }
+
+/** The settings a mic can have of its own (a profile's); live text refresh and mic separation stay the room's. */
+export const MIC_TUNING_KEYS: readonly MicTuningKey[] = ['vadThreshold', 'silenceMs', 'minSpeechMs', 'maxSegmentSec'];
+
+/** The room's settings that a mic without a profile uses. */
+export const micTuningFrom = (config: Config): MicTuning => ({
+  vadThreshold: config.vad.sileroThreshold,
+  silenceMs: config.vad.silenceMs,
+  minSpeechMs: config.vad.minSpeechMs,
+  maxSegmentSec: config.vad.maxSegmentSec,
+});
+
+/** `base` with the given values that are in range, clamped and snapped as sanitizeTuning() does; the rest are dropped. */
+export function sanitizeMicTuning(values: Record<string, unknown> | undefined, base: MicTuning): MicTuning {
+  const clean = sanitizeTuning(values ?? {});
+  const out = { ...base };
+  for (const key of MIC_TUNING_KEYS) if (clean[key] !== undefined) out[key] = clean[key];
+  return out;
+}
+
+/** The voice-detection settings of a mic with these settings of its own. */
+export const vadWith = (vad: VadConfig, t: MicTuning): VadConfig => ({
+  ...vad,
+  sileroThreshold: t.vadThreshold,
+  silenceMs: t.silenceMs,
+  minSpeechMs: t.minSpeechMs,
+  maxSegmentSec: t.maxSegmentSec,
+});

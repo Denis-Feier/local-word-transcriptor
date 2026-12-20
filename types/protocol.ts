@@ -4,7 +4,8 @@
 //
 // Binary frames (page → server): Float32 PCM at 16 kHz. On /ws?mics each frame starts with a Uint32 mic count, then
 // each mic's samples in turn, all from the same moment; other clients (test/stream-wav.ts) send plain mono audio.
-import type { Tuning, TuningPatch, TuningRanges } from './config.ts';
+import type { MicMode, MicTuning, Tuning, TuningPatch, TuningRanges } from './config.ts';
+import type { Profile, ProfileRefusalCode } from './profile.ts';
 import type { EngineKind, Tier } from './model.ts';
 import type { TranscriberStatus } from './engine.ts';
 import type { DetectorName } from './audio.ts';
@@ -127,6 +128,34 @@ export interface ServerOptionsMessage {
   saveAudio: boolean;
 }
 
+/**
+ * The per-mic settings, sent on connect and to every window after any change: the mode, each mic slot's profile (null:
+ * the room's settings) and every saved profile.
+ */
+export interface MicSettingsMessage {
+  type: 'micSettings';
+  mode: MicMode;
+  /** One entry per mic slot (MAX_MICS), Mic 1 first. */
+  assign: (string | null)[];
+  profiles: Profile[];
+}
+
+/** To the window that asked: its change to the profiles was made. `id` is the profile's (a new one's too). */
+export interface ProfileDoneMessage {
+  type: 'profileDone';
+  action: 'create' | 'update' | 'delete';
+  id: string;
+  ref?: string;
+}
+
+/** To the window that asked: its change to the profiles was refused, and nothing changed. */
+export interface ProfileRefusedMessage {
+  type: 'profileRefused';
+  code: ProfileRefusalCode;
+  message: string;
+  ref?: string;
+}
+
 export type ServerMessage =
   | ModelsMessage
   | StatusMessage
@@ -139,7 +168,10 @@ export type ServerMessage =
   | FinalMessage
   | FileMessage
   | BehindMessage
-  | ServerOptionsMessage;
+  | ServerOptionsMessage
+  | MicSettingsMessage
+  | ProfileDoneMessage
+  | ProfileRefusedMessage;
 
 // ---------- page → server ----------
 
@@ -164,8 +196,9 @@ export interface ResumeMessage {
  * Which device each mic holds now, Mic 1 first: a number per device, the page's own, the same for as long as the page
  * lives (no device id leaves the browser). Sent before the first audio of every capture. The server keeps each mic's
  * noise level by it (Session.setDevices): when a mic is taken out, the mics after it move up and keep their levels,
- * and a device chosen where another one was does not start with that one's. A client that does not send it (the
- * tests' players, `stream-wav.ts`) has its levels kept by position, and so has one whose list is none (not whole
+ * and a device chosen where another one was does not start with that one's. A mic's profile (micSettings' assign)
+ * follows its device the same way (server.ts followDevices). A client that does not send it (the tests' players,
+ * `stream-wav.ts`) has its levels and profiles kept by position, and so has one whose list is none (not whole
  * numbers from 0, or a device twice), from that list until its next good one. After a reconnect the page sends the
  * audio it kept meanwhile capture by capture, each after its own list.
  */
@@ -203,6 +236,46 @@ export interface TuningChangeMessage {
   reset?: boolean;
 }
 
+/** Same settings for every mic, or each mic its own. */
+export interface MicModeMessage {
+  type: 'micMode';
+  mode: MicMode;
+}
+
+/** Give mic slot `mic` (0 = Mic 1) a profile, or the room's settings (null). */
+export interface AssignMessage {
+  type: 'assign';
+  mic: number;
+  profile: string | null;
+}
+
+/**
+ * Save a new profile under a unique name. Settings left out are the room's at that moment. `ref` comes back on the
+ * answer (profileDone or profileRefused), so the window can tell its own.
+ */
+export interface CreateProfileMessage {
+  type: 'createProfile';
+  name: string;
+  tuning?: Partial<MicTuning>;
+  ref?: string;
+}
+
+/** Rename a profile, or change its settings; mics that use it follow at once. */
+export interface UpdateProfileMessage {
+  type: 'updateProfile';
+  id: string;
+  name?: string;
+  tuning?: Partial<MicTuning>;
+  ref?: string;
+}
+
+/** Delete a profile; mics that used it go back to the room's settings. */
+export interface DeleteProfileMessage {
+  type: 'deleteProfile';
+  id: string;
+  ref?: string;
+}
+
 export type ClientMessage =
   | ClientOptionsMessage
   | ResumeMessage
@@ -211,7 +284,12 @@ export type ClientMessage =
   | ResetMessage
   | SelectMessage
   | InstallMessage
-  | TuningChangeMessage;
+  | TuningChangeMessage
+  | MicModeMessage
+  | AssignMessage
+  | CreateProfileMessage
+  | UpdateProfileMessage
+  | DeleteProfileMessage;
 
 // ---------- shared by the server and the page ----------
 

@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Segmenter } from './segmenter.ts';
-import { createDetector, FRAME } from './vad.ts';
+import { createDetector, FRAME, vadPool } from './vad.ts';
 import { CrosstalkGate, noiseFloor } from './crosstalk.ts';
 import { resultToText, contextTail } from './text.ts';
 import { SteadyText } from './steady.ts';
 import { sharedWords, comparedWords, words } from './wer.ts';
 import { WavWriter, concatFloat32, SAMPLE_RATE } from './wav.ts';
 import { spokenOrder } from '../web/order.ts';
-import type { Config } from '../types/config.ts';
+import type { Config, VadConfig } from '../types/config.ts';
 import type { ServerMessage } from '../types/protocol.ts';
 import type { CurrentSegment, Frame, NoiseFloor, Segment } from '../types/audio.ts';
 import type { SessionStream, StreamOptions, TimedResult, TranscribeOptions, TranscribeResult } from '../types/engine.ts';
@@ -209,11 +209,15 @@ export class Session {
   done: Sentence[];
   behindSec: number;
   closed: boolean;
+  /** A mic's voice-detection settings, read on every use: its profile's, or the room's (config.vad). */
+  vadFor: (mic: number) => VadConfig;
 
-  constructor({ send, transcriber, config }: { send: (msg: ServerMessage) => void; transcriber: TranscriberLike; config: Config }) {
+  /** vadFor: each mic's settings when mics can have their own (per-mic profiles); without it every mic has config.vad. */
+  constructor({ send, transcriber, config, vadFor }: { send: (msg: ServerMessage) => void; transcriber: TranscriberLike; config: Config; vadFor?: (mic: number) => VadConfig }) {
     this.send = send;
     this.transcriber = transcriber;
     this.config = config;
+    this.vadFor = vadFor ?? (() => this.config.vad);
     this.transcript = '';
     this.finalized = new Set();
     this.finalsPending = 0;
@@ -278,13 +282,20 @@ export class Session {
     this.#checkBehind();
   }
 
-  /** Speech-detection settings changed in the Settings panel: apply them without restarting. */
+  /**
+   * Speech-detection settings changed (the Settings panel, a mic's profile): apply them without restarting. A spare
+   * voice detector whose threshold no mic is set to any more would never be handed out again, so it is let go (#4);
+   * every session reads the same settings, so any of them can say which thresholds are still wanted.
+   */
   retune() {
-    for (const { segmenter } of this.mics) {
-      segmenter.setTiming(this.config.vad);
-      segmenter.detector.setThreshold?.(this.config.vad.sileroThreshold);
+    for (const { mic, segmenter } of this.mics) {
+      const vad = this.vadFor(mic);
+      segmenter.setTiming(vad);
+      segmenter.detector.setThreshold?.(vad.sileroThreshold);
     }
     this.gate?.setMargin(this.config.crosstalkDb);
+    const slots = Array.from({ length: Math.max(this.config.maxMics, this.mics.length) }, (_, mic) => this.vadFor(mic).sileroThreshold);
+    vadPool.keep(this.config.vad.sileroModel, [this.config.vad.sileroThreshold, ...slots]);
   }
 
   /**
@@ -434,9 +445,10 @@ export class Session {
       this.send({ type: 'final', mic, id, text: '' });
       this.#settle(); // a sentence on another mic may have been waiting for this one
     };
+    const vad = this.vadFor(mic);
     ch.segmenter = new Segmenter({
-      ...this.config.vad,
-      detector: createDetector(this.config.vad),
+      ...vad,
+      detector: createDetector(vad),
       startFrame,
       leftover,
       newId: () => this.nextId++,

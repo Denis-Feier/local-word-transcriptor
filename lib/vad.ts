@@ -64,8 +64,9 @@ function exposeGc(): () => void {
  * buffer) that V8 does not see, and sherpa-onnx cannot free one: a dropped detector stays until V8 happens to
  * collect it, and 300 of them took the server from 70 to 1,007 MB first. So a mic that goes away (connection closed,
  * mics changed) gives its detector back, reset() to a fresh state, and the next mic gets it. sherpa-onnx cannot change
- * a detector's threshold either, and the threshold is one setting for every mic, so spares with another threshold are
- * dropped when a detector is asked for, as are spares beyond `maxIdle`; whatever is dropped is collected at once.
+ * a detector's threshold either, and each mic can have its own (per-mic profiles), so a spare goes only to a mic with
+ * its threshold. Spares beyond `maxIdle` are dropped, oldest first, and so are spares whose threshold no mic is set to
+ * any more (keep(), after the settings change); whatever is dropped is collected at once.
  */
 type IdleDetector<V> = { model: string; threshold: number; vad: V };
 
@@ -87,14 +88,19 @@ export class VadPool<V extends { reset(): void } = Vad> {
     this.dropped = 0;
   }
 
-  /** A detector with this threshold: the one given back last, or a new one. */
+  /** A detector with this threshold: the spare with it given back last, or a new one. */
   acquire(model: string, threshold: number) {
-    this.#drop((d) => d.model !== model || d.threshold !== threshold);
-    const spare = this.idle.pop();
-    if (spare) return spare.vad;
+    const at = this.idle.findLastIndex((d) => d.model === model && d.threshold === threshold);
+    if (at >= 0) return this.idle.splice(at, 1)[0].vad;
     const vad = this.create(model, threshold);
     this.created++;
     return vad;
+  }
+
+  /** Drop the spares with a threshold no mic is set to any more: they would never be handed out again. */
+  keep(model: string, thresholds: Iterable<number>) {
+    const wanted = new Set(thresholds);
+    this.#drop((d) => d.model !== model || !wanted.has(d.threshold));
   }
 
   /** Take a detector back. reset() makes it as good as new and frees the speech it was holding. */

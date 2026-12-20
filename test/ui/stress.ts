@@ -569,7 +569,7 @@ async function net() {
   const m = meeting(v, { minutes: SCRIPTS.soak });
   const period = speakFor(m);
   const dir = scratch('net');
-  const env = { PORT: String(await freePort()), TRANSCRIPTS_DIR: path.join(dir, 'transcripts'), SETTINGS_FILE: path.join(dir, 'settings.json') };
+  const env = { PORT: String(await freePort()), TRANSCRIPTS_DIR: path.join(dir, 'transcripts'), SETTINGS_FILE: path.join(dir, 'settings.json'), PROFILES_FILE: path.join(dir, 'profiles.json') };
   // [minute, outage in seconds]; the last full-length one is longer than the page's 5-minute buffer (NET-02).
   const plan = short ? [[2, 5], [4, 30]] : [[10, 5], [25, 60], [40, 240], [58, 420]];
   // [minute, seconds frozen] (NET-03, D6): the server stops answering and keeps its connection open, as a server whose

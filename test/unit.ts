@@ -11,10 +11,11 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { normalize, resultToText, contextTail } from '../lib/text.ts';
 import { wordErrorRate, sharedWords } from '../lib/wer.ts';
-import { TUNING, sanitizeTuning, applyTuning, tuningFrom } from '../lib/tuning.ts';
+import { TUNING, sanitizeTuning, applyTuning, tuningFrom, micTuningFrom, sanitizeMicTuning, vadWith, MIC_TUNING_KEYS } from '../lib/tuning.ts';
+import { MAX_NAME, MAX_PROFILES, ProfileRefusal, ProfileStore, cleanName, nameKey } from '../lib/profiles.ts';
 import { encodeWav, decodeWav, WavWriter } from '../lib/wav.ts';
 import { Segmenter } from '../lib/segmenter.ts';
-import { EnergyDetector, SileroDetector, VadPool, createDetector } from '../lib/vad.ts';
+import { EnergyDetector, SileroDetector, VadPool, createDetector, vadPool } from '../lib/vad.ts';
 import { autoMarks, calibrate, renderReport as renderCalibration, choose, decide, fewerChanges, fewestShortMissedOf, linesPerMark, parseMarks, percentile, rank, replay, score, toLabels, toldLanguage } from '../lib/calibrate.ts';
 import type { Transcribe } from '../lib/calibrate.ts';
 import { calibrationScript } from '../lib/calibration-script.ts';
@@ -53,6 +54,7 @@ import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
 import type { Detector } from '../types/audio.ts';
 import type { GridPoint, LanguageReport, Mark } from '../types/calibration.ts';
+import type { Config, VadConfig } from '../types/config.ts';
 
 const t = suite('unit');
 
@@ -82,6 +84,97 @@ applyTuning(cfg, { vadThreshold: 0.35, silenceMs: 1200, minSpeechMs: 300, maxSeg
 const back = tuningFrom(cfg);
 t.check('UNIT-TUNE-02', 'every setting round-trips through the config', back.vadThreshold === 0.35 && back.silenceMs === 1200 && back.minSpeechMs === 300 && back.maxSegmentSec === 12 && back.partialEverySec === 1 && back.crosstalkDb === 5, JSON.stringify(back));
 t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Object.keys(tuningFrom(config)).every((k) => TUNING[k]));
+
+// ---------- per-mic profiles (lib/profiles.ts): named settings saved in profiles.json ----------
+{
+  const room = micTuningFrom(config);
+  const dir = scratch('profiles');
+  const file = path.join(dir, 'profiles.json');
+  let clock = Date.parse('2026-12-19T10:00:00Z');
+  let ids = 0;
+  const opts = { now: () => new Date((clock += 1000)), newId: () => `p${++ids}` };
+  const refused = (fn: () => unknown) => {
+    try {
+      fn();
+      return null;
+    } catch (err: any) {
+      return err instanceof ProfileRefusal ? err.code : `threw ${err.message}`;
+    }
+  };
+
+  // UNIT-PROF-01: the settings a mic can have of its own, filled in and kept in range.
+  const filled = sanitizeMicTuning({ silenceMs: 1234, vadThreshold: 2, crosstalkDb: 5, partialEverySec: 1, junk: 'x' }, room);
+  const vad = vadWith(config.vad, { vadThreshold: 0.35, silenceMs: 1100, minSpeechMs: 150, maxSegmentSec: 12 });
+  t.check('UNIT-PROF-01', 'a mic\'s own settings: the four speech-detection values, clamped and snapped as the sliders are, the rest the room\'s; live text refresh and mic separation are never a mic\'s; vadWith() changes only those four in the detector\'s settings',
+    MIC_TUNING_KEYS.join() === 'vadThreshold,silenceMs,minSpeechMs,maxSegmentSec' && Object.keys(filled).sort().join() === [...MIC_TUNING_KEYS].sort().join()
+      && filled.silenceMs === 1200 && filled.vadThreshold === TUNING.vadThreshold.max && filled.minSpeechMs === room.minSpeechMs && filled.maxSegmentSec === room.maxSegmentSec
+      && vad.sileroThreshold === 0.35 && vad.silenceMs === 1100 && vad.minSpeechMs === 150 && vad.maxSegmentSec === 12 && vad.preRollMs === config.vad.preRollMs && vad.engine === config.vad.engine,
+    `${JSON.stringify(filled)}; detector ${JSON.stringify({ t: vad.sileroThreshold, pause: vad.silenceMs, min: vad.minSpeechMs, max: vad.maxSegmentSec })}`);
+
+  // UNIT-PROF-02: names are unique, whatever their letter case, diacritics and spaces.
+  const store = new ProfileStore(file, room, opts);
+  const ana = store.create({ name: '  Ana   Pop ', tuning: { silenceMs: 1100 } }, room);
+  const clashes = ['ana pop', 'ANA POP', 'Ană Pop', 'Ana\tPop'].map((name) => refused(() => store.create({ name }, room)));
+  const stefan = store.create({ name: 'Ștefan' }, room);
+  const others = [
+    refused(() => store.create({ name: 'Stefan' }, room)),
+    refused(() => store.create({ name: '   ' }, room)),
+    refused(() => store.create({ name: 'x'.repeat(MAX_NAME + 1) }, room)),
+    refused(() => store.update(stefan.id, { name: 'ana pop' })),
+  ];
+  const recased = store.update(stefan.id, { name: 'ȘTEFAN' }); // its own name in other letters: allowed
+  t.check('UNIT-PROF-02', 'names: spaces tidied, unique ignoring letter case, diacritics and spaces (ana pop, ANA POP, Ană Pop, a tab, Stefan for Ștefan refused); an empty or too long name refused; renaming to another\'s name refused, to its own in other letters allowed',
+    ana.name === 'Ana Pop' && clashes.every((c) => c === 'name-taken') && others.join() === 'name-taken,name-empty,name-too-long,name-taken' && recased.name === 'ȘTEFAN'
+      && nameKey('Ștefan  ') === nameKey('stefan') && cleanName('a\u0007b') === 'a b' && store.list().length === 2,
+    `clashes ${clashes.join(', ')}; others ${others.join(', ')}; renamed to ${recased.name}`);
+
+  // UNIT-PROF-03: create, change and delete are written at once and read back by a new store.
+  const made = store.list().find((p) => p.id === ana.id);
+  const changed = store.update(ana.id, { tuning: { vadThreshold: 0.33, maxSegmentSec: 99 } });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const reread = new ProfileStore(file, room, opts);
+  const both = JSON.stringify(store.list());
+  const gone = store.remove(stefan.id);
+  const after = new ProfileStore(file, room, opts).list();
+  const missing = [refused(() => store.update('nope', { name: 'x' })), refused(() => store.remove('nope'))];
+  t.check('UNIT-PROF-03', 'a profile starts from the room\'s settings with the values given; a change keeps the rest of its settings and its id, and moves `updated`; each change is in profiles.json at once and a new store reads the same; delete removes it; an unknown id is refused',
+    made?.tuning.silenceMs === 1100 && made?.tuning.vadThreshold === room.vadThreshold && changed.tuning.silenceMs === 1100 && changed.tuning.vadThreshold === 0.35 && changed.tuning.maxSegmentSec === TUNING.maxSegmentSec.max
+      && changed.id === ana.id && changed.created === ana.created && changed.updated > ana.updated
+      && saved.version === 1 && saved.profiles.length === 2 && JSON.stringify(reread.list()) === both
+      && gone.id === stefan.id && after.length === 1 && after[0].id === ana.id && missing.join() === 'not-found,not-found',
+    `${JSON.stringify(changed.tuning)}; file ${saved.profiles.map((p) => p.name).join(', ')}; after delete ${after.map((p) => p.name).join(', ')}`);
+
+  // UNIT-PROF-04: a file edited by hand, an unreadable one, one that cannot be written, and the limit.
+  const hand = path.join(dir, 'hand.json');
+  fs.writeFileSync(hand, JSON.stringify({ version: 1, profiles: [
+    { id: 'a', name: 'Maria', tuning: { vadThreshold: 7, silenceMs: 900 } },
+    { id: 'b', name: 'maria ' }, // the same name: left out
+    { name: 'No id' },
+    { id: 'c', name: '' },
+    { id: 'a', name: 'Same id' },
+    { id: 'd', name: 'Ion', tuning: 'none' },
+  ] }));
+  const handStore = new ProfileStore(hand, room, opts);
+  const loaded = handStore.list();
+  const broken = path.join(dir, 'broken.json');
+  fs.writeFileSync(broken, '{ not json');
+  const brokenStore = new ProfileStore(broken, room, opts);
+  const why = brokenStore.loadError;
+  brokenStore.create({ name: 'Nou' }, room); // the first change keeps the unreadable file beside the new one
+  const keptBroken = fs.readFileSync(`${broken}.unreadable`, 'utf8') === '{ not json' && JSON.parse(fs.readFileSync(broken, 'utf8')).profiles.length === 1;
+  const blocked = new ProfileStore(path.join(dir, 'dir-in-the-way'), room, opts);
+  fs.mkdirSync(path.join(dir, 'dir-in-the-way')); // the file's name is taken by a folder: writing it fails
+  const notSaved = refused(() => blocked.create({ name: 'Ana' }, room));
+  const full = new ProfileStore(path.join(dir, 'full.json'), room, opts);
+  for (let i = 0; i < MAX_PROFILES; i++) full.create({ name: `P${i}` }, room);
+  const tooMany = refused(() => full.create({ name: 'one more' }, room));
+  t.check('UNIT-PROF-04', 'a hand-edited file: entries without an id or a name, or repeating a name or an id, are left out, values brought in range; an unreadable file is no profiles and says why, and the first change keeps a copy of it; a write that fails is refused and changes nothing; at most 100 profiles',
+    loaded.map((p) => p.name).join() === 'Maria,Ion' && loaded[0].tuning.vadThreshold === TUNING.vadThreshold.max && loaded[0].tuning.silenceMs === 900 && loaded[1].tuning.silenceMs === room.silenceMs
+      && Boolean(why) && keptBroken && brokenStore.loadError === null && notSaved === 'not-saved' && blocked.list().length === 0
+      && tooMany === 'too-many' && full.list().length === MAX_PROFILES && !fs.readdirSync(dir).some((f) => f.endsWith('.tmp')),
+    `loaded ${loaded.map((p) => p.name).join(', ')}; unreadable: ${why}, ${keptBroken ? 'kept as .unreadable at the first change' : 'not kept'}; write blocked: ${notSaved}; 101st: ${tooMany}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
 
 // ---------- how many mics (MAX_MICS) ----------
 // The page has four mic colours and room for four rows, so four is the default and the most; lib/config.ts reads the
@@ -1950,7 +2043,7 @@ if (!silero) {
   // Session with a stand-in model: same words on both mics -> one copy; different words -> both.
   // text(n, seg): what the model "hears" in the n-th sentence, seg = { mic, start, end }. mics(sec): how many mics are
   // chosen at that moment (2 when m2 is given, more with `more`: the signals of mics 3…).
-  const run = async (m1: Float32Array, m2: Float32Array | null, text: (n: number, seg: any) => string, { margin = 30, saveAudio = false, more = [], mics = () => 2 + more.length }: { margin?: number, saveAudio?: boolean, more?: Float32Array[], mics?: (sec: number) => number } = {}) => {
+  const run = async (m1: Float32Array, m2: Float32Array | null, text: (n: number, seg: any) => string, { margin = 30, saveAudio = false, more = [], mics = () => 2 + more.length, vadFor }: { margin?: number, saveAudio?: boolean, more?: Float32Array[], mics?: (sec: number) => number, vadFor?: (conf: Config) => (mic: number) => VadConfig } = {}) => {
     const sent: any[] = [];
     const out = scratch('session');
     const conf = { ...structuredClone(config), transcriptsDir: out, crosstalkDb: margin };
@@ -1958,7 +2051,7 @@ if (!silero) {
     let session: Session | null = null;
     const stub = { supportsPrompt: false, avgMs: 10, busy: false, tryTranscribe: () => null,
       transcribe: async () => ({ text: text(++calls, [...(session as Session).transcribing.values()].at(-1)), model: 'stub', ms: 1 }) }; // called once the session exists
-    session = new Session({ send: (m) => sent.push(m), transcriber: stub, config: conf });
+    session = new Session({ send: (m) => sent.push(m), transcriber: stub, config: conf, ...(vadFor && { vadFor: vadFor(conf) }) });
     session.setOptions({ saveAudio });
     const signals = [m1, m2, ...more];
     const n = Math.min(...signals.map((m) => m?.length ?? Infinity));
@@ -2000,6 +2093,41 @@ if (!silero) {
     s.files.filter((f) => /-mic[12]\.wav$/.test(f)).length === 2 && /^\[\d\d:\d\d\] Mic [12]: /m.test(s.text)
       && one.files.some((f) => /\d\.wav$/.test(f)) && /^\[\d\d:\d\d\] o propoziție/m.test(one.text),
     `${s.files.join(', ')} | ${one.files.join(', ')}`);
+
+  // UNIT-MICSET-01: each mic its own pause (per-mic profiles). Both people say two sentences 1 s apart, A then B, one
+  // after the other (A's own sentence has a 1.7 s pause too); the mic whose profile waits 3 s before a sentence ends
+  // makes one line of it all, the other mic keeps the room's 0.7 s and its three lines, as with shared settings. The
+  // gate counts a soft restart as part of the pause, so a pause of 1.5 s does not yet join them here.
+  const said = concat(A, silence(1), B);
+  const both = twoMics(lead(concat(said, silence(2 + said.length / SR))), concat(silence(3.5 + said.length / SR), said, silence(1)), { bleedDb: 12 });
+  const longPauseOn = (who: number) => (conf: Config) => {
+    const own = vadWith(conf.vad, { ...micTuningFrom(conf), silenceMs: 3000 });
+    return (mic: number) => (mic === who ? own : conf.vad);
+  };
+  const perMic = (r: Awaited<ReturnType<typeof run>>) => [0, 1].map((mic) => r.finals.filter((f) => f.mic === mic).length);
+  const sharedLines = perMic(await run(...both, (n) => `fraza${n} numărul${n} unu`, { margin: config.crosstalkDb }));
+  const onMic1 = perMic(await run(...both, (n) => `fraza${n} numărul${n} unu`, { margin: config.crosstalkDb, vadFor: longPauseOn(0) }));
+  const onMic2 = perMic(await run(...both, (n) => `fraza${n} numărul${n} unu`, { margin: config.crosstalkDb, vadFor: longPauseOn(1) }));
+  t.check('UNIT-MICSET-01', 'each mic its own pause: the mic whose profile waits 3 s makes one line of its person\'s two sentences, the other mic keeps the room\'s 0.7 s and its three lines, as with shared settings; the profile on the other mic swaps them',
+    sharedLines.join() === '3,3' && onMic1.join() === '1,3' && onMic2.join() === '3,1',
+    `lines per mic: shared ${sharedLines.join('/')}, 3 s pause on mic 1 ${onMic1.join('/')}, on mic 2 ${onMic2.join('/')}`);
+
+  // UNIT-MICSET-03: the cross-mic copy check when the mics cut sentences differently. Only Mic 1's person talks (the two
+  // sentences above); Mic 2 hears them 6 dB down, and a 30 dB margin lets that through the gate, as in UNIT-SESS-01. The
+  // stand-in model writes the words said in a line's time, so a line on Mic 2 has the same words as Mic 1's line or
+  // lines over it, cut elsewhere. With the 3 s pause on either mic, one mic has one long line and the other pieces.
+  const bySpan = (() => {
+    const at: { w: string; t: number }[] = [];
+    for (let k = 0, t = 1.6; t < 1.5 + said.length / SR; k++, t += 0.4) at.push({ w: `vorba${String.fromCharCode(97 + (k % 26))}${String.fromCharCode(97 + Math.floor(k / 26))}`, t });
+    return (_n: number, seg: { start: number; end: number }) => at.filter(({ t }) => t >= seg.start && t < seg.end).map(({ w }) => w).join(' ') || 'vorbazz';
+  })();
+  const echo = twoMics(lead(concat(said, silence(1))), silence(2.5 + said.length / SR), { bleedDb: 6 });
+  const echoes: number[][] = [];
+  for (const who of [null, 0, 1]) echoes.push(perMic(await run(...echo, bySpan, who === null ? {} : { vadFor: longPauseOn(who) })));
+  const [echoShared, echoOn1, echoOn2] = echoes;
+  t.check('UNIT-MICSET-03', 'the copy check when the mics cut sentences differently: only Mic 1\'s person talks, loud on Mic 2 too; with the 3 s pause on Mic 1 (one long line, Mic 2 in pieces) or on Mic 2 (Mic 1 in pieces, one long copy on Mic 2), every line stays on Mic 1 and none on Mic 2, as with shared settings',
+    echoShared[0] > 0 && echoShared[1] === 0 && echoOn1[0] === 1 && echoOn1[1] === 0 && echoOn2[0] === echoShared[0] && echoOn2[1] === 0,
+    `lines on Mic 1/Mic 2: shared ${echoShared.join('/')}, 3 s pause on Mic 1 ${echoOn1.join('/')}, on Mic 2 ${echoOn2.join('/')}`);
 
   // Issue #3. On some sounds the far mic hears the other person only ~6 dB less clearly, so a stretch of their speech
   // gets through the gate there; the model writes it as other words, so the duplicate check cannot catch it.
@@ -2427,13 +2555,16 @@ pool.release(p1, 'm', 0.5);
 pool.release(p2, 'm', 0.5);
 const reused = pool.acquire('m', 0.5) === p2 && pool.acquire('m', 0.5) === p1 && pool.created === 2 && p1.resets === 1;
 [p1, p2].forEach((p) => pool.release(p, 'm', 0.5));
-const p3 = pool.acquire('m', 0.3); // the threshold changed: the 0.5 spares will not be wanted again
-const switched = p3.threshold === 0.3 && pool.idle.length === 0 && pool.dropped === 2 && collections === 1;
+const p3 = pool.acquire('m', 0.3); // another threshold: a mic set to 0.3 (its profile's, or the slider moved)
+const spared = p3.threshold === 0.3 && pool.idle.length === 2 && pool.dropped === 0 && pool.acquire('m', 0.5) === p2; // the 0.5 spares wait for a mic set to 0.5
+pool.release(p2, 'm', 0.5);
+pool.keep('m', [0.3]); // no mic is set to 0.5 any more (Session.retune says so): they would never be handed out again
+const switched = pool.idle.length === 0 && pool.dropped === 2 && collections === 1;
 const six = Array.from({ length: 6 }, () => pool.acquire('m', 0.3));
 six.forEach((p) => pool.release(p, 'm', 0.3));
 const capped = pool.idle.length === 4 && pool.dropped === 4 && pool.idle.every((d, i) => d.vad === six[i + 2]);
-t.check('UNIT-VAD-01', 'detector pool: a detector given back is reset and handed out again; spares with another threshold, or beyond 4, are dropped and collected',
-  reused && switched && capped, `reused ${reused}, threshold change ${switched}, at most 4 spares ${capped}; ${pool.created} made, ${pool.dropped} dropped, ${collections} collections`);
+t.check('UNIT-VAD-01', 'detector pool: a detector given back is reset and handed out again, only to a mic with its threshold; spares of another threshold stay until no mic is set to it (keep()), and spares beyond 4 go; what goes is collected',
+  reused && spared && switched && capped, `reused ${reused}, another threshold's spares kept ${spared}, dropped once no mic wants them ${switched}, at most 4 spares ${capped}; ${pool.created} made, ${pool.dropped} dropped, ${collections} collections`);
 
 /** Counts the Silero detectors sherpa-onnx makes while it is in place, and how many of them are still in memory. */
 const sherpa = createRequire(import.meta.url)('sherpa-onnx-node');
@@ -2553,6 +2684,37 @@ if (!silero) {
   t.check('UNIT-VAD-05', 'a closed session gives its detectors back and ignores audio sent after: the WAVs keep the recording',
     given && !thrown && before.length === 2 && before.every((s) => s === 2) && after.join() === before.join(),
     `detectors ${given ? 'given back' : 'kept'}; ${thrown ? `audio after close threw ${thrown.message}; ` : ''}WAVs ${before.map((s) => `${s} s`).join(', ')} at close, ${after.map((s) => `${s} s`).join(', ')} after 1 s more audio`);
+
+  // UNIT-MICSET-02: each mic its own threshold (per-mic profiles): mic 1 at 0.35, mic 2 at 0.6.
+  {
+    const confM = { ...structuredClone(config), transcriptsDir: scratch('micset') };
+    let thresholds = [0.35, 0.6];
+    const vadFor = (mic: number) => ({ ...confM.vad, sileroThreshold: thresholds[mic] ?? confM.vad.sileroThreshold });
+    const set = (sess: Session) => sess.mics.map(({ segmenter: { detector } }) => `${(detector as SileroDetector).threshold}/${((detector as SileroDetector).vad as Vad).config.sileroVad.threshold}`).join(' ');
+    vadPool.keep(confM.vad.sileroModel, thresholds); // start without the spares other tests left
+    const counter = vadCounter();
+    const sess = new Session({ send: () => {}, transcriber: stub, config: confM, vadFor });
+    stream(sess, talk, 0, 0.4);
+    const own = set(sess);
+    const made = counter.made;
+    for (let k = 0; k < 20; k++) stream(sess, talk, 0.4 + 0.1 * k, 0.5 + 0.1 * k, k % 2 ? 2 : 1); // 20 changes, ending on two mics
+    const byChanges = counter.made - made;
+    const mic2 = (sess.mics[1].segmenter.detector as SileroDetector).vad;
+    thresholds = [0.4, 0.6]; // mic 1's profile changed
+    sess.retune();
+    const retuned = set(sess);
+    const sameMic2 = (sess.mics[1].segmenter.detector as SileroDetector).vad === mic2;
+    const oldGone = !vadPool.idle.some((d) => d.threshold === 0.35);
+    stream(sess, talk, 2.4, 2.5, 1); // one mic: both detectors given back, mic 1's taken again
+    sess.retune();
+    const mic2Spare = vadPool.idle.some((d) => d.threshold === 0.6);
+    sess.close();
+    counter.restore();
+    fs.rmSync(confM.transcriptsDir, { recursive: true, force: true });
+    t.check('UNIT-MICSET-02', 'each mic its own threshold: each detector has its mic\'s (0.35 and 0.6, in sherpa-onnx too); 20 mic changes with the two thresholds make no new detector; mic 1\'s profile changed: mic 1 gets 0.4, mic 2 keeps its detector, the 0.35 spare goes and the spare at mic 2\'s 0.6 stays',
+      own === '0.35/0.35 0.6/0.6' && byChanges === 0 && retuned === '0.4/0.4 0.6/0.6' && sameMic2 && oldGone && mic2Spare,
+      `thresholds ${own}, then ${retuned}; ${byChanges} detectors made by 20 mic changes (10 before: each change back to two mics dropped the spare of the other threshold); mic 2 ${sameMic2 ? 'kept' : 'changed'} its detector; 0.35 spare ${oldGone ? 'gone' : 'still kept'}; 0.6 spare ${mic2Spare ? 'kept' : 'gone'}`);
+  }
 }
 
 // ---------- the benchmark suite (scripts/benchmark-suite.ts): its scores, audio, plan and a whole run on a stand-in ----------

@@ -48,6 +48,8 @@ export interface Config {
   inDocker: boolean;
   transcriptsDir: string;
   settingsFile: string;
+  /** The saved per-mic profiles (`profiles.json`; PROFILES_FILE): names and speech-detection settings, no audio. */
+  profilesFile: string;
   /** Where the reading screens' recordings and marks are saved (POST /calibrate/recording, #83). */
   calibrationDir: string;
   defaultModel: string;
@@ -85,8 +87,24 @@ export type TuningRanges = Record<TuningKey, TuningRange>;
 /** What the page sends when a slider moves, and what sanitizeTuning() accepts: unknown keys and non-numbers are dropped. */
 export type TuningPatch = Partial<Tuning>;
 
+/** The four live settings a mic can have of its own (a profile's settings); the rest stay the room's. */
+export type MicTuningKey = 'vadThreshold' | 'silenceMs' | 'minSpeechMs' | 'maxSegmentSec';
+
+/** One mic's speech-detection settings: a profile's, or the room's for a mic without one. */
+export type MicTuning = Record<MicTuningKey, number>;
+
+/**
+ * 'shared': every mic uses the room's settings, as before per-mic settings. 'perMic': each mic uses the profile
+ * assigned to it, and a mic without one the room's settings.
+ */
+export type MicMode = 'shared' | 'perMic';
+
 /** The settings file (`.settings.json`; SETTINGS_FILE): the chosen model and the live settings, when changed. */
 export interface Settings {
   model?: string;
   tuning?: TuningPatch;
+  /** Same settings for every mic, or each mic its own; 'shared' when missing. */
+  micMode?: MicMode;
+  /** Per mic slot (Mic 1 first), the id of the profile assigned to it; null: the room's settings. */
+  micProfiles?: (string | null)[];
 }

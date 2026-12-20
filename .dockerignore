@@ -6,4 +6,6 @@ benchmarks
 python/.venv
 __pycache__
 .settings.json
+profiles.json
+profiles.json.*
 .git

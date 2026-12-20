@@ -34,6 +34,7 @@ export const config: Config = {
   inDocker: env.IN_DOCKER === '1',
   transcriptsDir: env.TRANSCRIPTS_DIR ?? path.join(ROOT, 'transcripts'),
   settingsFile: env.SETTINGS_FILE ?? path.join(ROOT, '.settings.json'),
+  profilesFile: env.PROFILES_FILE ?? path.join(ROOT, 'profiles.json'), // per-mic profiles: git and Docker leave it out
   calibrationDir: env.CALIBRATION_DIR ?? path.join(ROOT, 'calibration'), // speakers' recordings of the script (#83): git ignores it
 
   defaultModel: env.MODEL ?? 'canary-1b-v2',

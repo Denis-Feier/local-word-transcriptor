@@ -1,5 +1,6 @@
 .settings.json
-speakers.json
+profiles.json
+profiles.json.*
 calibration/
 .env*
 !.env.example

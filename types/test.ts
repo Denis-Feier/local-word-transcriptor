@@ -27,6 +27,8 @@ export interface TestServer {
   log(): string;
   transcripts: string;
   settingsFile: string;
+  /** Its per-mic profiles (PROFILES_FILE), in the same scratch folder. */
+  profilesFile: string;
   /** Where its calibration recordings go (CALIBRATION_DIR), inside `dir`. */
   calibration: string;
   stop(): Promise<void>;

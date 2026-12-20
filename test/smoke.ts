@@ -68,6 +68,7 @@ const env: NodeJS.ProcessEnv = {
   AUTO_INSTALL: '1',
   MODELS_DIR: modelsDir,
   SETTINGS_FILE: path.join(tmp, 'settings.json'),
+  PROFILES_FILE: path.join(tmp, 'profiles.json'),
   TRANSCRIPTS_DIR: path.join(tmp, 'transcripts'),
 };
 if (app) {
