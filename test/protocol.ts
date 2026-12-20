@@ -321,9 +321,11 @@ try {
     const told = page.last('micSettings');
     const anaPop = file1.profiles.find((p: any) => p.id === savedAna.body?.id);
     const noMic = await saveProfile({ name: 'Bogdan', settings: { vadThreshold: 0.3, silenceMs: 99999, minSpeechMs: 200 }, mic: null, calibration: { ...measured, verdict: 'great' } });
+    const onlyRecorded = await saveProfile({ name: 'Dana', settings: sum.pick, mic: null, calibration: { ...measured, mic: 2 } }); // recorded on Mic 3, given to none
     const file2 = readJson(ana.profilesFile);
     const settings2 = readJson(ana.settingsFile);
     const bogdan = file2.profiles.find((p: any) => p.id === noMic.body?.id);
+    const dana = file2.profiles.find((p: any) => p.id === onlyRecorded.body?.id);
     const big = 'x'.repeat(17 * 1024);
     const bad = {
       taken: await saveProfile({ name: 'ANA POP', settings: sum.pick, mic: null }),
@@ -338,17 +340,18 @@ try {
     };
     const file3 = readJson(ana.profilesFile);
     await page.close();
-    check('PROT-CAL-05', 'POST /calibrate/profile saves the picked settings as a profile (the name tidied, the room\'s longest sentence, no model of its own) with the calibration rounded to 0.1 dB, gives it to Mic 2 and so turns each mic its own on, in profiles.json and the settings file, and tells the page (micSettings); with no mic it changes no mic; values out of range are brought into it; a calibration not whole is left out; refused, nothing saved: a name taken in other letters, empty or over 60 characters (400 with its code), settings missing, a mic that is not one (4 of 4, 1.5), not JSON (400 bad-request), another website (403), over 16 KB (413)',
+    check('PROT-CAL-05', 'POST /calibrate/profile saves the picked settings as a profile (the name tidied, the room\'s longest sentence, no model of its own) with the calibration rounded to 0.1 dB, gives it to Mic 2 and so turns each mic its own on, in profiles.json and the settings file, and tells the page (micSettings); with no mic it changes no mic, and the calibration keeps the mic it was recorded on; values out of range are brought into it; a calibration not whole is left out; refused, nothing saved: a name taken in other letters, empty or over 60 characters (400 with its code), settings missing, a mic that is not one (4 of 4, 1.5), not JSON (400 bad-request), another website (403), over 16 KB (413)',
       savedAna.status === 200 && savedAna.body.name === 'Ana Pop' && savedAna.body.mic === 1 && shared === 'shared'
         && anaPop?.name === 'Ana Pop' && anaPop.model === null && anaPop.tuning.vadThreshold === sum.pick.vadThreshold && anaPop.tuning.silenceMs === sum.pick.silenceMs && anaPop.tuning.minSpeechMs === sum.pick.minSpeechMs
         && typeof anaPop.tuning.maxSegmentSec === 'number' && JSON.stringify(anaPop.calibration) === JSON.stringify({ ...measured, noiseDb: -61.2, speechAboveNoiseDb: 27.5 })
         && settings1.micMode === 'perMic' && settings1.micProfiles?.[1] === anaPop.id && told?.mode === 'perMic' && told.assign[1] === anaPop.id && told.profiles.some((p: any) => p.id === anaPop.id && p.calibration?.mic === 1)
         && noMic.status === 200 && noMic.body.mic === null && bogdan?.tuning.silenceMs === 3000 && !('calibration' in bogdan) && JSON.stringify(settings2.micProfiles) === JSON.stringify(settings1.micProfiles)
+        && onlyRecorded.status === 200 && dana?.calibration?.mic === 2
         && bad.taken.status === 400 && bad.taken.body.error === 'name-taken' && bad.empty.body?.error === 'name-empty' && bad.long.body?.error === 'name-too-long'
         && [bad.noSettings, bad.mic4, bad.micHalf, bad.notJson].every((r) => r.status === 400 && r.body?.error === 'bad-request') && bad.foreign.status === 403 && bad.tooBig.status === 413
-        && file3.profiles.length === 2 && !fs.existsSync(ana.calibration),
+        && file3.profiles.length === 3 && !fs.existsSync(ana.calibration),
       `saved ${savedAna.status} ${JSON.stringify(savedAna.body)}: ${JSON.stringify(anaPop)}; settings ${shared} → ${settings1.micMode}, Mic 2 ${settings1.micProfiles?.[1] === anaPop?.id ? 'Ana Pop' : settings1.micProfiles?.[1]}; the page told ${told?.mode}, ${JSON.stringify(told?.assign)}; `
-        + `no mic: ${noMic.status}, pause ${bogdan?.tuning.silenceMs} ms, calibration ${bogdan && 'calibration' in bogdan ? 'kept' : 'left out'}; refused: ${Object.entries(bad).map(([k, r]) => `${k} ${r.status} ${r.body?.error ?? ''}`).join(', ')}; ${file3.profiles.length} saved`);
+        + `no mic: ${noMic.status}, pause ${bogdan?.tuning.silenceMs} ms, calibration ${bogdan && 'calibration' in bogdan ? 'kept' : 'left out'}; recorded on Mic 3, given to none: calibration on mic ${dana?.calibration?.mic};  refused: ${Object.entries(bad).map(([k, r]) => `${k} ${r.status} ${r.body?.error ?? ''}`).join(', ')}; ${file3.profiles.length} saved`);
   } catch (err: any) {
     for (const id of ['PROT-CAL-02', 'PROT-CAL-03', 'PROT-CAL-04', 'PROT-CAL-05'].filter((id) => !ran.has(id))) t.check(id, 'the calibration analysis checks ran', false, err.stack);
   } finally {

@@ -1080,7 +1080,7 @@ app.whenReady().then(async () => {
       // Calibrating from the main page (step 5): Calibrate Mic 2… in Mic 2's menu and Calibrate a person… in Settings ›
       // Profiles open the calibration's window (window.open, recorded here); a profile a calibration made says so on its card.
       pw.setContentSize(1100, 900);
-      await p(`window.__opened = []; window.open = (url, name, features) => (window.__opened.push([url, name, features]), null); true`);
+      await p(`window.__opened = []; window.__focused = 0; window.open = (url, name, features) => (window.__opened.push([url, name, features]), (window.__win = { closed: false, focus: () => window.__focused++ })); true`);
       await clickSel('.mic-prof[data-for-mic="1"]');
       await sleep(150);
       const calMenu = await view();
@@ -1090,6 +1090,10 @@ app.whenReady().then(async () => {
       await p(`document.getElementById('openSettings').click()`);
       await sleep(200);
       const personButton = await p(`document.getElementById('calibrateProfile').textContent`);
+      await clickSel('#calibrateProfile'); // the window opened for Mic 2 is still open: brought to the front
+      await sleep(150);
+      const whileOpen = await p('({ opened: window.__opened.length, focused: window.__focused })');
+      await p('window.__win.closed = true');
       await clickSel('#calibrateProfile');
       await sleep(150);
       const calibration = (mic) => ({ at: '2026-12-20T10:00:00.000Z', mic, noiseDb: -58.2, speechAboveNoiseDb: 24.1, verdict: 'own', model: null });
@@ -1102,11 +1106,11 @@ app.whenReady().then(async () => {
       const calCards = await p(`[...document.querySelectorAll('#profileList .profile')].map((c) => c.querySelector('.profile-cal')?.textContent ?? '')`);
       const day = await p(`new Date('2026-12-20T10:00:00.000Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })`);
       const openedUrls = await p('window.__opened');
-      t.check('UI-PROF-09', 'calibrating from the main page: Mic 2\'s menu has Calibrate Mic 2… after the profiles, which closes the menu and opens /?calibrate&mic=2 in the calibration window; Settings › Profiles has Calibrate a person…, which opens /?calibrate; a profile saved by a calibration says on its card when, and on which mic ("Calibrated <date> on Mic 2"), with ", edited since" once changed by hand; one made by hand says nothing of it',
+      t.check('UI-PROF-09', 'calibrating from the main page: Mic 2\'s menu has Calibrate Mic 2… after the profiles, which closes the menu and opens /?calibrate&mic=2 in the calibration window; Settings › Profiles has Calibrate a person…, which brings that window to the front while it is open (a calibration there is not lost) and once it is closed opens /?calibrate; a profile saved by a calibration says on its card when, and on which mic ("Calibrated <date> on Mic 2"), with ", edited since" once changed by hand; one made by hand says nothing of it',
         calMenu.menu?.items.join('|') === 'Room\'s settings|Ana Pop|*Bogdan|Calibrate Mic 2…|New profile for Mic 2…|Edit Bogdan…|All profiles…' && afterItem.menu === null
           && JSON.stringify(openedUrls) === JSON.stringify([['/?calibrate&mic=2', 'calibrate', 'popup,width=1100,height=820'], ['/?calibrate', 'calibrate', 'popup,width=1100,height=820']])
-          && personButton === 'Calibrate a person…' && calCards.join('|') === `Calibrated ${day} on Mic 2|Calibrated ${day}, edited since|`,
-        `menu ${calMenu.menu?.items.join(' | ')}, then ${afterItem.menu ? 'still open' : 'closed'}; opened ${JSON.stringify(openedUrls)}; Settings: "${personButton}"; cards: ${calCards.map((c) => c || '(nothing)').join(' / ')}`);
+          && whileOpen.opened === 1 && whileOpen.focused === 1 && personButton === 'Calibrate a person…' && calCards.join('|') === `Calibrated ${day} on Mic 2|Calibrated ${day}, edited since|`,
+        `menu ${calMenu.menu?.items.join(' | ')}, then ${afterItem.menu ? 'still open' : 'closed'}; opened ${JSON.stringify(openedUrls)}; while the first was open ${whileOpen.opened} opened, ${whileOpen.focused} brought to the front; Settings: "${personButton}"; cards: ${calCards.map((c) => c || '(nothing)').join(' / ')}`);
       pw.destroy();
       const sameBox = (a, b) => String(a) === String(b);
       t.check('UI-PROF-07', 'the mic\'s button is the 40 px square after its menu (44 px at phone width): Start and Settings keep their place and size, the free slot\'s menu its left edge and size (the profile lines push it down), the menu narrows by the button and a gap, the button ends where the free slot\'s menu ends; no sideways scrolling at 390 px',

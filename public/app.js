@@ -46,6 +46,8 @@ const CHANNEL = 'transcriber-captions'; // main window -> caption windows (/?dis
 const DISPLAY_ONLY = new URLSearchParams(location.search).has('display');
 /** /?calibrate: a speaker's calibration, the reading screens (web/calibrate.ts, #83) instead of the transcript. */
 const CALIBRATE = new URLSearchParams(location.search).has('calibrate');
+/** The calibration window this page opened (a browser's; the desktop app opens its own and gives none back). */
+let calibrationWindow = null;
 const NONE = 'none'; // "no second mic" in the mic menus, "no speaker" in the speaker menu
 const OVERLAP_SEC = 0.5; // lines from two mics overlapping at least this long were spoken at the same time
 const BLOCK = 100; // lines per block of the transcript: a new word lays out one block, not the whole meeting
@@ -1024,7 +1026,13 @@ function initMain() {
             render();
         },
         // The calibration in a window of its own, so this page and a meeting in it go on (the desktop app opens its own).
-        calibrate: (mic) => window.open(`/?calibrate${mic === null ? '' : `&mic=${mic + 1}`}`, 'calibrate', 'popup,width=1100,height=820'),
+        // One at a time, as in the desktop app: a calibration window still open is brought to the front, not loaded again
+        // (window.open with its name would load the new address in it, and the recording there would be lost).
+        calibrate: (mic) => {
+            if (calibrationWindow && !calibrationWindow.closed)
+                return calibrationWindow.focus();
+            calibrationWindow = window.open(`/?calibrate${mic === null ? '' : `&mic=${mic + 1}`}`, 'calibrate', 'popup,width=1100,height=820');
+        },
     });
     stage = createStage($('stage'), {
         onToggle: () => (recording ? stop() : start()),

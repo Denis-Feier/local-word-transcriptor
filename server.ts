@@ -458,7 +458,8 @@ function saveCalibrationProfile(req: http.IncomingMessage, res: http.ServerRespo
     let profile: Profile;
     try {
       const tuning = { vadThreshold: s.vadThreshold, silenceMs: s.silenceMs, minSpeechMs: s.minSpeechMs };
-      profile = profiles.create({ name: body.name, tuning, model: null, calibration: body.calibration && { ...body.calibration, mic } }, micTuningFrom(config));
+      // The calibration says the mic it was recorded on, which may not be the one the profile is given to (or none).
+      profile = profiles.create({ name: body.name, tuning, model: null, calibration: body.calibration }, micTuningFrom(config));
     } catch (err: any) {
       if (!(err instanceof ProfileRefusal)) throw err;
       return refuse(err.code === 'not-saved' ? 500 : 400, err.code, err.message);
