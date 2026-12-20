@@ -26,7 +26,7 @@ const only = option('--only', null);
 const recordings = option('--recordings', null);
 const t = suite(`scenarios (${model}${recordings ? ', real recordings' : ''})`);
 /**
- * A second model for a mic of its own (SCN-10): --mic-model, or a downloaded local model other than the room's, the
+ * A second model for a mic of its own (SCN-12): --mic-model, or a downloaded local model other than the room's, the
  * recommended ones first. Never the cloud model (TESTING.md §2 rule 9). Null when there is none.
  */
 const micModel = option('--mic-model', process.env.TEST_MIC_MODEL ?? null) ?? MODELS
@@ -163,12 +163,12 @@ const scenarios: [id: string, title: string, run: () => Promise<StreamResult>, e
     }
   }, { 1: 'A', 2: 'B' }],
   // Each mic its own model: Mic 2 on a second downloaded model, next to the room's on Mic 1.
-  ['SCN-10', `turn-taking (as SCN-01), Mic 2 on a model of its own (${micModel ?? 'none downloaded'}): each mic's lines from its own model`, async () => {
-    const restore = await ownSettings(1, { name: 'SCN-10 Mic 2', model: micModel });
+  ['SCN-12', `turn-taking (as SCN-01), Mic 2 on a model of its own (${micModel ?? 'none downloaded'}): each mic's lines from its own model`, async () => {
+    const restore = await ownSettings(1, { name: 'SCN-12 Mic 2', model: micModel });
     try {
       const r = await two('s10', ...twoMics(lead(concat(A, silence(1), silence(len(B)))), lead(concat(silence(len(A) + 1), B)), { bleedDb: 12, lagMs: 150, gain2Db: 6 }));
       const models = [1, 2].map((mic) => [...new Set(r.finals.filter((f) => f.mic === mic).map((f) => f.model))].join('+') || '—');
-      t.check('SCN-10', `Mic 1's lines from the room's model (${model}), Mic 2's from its own (${micModel})`, models[0] === model && models[1] === micModel, `models: mic1 ${models[0]}, mic2 ${models[1]}`);
+      t.check('SCN-12', `Mic 1's lines from the room's model (${model}), Mic 2's from its own (${micModel})`, models[0] === model && models[1] === micModel, `models: mic1 ${models[0]}, mic2 ${models[1]}`);
       return r;
     } finally {
       await restore();
@@ -181,7 +181,7 @@ const scenarios: [id: string, title: string, run: () => Promise<StreamResult>, e
 
 for (const [id, title, run, expect, opts = {}] of scenarios) {
   if (only && id !== only) continue;
-  if (id === 'SCN-10' && !micModel) {
+  if (id === 'SCN-12' && !micModel) {
     t.skip(id, title, `no second local model is downloaded (the room's is ${model})`);
     continue;
   }
