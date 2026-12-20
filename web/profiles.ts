@@ -18,8 +18,12 @@ export interface ProfilesHooks {
   send(msg: ClientMessage): void;
   /** Open Settings at one of its sections, the one given scrolled into view. */
   openSettings(section: HTMLElement): void;
-  /** What the mics' rows in the main window show changed (the mode, a mic's profile or model): draw them again. */
-  onChange(): void;
+  /**
+   * What the mics show changed. `rows`: the mode changed, so each mic's button and line come or go: draw the mics'
+   * rows again. Otherwise the buttons and lines were written in place and only what the page shows from the mics'
+   * models (the footer) needs a look.
+   */
+  onChange(rows: boolean): void;
 }
 
 export interface ProfilesView {
@@ -27,6 +31,8 @@ export interface ProfilesView {
   setMicSettings(msg: MicSettingsMessage): void;
   setMicModels(msg: MicModelsMessage): void;
   setModels(models: ModelInfo[], room: string | null): void;
+  /** A download's progress changed in the models list given to setModels (its `progress`). */
+  progressed(): void;
   setTuning(msg: TuningMessage): void;
   setDetector(name: DetectorName): void;
   /** How many mics are used now (Mic 1 first). */
@@ -62,11 +68,26 @@ const fieldOf = (key: MicTuningKey) => FIELDS.find((f) => f.key === key) as (typ
 /** A small sliders picture for a mic on the room's settings (drawn in the text's colour). */
 const SLIDERS = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><path d="M14 4v4M8 10v4M16 16v4"/></svg>';
 
-/** The words for a model's state on a mic's line: nothing once ready. */
-function stateWords(status: TranscriberStatus | undefined) {
+/** The words for a model's state on a mic's line: nothing once ready; how far its download is while it downloads. */
+function stateWords(status: TranscriberStatus | undefined, model: ModelInfo | null) {
   if (!status || status.state === 'ready' || status.state === 'idle') return '';
   if (status.state === 'loading') return 'loading…';
-  return /not downloaded/i.test(status.message) ? 'not downloaded' : 'could not start';
+  if (!/not downloaded/i.test(status.message)) return 'could not start';
+  return model && model.progress !== null ? `downloading ${Math.floor(model.progress * 100)}%` : 'not downloaded';
+}
+
+/**
+ * A menu's options as given. When it offers the same choices it keeps its options and only their words change, so a
+ * menu in use keeps the focus and stays open while a download's progress or a profile's new name comes in.
+ */
+function fillOptions(select: HTMLSelectElement, options: [label: string, value: string][], value: string) {
+  const same = select.options.length === options.length && options.every(([, v], i) => select.options[i].value === v);
+  if (same) {
+    options.forEach(([label], i) => {
+      if (select.options[i].text !== label) select.options[i].text = label;
+    });
+  } else select.replaceChildren(...options.map(([label, v]) => new Option(label, v)));
+  if (select.value !== value) select.value = value;
 }
 
 interface Form {
@@ -101,9 +122,15 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
   let mics = 1;
   let form: Form | null = null;
   let deleting: string | null = null; // the profile whose card asks "Delete?"
+  /** Deleted here and not answered yet: their cards are gone at once, and come back if the server refuses. */
+  const removing = new Set<string>();
+  /** A card's note: why the server did not delete it. */
+  const notes = new Map<string, string>();
   let refs = 0;
   /** Changes asked for and not answered yet: what to do once done (assign the new profile, download its model). */
-  const pending = new Map<string, { forMic: number | null; install: string | null }>();
+  const pending = new Map<string, { forMic: number | null; install: string | null; removing?: string }>();
+  /** Each mic's button and line in the main window, as micParts made them last: changes are written into them. */
+  const parts = new Map<number, { button: HTMLButtonElement; line: HTMLElement }>();
 
   const profileOf = (mic: number) => (mode === 'perMic' ? profiles.find((p) => p.id === assign[mic]) ?? null : null);
   const modelInfo = (id: string | null) => models.find((m) => m.id === id) ?? null;
@@ -129,26 +156,43 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     });
   });
 
-  /** A menu of the profiles: the room's settings first. */
-  function profileSelect(mic: number) {
+  /** A mic's row in Settings › Microphones: its tile, a menu of the profiles and its line (filled by renderMics). */
+  function assignRow(mic: number) {
+    const row = document.createElement('div');
+    row.className = 'assign-row';
+    row.dataset.slot = String(mic + 1);
+    const tile = document.createElement('span');
+    tile.className = 'mic-tile';
+    tile.setAttribute('aria-hidden', 'true');
+    tile.textContent = String(mic + 1);
     const select = document.createElement('select');
-    select.add(new Option('Room\'s settings', ROOM));
-    for (const p of profiles) select.add(new Option(p.name, p.id));
-    select.value = assign[mic] ?? ROOM;
     select.setAttribute('aria-label', `${micName(mic)}'s profile`);
     select.addEventListener('change', () => send({ type: 'assign', mic, profile: select.value || null }));
-    return select;
+    const line = document.createElement('p');
+    line.className = 'assign-line';
+    row.append(tile, select, line);
+    return row;
   }
 
   /** What a mic's line says: its profile (or the room's settings), its model, and the model's state when not ready. */
   function micLineText(mic: number) {
     const profile = profileOf(mic);
     const status = micModels?.[mic];
-    const parts = [profile ? profile.name : 'Room\'s settings'];
-    if (status?.model) parts.push(modelLabel(status.model));
-    const state = stateWords(status);
-    if (state) parts.push(state);
-    return parts.join(' · ');
+    const words = [profile ? profile.name : 'Room\'s settings'];
+    if (status?.model) words.push(modelLabel(status.model));
+    const state = stateWords(status, modelInfo(status?.model ?? null));
+    if (state) words.push(state);
+    return words.join(' · ');
+  }
+
+  /** A mic's line, in the main window or in Settings: its words, marked when its model is the cloud's or not ready. */
+  function paintLine(line: HTMLElement, mic: number) {
+    const status = micModels?.[mic];
+    const model = modelInfo(status?.model ?? null);
+    const text = micLineText(mic);
+    if (line.textContent !== text) line.textContent = text;
+    line.classList.toggle('cloud', Boolean(model?.cloud));
+    line.classList.toggle('pending', Boolean(stateWords(status, model)));
   }
 
   function renderMics() {
@@ -157,24 +201,15 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       tile.setAttribute('aria-checked', String(on));
       tile.tabIndex = on ? 0 : -1;
     }
-    assignEl.replaceChildren();
     assignEl.hidden = mode !== 'perMic';
-    if (mode === 'perMic') {
-      for (let mic = 0; mic < mics; mic++) {
-        const row = document.createElement('div');
-        row.className = 'assign-row';
-        row.dataset.slot = String(mic + 1);
-        const tile = document.createElement('span');
-        tile.className = 'mic-tile';
-        tile.setAttribute('aria-hidden', 'true');
-        tile.textContent = String(mic + 1);
-        const line = document.createElement('p');
-        line.className = 'assign-line';
-        line.textContent = micLineText(mic);
-        if (modelInfo(micModels?.[mic]?.model ?? null)?.cloud) line.classList.add('cloud');
-        row.append(tile, profileSelect(mic), line);
-        assignEl.append(row);
-      }
+    // Written into the rows already there: a mic's menu in use keeps the focus, and stays open, when the server speaks.
+    const count = mode === 'perMic' ? mics : 0;
+    while (assignEl.children.length > count) assignEl.lastElementChild?.remove();
+    const choices: [string, string][] = [['Room\'s settings', ROOM], ...profiles.map((p): [string, string] => [p.name, p.id])];
+    for (let mic = 0; mic < count; mic++) {
+      const row = (assignEl.children[mic] as HTMLElement | undefined) ?? assignEl.appendChild(assignRow(mic));
+      fillOptions(row.querySelector('select') as HTMLSelectElement, choices, assign[mic] ?? ROOM);
+      paintLine(row.querySelector('.assign-line') as HTMLElement, mic);
     }
     warningEl.textContent = warning ?? '';
     warningEl.hidden = !warning;
@@ -238,6 +273,14 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       actions.append(button('Delete profile', 'confirm-delete', 'danger'), button('Keep', 'keep'));
       el.append(ask);
     } else {
+      const note = notes.get(p.id);
+      if (note) {
+        const why = document.createElement('p');
+        why.className = 'profile-ask';
+        why.setAttribute('role', 'alert');
+        why.textContent = note;
+        el.append(why);
+      }
       actions.append(button('Edit', 'edit'), button('Delete', 'delete'));
     }
     el.append(actions);
@@ -258,16 +301,23 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     const focusId = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('.profile')?.dataset.id ?? null;
     if (form?.id && !profiles.some((p) => p.id === form?.id)) closeForm(); // deleted meanwhile (another window)
     if (deleting && !profiles.some((p) => p.id === deleting)) deleting = null;
+    for (const id of removing) if (!profiles.some((p) => p.id === id)) removing.delete(id);
+    const shown = profiles.filter((p) => !removing.has(p.id));
     const items: HTMLElement[] = [];
     if (form && form.id === null) items.push(form.el);
-    for (const p of profiles) items.push(form?.id === p.id ? form.el : card(p));
-    if (!profiles.length && !form) {
+    for (const p of shown) items.push(form?.id === p.id ? form.el : card(p));
+    if (!shown.length && !form) {
       const empty = document.createElement('p');
       empty.className = 'drawer-note profile-empty';
       empty.textContent = 'No profiles yet. A profile is a named set of speech settings, with a model, for one person or mic. Make one from the room\'s settings, then give it to a mic under Microphones.';
       items.push(empty);
     }
-    listEl.replaceChildren(...items);
+    // The open form is never taken out of the list, or its field would lose the focus and its menu close: the rest goes,
+    // and the new cards go in around it.
+    for (const node of [...listEl.children]) if (!items.includes(node as HTMLElement)) node.remove();
+    items.forEach((item, i) => {
+      if (listEl.children[i] !== item) listEl.insertBefore(item, listEl.children[i] ?? null);
+    });
     newButton.hidden = Boolean(form && form.id === null);
     // A card drawn again keeps the focus on the same button (Delete → the question's buttons: Delete profile).
     if (focusId && !form?.el.contains(document.activeElement)) {
@@ -281,6 +331,7 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     const id = b?.closest<HTMLElement>('.profile')?.dataset.id;
     if (!b || !id) return;
     const act = b.dataset.act;
+    notes.delete(id);
     if (act === 'edit') openForm(id);
     else if (act === 'delete') {
       deleting = id;
@@ -291,8 +342,18 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       renderList();
       focusOn(id, 'delete');
     } else if (act === 'confirm-delete') {
+      // The card goes at once, the focus to the next card's Edit (else the one before, else New profile).
+      const shown = profiles.filter((p) => !removing.has(p.id));
+      const at = shown.findIndex((p) => p.id === id);
+      const next = shown[at + 1] ?? shown[at - 1];
+      const ref = nextRef();
+      pending.set(ref, { forMic: null, install: null, removing: id });
       deleting = null;
-      send({ type: 'deleteProfile', id, ref: nextRef() });
+      removing.add(id);
+      renderList();
+      if (next) focusOn(next.id, 'edit');
+      if (!listEl.contains(document.activeElement) && !newButton.hidden) newButton.focus();
+      send({ type: 'deleteProfile', id, ref });
     }
   });
 
@@ -300,23 +361,31 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
   const nextRef = () => `p${++refs}`;
 
   /** The model menu of a profile: the room's model first, then every model this computer can run. */
-  function modelSelect(current: string | null) {
-    const select = document.createElement('select');
-    select.add(new Option(`Room's model${roomModel ? ` (${modelLabel(roomModel)})` : ''}`, ROOM));
+  function modelOptions(current: string | null) {
+    const options: [string, string][] = [[`Room's model${roomModel ? ` (${modelLabel(roomModel)})` : ''}`, ROOM]];
     for (const m of models) {
       const state = m.installed ? '' : m.progress !== null ? ` (downloading ${Math.floor(m.progress * 100)}%)` : ` (download ${m.download})`;
-      select.add(new Option(`${m.label}${state}`, m.id));
+      options.push([`${m.label}${state}`, m.id]);
     }
-    if (current && !models.some((m) => m.id === current)) select.add(new Option(`${current} (not on this computer: the room's model is used)`, current));
-    select.value = current ?? ROOM;
-    return select;
+    if (current && !models.some((m) => m.id === current)) options.push([`${current} (not on this computer: the room's model is used)`, current]);
+    return options;
+  }
+
+  /** The open form's model menu and the note under it, after the models or a download's progress changed. */
+  function refreshFormModel() {
+    const select = form?.el.querySelector<HTMLSelectElement>('select[name="model"]');
+    if (!form || !select) return;
+    fillOptions(select, modelOptions(select.value || null), select.value);
+    const note = form.el.querySelector('.pf-model-note') as HTMLElement;
+    const text = modelNote(select.value);
+    if (note.textContent !== text) note.textContent = text;
   }
 
   /** Under the model menu: what the chosen model means for this mic. */
   function modelNote(id: string) {
     const m = modelInfo(id || null);
     if (!m) return id ? 'This computer cannot run it, so the mic uses the room\'s model.' : 'The mic uses the model chosen in Options.';
-    if (m.cloud) return `${m.label} sends this mic's speech to the internet for transcription. The other mics stay on this computer.`;
+    if (m.cloud) return `${m.label} sends the speech of every mic with this profile to the internet for transcription.`;
     if (!m.installed && m.progress === null) return `Not downloaded yet: saving the profile starts the download (${m.download}).`;
     return m.notes;
   }
@@ -375,7 +444,8 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     const modelField = document.createElement('label');
     modelField.className = 'field pf-model';
     modelField.innerHTML = '<span>Model</span>';
-    const models = modelSelect(p?.model ?? null);
+    const models = document.createElement('select');
+    fillOptions(models, modelOptions(p?.model ?? null), p?.model ?? ROOM);
     models.name = 'model';
     modelField.append(models);
     const modelHint = document.createElement('p');
@@ -454,15 +524,9 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     b.type = 'button';
     b.className = 'ghost mic-prof';
     b.dataset.forMic = String(mic);
-    const profile = profileOf(mic);
     b.setAttribute('aria-haspopup', 'menu');
     b.setAttribute('aria-expanded', 'false');
-    b.setAttribute('aria-label', `${micName(mic)}'s profile: ${profile ? profile.name : 'room\'s settings'}`);
-    b.title = `${micName(mic)}'s speech settings: ${profile ? profile.name : 'the room\'s'}`;
-    if (profile) {
-      b.classList.add('own');
-      b.textContent = initials(profile.name);
-    } else b.innerHTML = SLIDERS;
+    paintButton(b, mic);
     b.addEventListener('click', (e) => {
       e.preventDefault(); // inside the mic's <label>: the menu, not its device menu
       if (menu && menuMic === mic) closeMenu();
@@ -471,13 +535,34 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     return b;
   }
 
+  /** A mic's button: its profile's initials, or the sliders for the room's settings. The same button stays (and its focus). */
+  function paintButton(b: HTMLButtonElement, mic: number) {
+    const profile = profileOf(mic);
+    b.setAttribute('aria-label', `${micName(mic)}'s profile: ${profile ? profile.name : 'room\'s settings'}`);
+    b.title = `${micName(mic)}'s speech settings: ${profile ? profile.name : 'the room\'s'}`;
+    b.classList.toggle('own', Boolean(profile));
+    if (profile) {
+      if (b.textContent !== initials(profile.name) || b.firstElementChild) b.textContent = initials(profile.name);
+    } else if (!b.querySelector('svg')) b.innerHTML = SLIDERS;
+  }
+
   function micLine(mic: number) {
     const line = document.createElement('span');
     line.className = 'mic-profile';
-    line.textContent = micLineText(mic);
-    if (modelInfo(micModels?.[mic]?.model ?? null)?.cloud) line.classList.add('cloud');
-    if (stateWords(micModels?.[mic])) line.classList.add('pending');
+    paintLine(line, mic);
     return line;
+  }
+
+  /** The mics' buttons and lines in the main window, after what they show changed. */
+  function refreshParts() {
+    for (const [mic, { button, line }] of parts) {
+      if (!button.isConnected) {
+        parts.delete(mic);
+        continue;
+      }
+      paintButton(button, mic);
+      paintLine(line, mic);
+    }
   }
 
   function menuItem(label: string, act: string, { checked, id }: { checked?: boolean; id?: string } = {}) {
@@ -502,20 +587,7 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', `${micName(mic)}'s profile`);
     menu.dataset.slot = String(mic + 1);
-    const head = document.createElement('p');
-    head.className = 'menu-head';
-    head.textContent = `${micName(mic)} uses`;
-    head.setAttribute('aria-hidden', 'true');
-    const current = assign[mic] ?? null;
-    menu.append(head, menuItem('Room\'s settings', 'assign', { checked: current === null, id: ROOM }));
-    for (const p of profiles) menu.append(menuItem(p.name, 'assign', { checked: current === p.id, id: p.id }));
-    const sep = document.createElement('div');
-    sep.className = 'menu-sep';
-    sep.setAttribute('role', 'separator');
-    menu.append(sep, menuItem(`New profile for ${micName(mic)}…`, 'new'));
-    const profile = profileOf(mic);
-    if (profile) menu.append(menuItem(`Edit ${profile.name}…`, 'edit', { id: profile.id }));
-    menu.append(menuItem('All profiles…', 'all'));
+    fillMenu();
     menu.addEventListener('click', (e) => {
       const item = (e.target as Element).closest<HTMLElement>('[data-act]');
       if (item) choose(item);
@@ -526,6 +598,35 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     anchor.setAttribute('aria-expanded', 'true');
     const items = menuItems();
     (items.find((i) => i.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
+  }
+
+  /** The open menu's items, from the profiles and the mic's own now: an item that had the focus keeps it. */
+  function fillMenu() {
+    if (!menu) return;
+    const mic = menuMic;
+    const had = menu.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    const head = document.createElement('p');
+    head.className = 'menu-head';
+    head.textContent = `${micName(mic)} uses`;
+    head.setAttribute('aria-hidden', 'true');
+    const current = assign[mic] ?? null;
+    const sep = document.createElement('div');
+    sep.className = 'menu-sep';
+    sep.setAttribute('role', 'separator');
+    const profile = profileOf(mic);
+    menu.replaceChildren(
+      head,
+      menuItem('Room\'s settings', 'assign', { checked: current === null, id: ROOM }),
+      ...profiles.map((p) => menuItem(p.name, 'assign', { checked: current === p.id, id: p.id })),
+      sep,
+      menuItem(`New profile for ${micName(mic)}…`, 'new'),
+      ...(profile ? [menuItem(`Edit ${profile.name}…`, 'edit', { id: profile.id })] : []),
+      menuItem('All profiles…', 'all'),
+    );
+    if (!had) return;
+    const items = menuItems();
+    const same = items.find((i) => i.dataset.act === had.dataset.act && i.dataset.id === had.dataset.id);
+    (same ?? items.find((i) => i.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
   }
 
   const menuItems = () => [...(menu?.querySelectorAll<HTMLElement>('.menu-item') ?? [])];
@@ -591,10 +692,14 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
 
   // ---------- the server's messages ----------
 
-  function changed() {
+  /** What the server said changed: Settings, the open menu and the mics' buttons and lines, written in place. */
+  function changed(rows = false) {
     renderMics();
     renderList();
-    onChange();
+    fillMenu();
+    placeMenu();
+    if (!rows) refreshParts();
+    onChange(rows);
   }
 
   return {
@@ -602,11 +707,12 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       return mode;
     },
     setMicSettings(msg) {
+      const was = mode;
       mode = msg.mode === 'perMic' ? 'perMic' : 'shared';
       assign = Array.isArray(msg.assign) ? [...msg.assign] : [];
       profiles = Array.isArray(msg.profiles) ? msg.profiles : [];
       if (mode !== 'perMic') closeMenu(false);
-      changed();
+      changed(mode !== was);
     },
     setMicModels(msg) {
       micModels = Array.isArray(msg.mics) ? msg.mics : null;
@@ -616,18 +722,13 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     setModels(list, active) {
       models = list;
       roomModel = active;
+      changed();
+      refreshFormModel();
+    },
+    progressed() {
       renderMics();
-      renderList();
-      if (form) {
-        // A download's progress shows in the open form's model menu; the choice stays.
-        const select = form.el.querySelector<HTMLSelectElement>('select[name="model"]');
-        if (select && document.activeElement !== select) {
-          const value = select.value;
-          select.replaceChildren(...modelSelect(value || null).options);
-          select.value = value;
-        }
-      }
-      onChange();
+      refreshParts();
+      refreshFormModel();
     },
     setTuning(msg) {
       room = Object.fromEntries(MIC_KEYS.map((key) => [key, msg.values[key]])) as MicTuning;
@@ -647,6 +748,12 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       pending.delete(ref);
       if (!asked && form?.ref !== ref) return; // another window's, or an answer already handled
       if (msg.type === 'profileRefused') {
+        if (asked?.removing) {
+          // Not deleted (it could not be saved): its card comes back and says why.
+          removing.delete(asked.removing);
+          notes.set(asked.removing, `Not deleted: ${msg.message}`);
+          renderList();
+        }
         if (form && form.ref === ref) {
           (form.el.querySelector('button[type="submit"]') as HTMLButtonElement).disabled = false;
           (form.el as HTMLFormElement & { showError?: (t: string) => void }).showError?.(msg.message);
@@ -654,12 +761,16 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
         }
         return;
       }
+      if (asked?.removing) removing.delete(asked.removing); // micSettings, without it, comes next
       if (asked?.install) send({ type: 'install', id: asked.install, select: false }); // a mic's own model: the room's stays
       if (msg.action === 'create' && asked && asked.forMic !== null) send({ type: 'assign', mic: asked.forMic, profile: msg.id });
       if (form && form.ref === ref) closeForm();
     },
     micParts(mic) {
-      return mode === 'perMic' ? [micButton(mic), micLine(mic)] : [];
+      if (mode !== 'perMic') return [];
+      const made = { button: micButton(mic), line: micLine(mic) };
+      parts.set(mic, made);
+      return [made.button, made.line];
     },
     rowsDrawn() {
       if (!menu) return;
