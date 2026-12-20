@@ -134,15 +134,26 @@ async function screenshots() {
     log(`  img/${name}.png`);
   };
   const page = '.bar, .controls, .settings, .transcript'; // everything but the footer with the transcript's path
+  /** The window as tall as the controls' column, so a picture shows all of it and the transcript has little empty space. */
+  const fit = async () => {
+    win.setContentSize(width, 540);
+    await sleep(150);
+    const column = await js(`Math.ceil(document.querySelector('.side').getBoundingClientRect().bottom) + 20`); // a little room under it
+    win.setContentSize(width, Math.max(540, column));
+    await sleep(300);
+  };
 
   try {
     // One mic, a recording as people see it: final lines, a live line, every control numbered.
     await open();
     await click('toggle');
     await until(`${finals()} >= 2 && ${live}`);
-    await badges([['#toggle', 1], ['#levels', 2, -4, -24], ['#projector', 3], ['#openSettings', 4], ['#copy', 5], ['#model', 6], ['#mics .field', 7],
-      ['#speaker', 8], ['label:has(#noise)', 9, -14, -19], ['label:has(#saveAudio)', 10, -14, -19], ['label:has(#steadyLive)', 11, -14, -19], ['#status', 12, -30, -2],
-      ['.bar .theme-pick', 13, 122, 1]]); // #mics itself has no box (display: contents); the theme's mark right of its swatches
+    await fit();
+    // #mics and #levels have no box of their own (display: contents): the marks go on a mic's menu and on its Mute, at
+    // the column's edge. The three ticks' marks stand in a column right of their labels; the theme's left of its swatches.
+    await badges([['#toggle', 1], ['#levels .mute', 2, 68, -11], ['#projector', 3], ['#openSettings', 4], ['#copy', 5], ['#model', 6], ['#mics select', 7],
+      ['#speaker', 8], ['label:has(#noise)', 9, 150, 0], ['label:has(#saveAudio)', 10, 150, 0], ['label:has(#steadyLive)', 11, 150, 0], ['#status', 12, -30, -2],
+      ['.bar .theme-pick', 13, -25, 1]]);
     await shot('main', page);
     await click('toggle');
 
@@ -153,6 +164,7 @@ async function screenshots() {
     await choose('#mics .field:last-child select', 'mic-b');
     await click('toggle');
     await until(`${finals(1)} >= 1 && ${finals(2)} >= 2 && !${live}`);
+    await fit();
     await shot('two-mics', page);
 
     // The same lines as captions.
@@ -169,8 +181,12 @@ async function screenshots() {
     // Settings with two mics, so Mic separation is active: the window grows to show the whole drawer.
     await click('openSettings');
     await js('document.activeElement.blur()');
-    const tall = await js(`document.getElementById('settings').scrollHeight`);
-    win.setContentSize(width, tall);
+    // From the main window Settings is a sheet under the header, as high as the window lets it be: its own height plus
+    // where it starts. Measured again once the window has grown, because the sheet's height follows the window's.
+    const tall = `(() => { const d = document.getElementById('settings'); return Math.ceil(d.getBoundingClientRect().top + d.scrollHeight); })()`;
+    win.setContentSize(width, await js(tall));
+    await sleep(300);
+    win.setContentSize(width, await js(tall));
     await sleep(500);
     await shot('settings', '#settings section:has(#tuningFields)'); // Speech detection; the Theme section comes first
     await click('settingsClose');
@@ -181,7 +197,8 @@ async function screenshots() {
     await open();
     await choose('#speaker', 'out-bt');
     await until(`parseFloat(document.querySelector('#levels .meter-fill').style.width) > 5`, 8000);
-    await shot('speaker', '.controls, .settings');
+    await fit();
+    await shot('speaker', '.controls, .settings'); // the controls' column, from Start to the last option
   } finally {
     win.destroy();
     await server.stop();

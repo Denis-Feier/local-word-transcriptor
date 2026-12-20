@@ -7,6 +7,7 @@ import { app, BrowserWindow, session, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, SR, FIXTURE, startServer, speakers, loadWav, saveWav, scratch, sleep, suite, fakeElevenLabs, fakeServer } from '../helpers.ts';
+import { FOUR_MIC_ROOM, Room, fourMicRoom } from '../meeting.ts';
 import type { FakeElevenLabs, FakeServer, StartServerOptions, TestServer } from '../../types/test.ts';
 
 const OUT = process.env.UI_OUT ?? scratch('ui');
@@ -32,14 +33,14 @@ app.whenReady().then(async () => {
   const scratchDirs: string[] = [];
   const fakes: (FakeElevenLabs | FakeServer)[] = [];
   const pageErrors: string[] = [];
-  const newWindow = (width = 1100, height = 900) => {
+  const newWindow = (width = 1100, height = 900, voices = SPEAKERS) => {
     const w = new BrowserWindow({
       width,
       height,
       show: false,
       // contextIsolation off so the preload can replace the page's microphone APIs. The desktop app runs the same
       // page isolated and sandboxed; the page itself needs neither Node nor the preload.
-      webPreferences: { preload: path.join(ROOT, 'test', 'ui', 'preload.cjs'), contextIsolation: false, sandbox: false, additionalArguments: [`--ui-speakers=${SPEAKERS}`] },
+      webPreferences: { preload: path.join(ROOT, 'test', 'ui', 'preload.cjs'), contextIsolation: false, sandbox: false, additionalArguments: [`--ui-speakers=${voices}`] },
     });
     w.webContents.on('console-message', (e) => e.level === 'error' && pageErrors.push(e.message));
     return w;
@@ -62,7 +63,8 @@ app.whenReady().then(async () => {
   const state = (w = win) => js(`(() => ({
     fields: [...document.querySelectorAll('#mics .field')].map((f) => ({ name: f.querySelector('span').textContent, value: f.querySelector('select').value, text: f.querySelector('select').selectedOptions[0]?.text, options: [...f.querySelector('select').options].map((o) => o.value + (o.disabled ? ':off' : '')), dot: f.dataset.mic ?? null })),
     levels: [...document.querySelectorAll('#levels .level')].map((l) => ({ who: l.querySelector('.who').textContent, state: l.querySelector('.speaking').textContent, width: parseFloat(l.querySelector('.meter-fill').style.width) || 0, mute: l.querySelector('.mute').textContent })),
-    lines: [...document.querySelectorAll('#transcript .line')].map((l) => ({ mic: l.dataset.mic ?? null, who: l.querySelector('.who').textContent, text: l.querySelector('.text').textContent, partial: l.classList.contains('partial'), overlap: l.classList.contains('overlap'), color: getComputedStyle(l.querySelector('.text')).color })),
+    lines: [...document.querySelectorAll('#transcript .line')].map((l) => ({ mic: l.dataset.mic ?? null, who: l.querySelector('.who').textContent, text: l.querySelector('.text').textContent, partial: l.classList.contains('partial'), overlap: l.classList.contains('overlap'), color: getComputedStyle(l.querySelector('.text')).color, label: getComputedStyle(l.querySelector('.who')).color, caret: getComputedStyle(l.querySelector('.text'), '::after').backgroundColor })),
+    liveGrey: getComputedStyle(document.documentElement).getPropertyValue('--partial').trim(), // the theme's colour for live text, as the stylesheet has it (#rrggbb)
     error: document.getElementById('error').hidden ? '' : document.getElementById('error').textContent,
     recording: document.getElementById('toggleText').textContent === 'Stop',
     status: document.getElementById('status').dataset.state,
@@ -164,12 +166,12 @@ app.whenReady().then(async () => {
     const fonts = await js(`document.fonts.ready.then(() => ({
       files: performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.pathname.startsWith('/fonts/')).map((u) => u.pathname.slice(7)),
       away: performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.origin !== location.origin).map((u) => u.host),
-      spartan: document.fonts.check('16px "League Spartan"', 'ășț'), oswald: document.fonts.check('500 16px Oswald', 'START'), // the buttons are in capitals
+      spartan: document.fonts.check('16px "League Spartan"', 'ășț'), oswald: document.fonts.check('600 16px Oswald', 'START'), // the buttons are in capitals
       body: getComputedStyle(document.querySelector('#transcript .text')).fontFamily, button: getComputedStyle(document.getElementById('toggle')).fontFamily,
     }))`, tw);
     t.check('UI-THEME-08', 'SENS fonts: the transcript is in League Spartan, ă, ș and ț load its latin-ext file, the buttons Oswald; every file comes from the app itself (offline)',
       /^"League Spartan"/.test(fonts.body) && /^Oswald/.test(fonts.button) && fonts.files.includes('league-spartan-latin-ext-400-normal.woff2')
-        && fonts.files.includes('oswald-latin-500-normal.woff2') && fonts.spartan && fonts.oswald && !fonts.away.length,
+        && fonts.files.includes('oswald-latin-600-normal.woff2') && fonts.spartan && fonts.oswald && !fonts.away.length,
       `text ${fonts.body.split(',')[0]}, buttons ${fonts.button.split(',')[0]}; loaded ${fonts.files.join(', ')}; ready: League Spartan ${fonts.spartan}, Oswald ${fonts.oswald}${fonts.away.length ? `; from elsewhere: ${fonts.away.join(', ')}` : ''}`);
 
     // The projector: one mic gives plain captions; with two mics they take the speaker colours, a set per dark or light.
@@ -291,6 +293,405 @@ app.whenReady().then(async () => {
     t.check('UI-LOOK-02', 'phone width in SENS light: the green header wraps, nothing scrolls sideways', narrowWidth[0] <= narrowWidth[1], `${narrowWidth[0]} px page in ${narrowWidth[1]} px`);
     await shot('theme-phone', narrow);
 
+    // One design in four sets of colours (the redesign of 2026-12-19): the Simple themes have the shapes and type the
+    // SENS themes have, in their own colours, and nothing of the brand.
+    await openShelf();
+    const design = (id) => js(`(async () => {
+      document.querySelector('.bar [data-set-theme="${id}"]').click();
+      await document.fonts.ready;
+      const css = (sel, ...props) => { const c = getComputedStyle(document.querySelector(sel)); return props.map((p) => c[p]).join(' '); };
+      const mark = getComputedStyle(document.querySelector('#micsTitle'), '::before');
+      return {
+        // What does not depend on the colours: the faces, the capitals, the corners and the widths of the lines.
+        shape: [
+          css('#toggle', 'fontFamily', 'fontSize', 'textTransform', 'letterSpacing', 'borderTopLeftRadius', 'borderTopWidth'),
+          css('#projector', 'fontFamily', 'fontSize', 'textTransform', 'borderTopLeftRadius', 'borderTopWidth'),
+          css('#model', 'fontFamily', 'borderTopLeftRadius', 'borderTopWidth'),
+          css('#micsTitle', 'fontFamily', 'fontSize', 'textTransform', 'letterSpacing'),
+          css('h1', 'fontFamily', 'fontSize', 'textTransform'),
+          css('.bar', 'borderBottomWidth', 'minHeight'),
+          css('#lang', 'fontFamily', 'borderTopLeftRadius'),
+          css('.status .dot', 'borderTopLeftRadius'),
+          css('#transcript', 'fontFamily', 'borderTopLeftRadius'),
+          css('.bar .sw', 'borderTopLeftRadius'),
+          mark.width + ' ' + mark.height,
+        ].join(' ; '),
+        page: css('body', 'backgroundColor'), header: css('.bar', 'backgroundColor'), rule: css('.bar', 'borderBottomColor'), chip: css('#lang', 'backgroundColor'),
+        start: css('#toggle', 'backgroundColor'), ghost: css('#projector', 'backgroundColor'), outline: css('#projector', 'borderTopColor'), text: css('body', 'color'),
+        mark: mark.backgroundColor, logo: css('.bar .logo', 'display'), separator: css('.logo-sep', 'display'),
+      };
+    })()`, tw);
+    const looks = { dark: await design('simple-dark'), light: await design('simple-light'), sens: await design('sens-dark') };
+    const ORANGE = 'rgb(249, 115, 22)';
+    t.check('UI-THEME-11', 'the Simple themes have the SENS themes\' shapes and type (square buttons in Oswald capitals with 1.5 px outlines, mono section labels with a square mark, a header band with a 4 px rule) in their own colours: an orange rule, chip and Start on neutral greys, no logo',
+      looks.dark.shape === looks.sens.shape && looks.light.shape === looks.sens.shape && /^Oswald[^;]* 18px uppercase 2\.88px 0px \d/.test(looks.sens.shape) // Start: 18 px, its letters 0.16 em apart; the outline's 1.5 px is drawn in whole device pixels: compared between the themes only
+        && looks.dark.page === 'rgb(20, 20, 18)' && looks.dark.header === 'rgb(29, 28, 26)' && looks.light.page === 'rgb(246, 245, 242)' && looks.light.header === 'rgb(28, 27, 25)'
+        && [looks.dark, looks.light].every((x) => x.rule === ORANGE && x.chip === ORANGE && x.logo === 'none' && x.separator === 'none' && x.ghost === 'rgba(0, 0, 0, 0)' && x.outline === x.text)
+        && looks.dark.start === ORANGE && looks.dark.mark === ORANGE && looks.light.start === 'rgb(194, 65, 12)' && looks.light.mark === 'rgb(194, 65, 12)'
+        && looks.sens.header === 'rgb(12, 81, 24)' && looks.sens.rule === 'rgb(145, 255, 0)' && looks.sens.logo === 'block',
+      `shape, Simple dark: ${looks.dark.shape}${looks.dark.shape === looks.sens.shape && looks.light.shape === looks.sens.shape ? ' (the same in Simple light and SENS dark)' : `; Simple light: ${looks.light.shape}; SENS dark: ${looks.sens.shape}`}; `
+        + `Simple dark: header ${looks.dark.header}, rule ${looks.dark.rule}, Start ${looks.dark.start}, logo ${looks.dark.logo}; Simple light: header ${looks.light.header}, rule ${looks.light.rule}, Start ${looks.light.start}, logo ${looks.light.logo}`);
+
+    // Every button has one place (the layout of 2026-12-19): a mic more, Start, a mute, a warning move none of them, and
+    // a mic's meter, state and Mute keep their columns whatever the state says.
+    await choose('.bar [data-set-theme="simple-dark"]');
+    const places = (w = tw) => js(`(() => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((x) => Math.round(x * 10) / 10); };
+      const fields = [...document.querySelectorAll('#mics .field')], levels = [...document.querySelectorAll('#levels .level')];
+      const side = document.querySelector('.side').getBoundingClientRect(), work = document.querySelector('.work').getBoundingClientRect();
+      return {
+        buttons: ['toggle', 'projector', 'openSettings', 'copy', 'download', 'clear'].map((id) => id + ' ' + box(document.getElementById(id)).join(',')).join(' '),
+        toggle: document.getElementById('toggleText').textContent,
+        // per mic: its menu, then its meter, state and Mute: [left, top, width, height] each
+        rows: fields.map((f, i) => ({ menu: box(f.querySelector('select')), meter: levels[i] && box(levels[i].querySelector('.meter')), state: levels[i] && box(levels[i].querySelector('.speaking')), mute: levels[i] && box(levels[i].querySelector('.mute')) })),
+        says: levels.map((l) => l.querySelector('.speaking').textContent + '/' + l.querySelector('.mute').textContent),
+        beside: side.right <= work.left && Math.abs(side.top - work.top) < 1, above: side.bottom <= work.top,
+        transcript: box(document.getElementById('transcript')), foot: box(document.querySelector('.foot')),
+        page: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, innerWidth, innerHeight], error: !document.getElementById('error').hidden,
+      };
+    })()`, w);
+    const oneMicPlaces = await places();
+    await js(`(() => { const s = document.querySelectorAll('#mics select')[1]; s.value = 'mic-b'; s.dispatchEvent(new Event('change')); })()`, tw);
+    await sleep(300);
+    const twoMicPlaces = await places();
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await places()).toggle === 'Stop', 5000);
+    shelf.send({ type: 'vad', mic: 0, speaking: true, id: 90 }); // Mic 1 says "speech", Mic 2 "listening"
+    await sleep(300);
+    const recordingPlaces = await places();
+    await js(`document.querySelectorAll('#levels .level')[1].querySelector('.mute').click()`, tw);
+    shelf.send({ type: 'error', message: 'Mic 2 (AirPods) is not connected; it joins again as soon as it is back.' });
+    await sleep(300);
+    const mutedPlaces = await places();
+    await shot('layout-two-mics', tw);
+    await js(`document.getElementById('toggle').click()`, tw);
+    const steps = [oneMicPlaces, twoMicPlaces, recordingPlaces, mutedPlaces];
+    const columns = (x) => x.rows.filter((r) => r.meter).map((r) => ['menu', 'meter', 'state', 'mute'].map((k) => `${r[k][0]}+${r[k][2]}`).join(' '));
+    const sameColumns = steps.every((x) => new Set(columns(x)).size === 1) && new Set(steps.slice(1).map((x) => columns(x)[0])).size === 1;
+    t.check('UI-LOOK-03', 'every button keeps its place: Start, Projector, Settings, Copy, Download and Clear are where they were after a second mic is chosen, after Start (now Stop), after a mute and with a warning shown; each mic has a row, and its menu, meter, state and Mute keep the same left edge and width in every row and state',
+      new Set(steps.map((x) => x.buttons)).size === 1 && sameColumns && oneMicPlaces.rows.filter((r) => r.meter).length === 1 && twoMicPlaces.rows.filter((r) => r.meter).length === 2
+        && twoMicPlaces.rows[1].menu[1] > twoMicPlaces.rows[0].menu[1] && recordingPlaces.toggle === 'Stop' && recordingPlaces.says.join() === 'speech/Mute,listening/Mute'
+        && mutedPlaces.says.join() === 'speech/Mute,muted/Unmute' && mutedPlaces.error && !recordingPlaces.error,
+      `buttons ${new Set(steps.map((x) => x.buttons)).size === 1 ? `unmoved in ${steps.length} states (${oneMicPlaces.buttons})` : steps.map((x) => x.buttons).join(' → ')}; `
+        + `columns (left+width of menu, meter, state, Mute) ${sameColumns ? columns(twoMicPlaces)[0] : steps.map((x) => columns(x).join(' / ')).join(' → ')}; states ${recordingPlaces.says.join(' ')} → ${mutedPlaces.says.join(' ')}`);
+
+    // A wide window: the controls in a column beside the transcript, which takes the rest of the window's height. A
+    // narrow one: the controls above it, a mic on one line.
+    const wide = twoMicPlaces;
+    const midWindow = newWindow(800, 800);
+    await openShelf(midWindow);
+    await js(`(() => { const s = document.querySelectorAll('#mics select')[1]; s.value = 'mic-b'; s.dispatchEvent(new Event('change')); })()`, midWindow);
+    await sleep(300);
+    const stacked = await places(midWindow);
+    await shot('layout-narrow', midWindow);
+    midWindow.destroy();
+    const onPhone = await places(narrow);
+    const oneLine = (r) => Math.abs((r.menu[1] + r.menu[3] / 2) - (r.mute[1] + r.mute[3] / 2)) < 2; // the menu and Mute on one line
+    t.check('UI-LOOK-04', 'a wide window (1100 px): the controls are a column beside the transcript, the page does not scroll and the transcript reaches down to its footer at the window\'s bottom; 800 px: the controls above the transcript, each mic on one line; phone width: above it, a mic\'s meter under its menu, nothing scrolls sideways',
+      wide.beside && wide.page[1] <= wide.page[3] && wide.page[0] <= wide.page[2] && wide.foot[1] + wide.foot[3] > wide.page[3] - 40 && wide.transcript[3] > wide.page[3] * 0.6 && !oneLine(wide.rows[0])
+        && stacked.above && stacked.rows.filter((r) => r.meter).every(oneLine) && stacked.page[0] <= stacked.page[2]
+        && onPhone.above && !oneLine(onPhone.rows[0]) && onPhone.rows[0].meter[1] > onPhone.rows[0].menu[1] && onPhone.page[0] <= onPhone.page[2],
+      `1100 px: ${wide.beside ? 'beside' : 'not beside'}, page ${wide.page[1]} px in ${wide.page[3]} px, transcript ${wide.transcript[3]} px high; 800 px: ${stacked.above ? 'above' : 'not above'}, mic rows on one line: ${stacked.rows.filter((r) => r.meter).map(oneLine).join()}; `
+        + `phone: ${onPhone.above ? 'above' : 'not above'}, ${onPhone.page[0]} px page in ${onPhone.page[2]} px`);
+
+    // The full design (2026-12-19). Each mic has a tile with its number in its colour, which its meter has too; the
+    // slot after the last mic offers "Add a microphone"; four mics is the most (the stand-in's limit is the server's
+    // default). The page's fake devices get a fourth mic for it.
+    await openShelf();
+    await choose('.bar [data-set-theme="simple-dark"]');
+    await js(`(() => { const f = window.__fake; f.devices.push({ deviceId: 'mic-d', label: 'Desk Microphone', groupId: 'g-d', audio: 'a' }); f.present.push('mic-d'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`, tw);
+    await sleep(400);
+    const micRows = () => js(`[...document.querySelectorAll('#mics .field')].map((f, i) => {
+      const tile = f.querySelector('.mic-tile'), menu = f.querySelector('select'), level = document.querySelectorAll('#levels .level')[i];
+      return { tile: tile.textContent, colour: getComputedStyle(tile).backgroundColor, number: getComputedStyle(tile).color, free: f.classList.contains('free'), text: menu.selectedOptions[0].text, name: f.querySelector('span').textContent,
+        outline: getComputedStyle(menu).borderTopStyle, meter: level ? getComputedStyle(level.querySelector('.meter-fill')).backgroundColor : null };
+    })`, tw);
+    const chooseMic = async (slot, id) => {
+      await js(`(() => { const s = document.querySelectorAll('#mics select')[${slot}]; s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`, tw);
+      await sleep(300);
+    };
+    const alone = await micRows();
+    await chooseMic(1, 'mic-b');
+    await chooseMic(2, 'mic-c');
+    const threeRows = await micRows();
+    await chooseMic(3, 'mic-d');
+    const fourRows = await micRows();
+    await shot('layout-four-mics', tw);
+    await chooseMic(1, 'none'); // Mic 2 taken out: the two after it move up, and the slot is back
+    const backToThree = await micRows();
+    const MIC_COLOURS = ['rgb(96, 165, 250)', 'rgb(251, 146, 60)', 'rgb(52, 211, 153)', 'rgb(192, 132, 252)']; // blue, orange, green, purple
+    const tiles = (rows) => rows.map((r) => `${r.tile} ${r.text}`).join(' | ');
+    const slot = (r) => r.free && r.tile === '+' && r.text === 'Add a microphone' && r.outline === 'dashed' && r.meter === null;
+    const used = (rows, n) => rows.slice(0, n).every((r, i) => !r.free && r.tile === String(i + 1) && r.colour === MIC_COLOURS[i] && r.meter === MIC_COLOURS[i] && r.number === 'rgb(20, 20, 18)' && r.outline === 'solid' && r.name === `Mic ${i + 1}`);
+    t.check('UI-LOOK-05', 'each mic has a tile with its number in its colour (1 blue, 2 orange, 3 green, 4 purple), the colour of its meter; after the last mic a hollow slot offers "Add a microphone"; with four mics there is no slot, so four is the most; a mic taken out brings the slot back',
+      alone.length === 2 && used(alone, 1) && slot(alone[1]) && threeRows.length === 4 && used(threeRows, 3) && slot(threeRows[3])
+        && fourRows.length === 4 && used(fourRows, 4) && fourRows[3].text === 'Desk Microphone' && backToThree.length === 4 && used(backToThree, 3) && slot(backToThree[3]) && backToThree[1].text === 'USB Microphone',
+      `one mic: ${tiles(alone)}; three: ${tiles(threeRows)}; four: ${tiles(fourRows)} in ${fourRows.map((r) => r.colour).join(' ')}; one taken out: ${tiles(backToThree)}`);
+
+    // Stop shows for how long it has recorded, at its edge; the word in it stays "Stop".
+    const clock = () => js(`(() => { const b = document.getElementById('toggle'); return { attr: b.dataset.clock ?? null, shown: getComputedStyle(b, '::after').content, word: document.getElementById('toggleText').textContent }; })()`, tw);
+    const clockBefore = await clock();
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await clock()).word === 'Stop', 5000);
+    const clockAtStart = await clock();
+    await sleep(2300);
+    const clockLater = await clock();
+    // The window made low: the controls' column scrolls by itself under Start, Projector and Settings, which stay where
+    // they are; the page itself does not scroll, and the transcript still ends at the window's bottom.
+    tw.setContentSize(1100, 620);
+    await sleep(400);
+    const lowTop = await places();
+    const lowColumn = await js(`(() => { const side = document.querySelector('.side'); const before = side.scrollTop; side.scrollTop = 1e5; return [before, side.scrollTop, side.scrollHeight, side.clientHeight]; })()`, tw);
+    await sleep(200);
+    const lowScrolled = await places();
+    const lowOptions = await js(`document.getElementById('speaker').getBoundingClientRect().bottom <= innerHeight`, tw);
+    await shot('layout-low-window', tw);
+    await js(`document.querySelector('.side').scrollTop = 0`, tw);
+    tw.setContentSize(1100, 800);
+    await sleep(400);
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await clock()).word === 'Start', 5000);
+    const clockAfter = await clock();
+    t.check('UI-LOOK-06', 'while it records, Stop shows the recording\'s clock at its edge (mm:ss, counting), and its word stays "Stop"; no clock before Start nor after Stop',
+      clockBefore.attr === null && clockBefore.shown === 'none' && /^00:0[01]$/.test(clockAtStart.attr ?? '') && clockAtStart.shown.includes(clockAtStart.attr) && clockAtStart.word === 'Stop'
+        && /^00:0[2-5]$/.test(clockLater.attr ?? '') && clockLater.word === 'Stop' && clockAfter.attr === null && clockAfter.shown === 'none',
+      `before ${clockBefore.attr}; at Start ${clockAtStart.attr} (drawn ${clockAtStart.shown}), 2.3 s later ${clockLater.attr}; after Stop ${clockAfter.attr}`);
+    t.check('UI-LOOK-07', 'a low window (1100 × 620) with three mics: the controls\' column scrolls by itself, Start, Projector and Settings stay where they are over it, the page does not scroll and the transcript still ends at the window\'s bottom',
+      lowColumn[2] > lowColumn[3] && lowColumn[0] === 0 && lowColumn[1] > 0 && lowTop.buttons === lowScrolled.buttons && lowOptions
+        && lowScrolled.page[1] <= lowScrolled.page[3] && lowScrolled.foot[1] + lowScrolled.foot[3] > lowScrolled.page[3] - 2,
+      `the column is ${lowColumn[2]} px in ${lowColumn[3]} px and scrolled ${lowColumn[1]} px; buttons ${lowTop.buttons === lowScrolled.buttons ? 'unmoved' : `${lowTop.buttons} → ${lowScrolled.buttons}`}; page ${lowScrolled.page[1]} px in ${lowScrolled.page[3]} px`);
+
+    // Settings from the main window: a sheet over the transcript, so the mics and their meters stay in view. Over the
+    // projector, and in a window too narrow for two columns, a panel at the right.
+    const sheet = (w = tw) => js(`(() => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+      const d = document.getElementById('settings');
+      return { open: !d.hidden, position: getComputedStyle(d).position, box: box(d), work: box(document.querySelector('.work')), side: box(document.querySelector('.side')), bar: box(document.querySelector('.bar')),
+        start: box(document.getElementById('toggle')), mute: box(document.querySelector('#levels .mute')), window: [document.documentElement.clientWidth, innerHeight], focus: document.activeElement?.id ?? '',
+        columns: getComputedStyle(d).gridTemplateColumns.split(' ').length, page: [document.documentElement.scrollWidth, document.documentElement.scrollHeight] };
+    })()`, w);
+    const sheetClosed = await sheet();
+    await js(`document.getElementById('openSettings').click()`, tw);
+    await sleep(300);
+    const sheetOpen = await sheet();
+    await shot('settings-sheet', tw);
+    tw.setContentSize(1400, 800);
+    await sleep(400);
+    const sheetWide = await sheet();
+    await shot('settings-sheet-wide', tw);
+    tw.setContentSize(1100, 800);
+    await sleep(400);
+    await js(`document.getElementById('projector').click()`, tw);
+    await sleep(400);
+    const overProjector = await sheet();
+    await js(`document.querySelector('.stage-toolbar [data-action="close"]').click()`, tw);
+    await sleep(300);
+    const sheetAgain = await sheet();
+    await js(`document.getElementById('settingsClose').click()`, tw);
+    const narrowSheet = newWindow(800, 800);
+    await openShelf(narrowSheet);
+    await js(`document.getElementById('openSettings').click()`, narrowSheet);
+    await sleep(300);
+    const inNarrow = await sheet(narrowSheet);
+    narrowSheet.destroy();
+    const overTranscript = (x) => x.open && x.position === 'relative' && Math.abs(x.box[0] - x.work[0]) <= 1 && x.box[1] === x.bar[3] && x.box[2] === x.window[0] && x.box[3] === x.window[1] && x.side[2] <= x.box[0];
+    const panel = (x) => x.open && x.position === 'fixed' && x.box[2] === x.window[0] && x.box[1] === 0 && x.box[2] - x.box[0] <= 440 && x.columns === 1;
+    const sheetWrong = Object.entries({
+      'closed at first': !sheetClosed.open, 'a sheet over the transcript at 1100 px': overTranscript(sheetOpen), 'one column at 1100 px': sheetOpen.columns === 1, 'Close focused': sheetOpen.focus === 'settingsClose',
+      'Start unmoved': String(sheetOpen.start) === String(sheetClosed.start), 'Mute unmoved': String(sheetOpen.mute) === String(sheetClosed.mute),
+      'the page does not scroll': sheetOpen.page[0] <= sheetOpen.window[0] && sheetOpen.page[1] <= sheetOpen.window[1], 'a sheet at 1400 px': overTranscript(sheetWide), 'three columns at 1400 px': sheetWide.columns === 3,
+      'a panel over the projector': panel(overProjector), 'a sheet again after the projector': overTranscript(sheetAgain), 'a panel at 800 px': panel(inNarrow),
+    }).filter(([, right]) => !right).map(([what]) => what);
+    t.check('UI-LOOK-08', 'Settings from the main window is a sheet over the transcript: from the transcript\'s left edge to the window\'s right, under the header, down to the window\'s bottom, with the controls\' column (Start, the mics, their meters) left in view and unmoved, and Close focused; one column at 1100 px, three at 1400 px; over the projector and in an 800 px window it is a panel of at most 440 px at the right',
+      !sheetWrong.length,
+      `${sheetWrong.length ? `wrong: ${sheetWrong.join(', ')}; ` : ''}1100 px: ${sheetOpen.position} ${sheetOpen.box.join(',')} (transcript from ${sheetOpen.work[0]}, header to ${sheetOpen.bar[3]}, window ${sheetOpen.window.join('×')}), ${sheetOpen.columns} column, focus ${sheetOpen.focus}; 1400 px: ${sheetWide.columns} columns; `
+        + `over the projector: ${overProjector.position} ${overProjector.box.join(',')}, ${overProjector.columns} column; back: ${sheetAgain.position}; 800 px: ${inNarrow.position} ${inNarrow.box.join(',')} in ${inNarrow.window.join('×')}, ${inNarrow.columns} column`);
+
+    // What the page sends while the mics change (found by the review of the four-mic page). Everything it sends is
+    // recorded: each message, and of each chunk of audio its moment and how many mics it holds. Three mics are chosen
+    // (System default, the USB mic, the desk mic), and nothing records.
+    await js(`(() => {
+      window.__out = [];
+      const sockets = [];
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (d) {
+        if (!sockets.includes(this)) sockets.push(this);
+        window.__socket = this; // the connection in use, for a test to drop
+        const from = { at: performance.now(), ws: sockets.indexOf(this) }; // ws: which connection, in order
+        window.__out.push(typeof d === 'string' ? { ...from, msg: JSON.parse(d) } : { ...from, mics: new Uint32Array(d, 0, 1)[0] });
+        return send.call(this, d);
+      };
+    })()`, tw);
+    const sentOut = () => js('window.__out', tw);
+    /** Choose mics in one moment: [slot, device id] pairs, all in the same task of the page. */
+    const pickNow = (...list) => js(`(() => { for (const [slot, id] of ${JSON.stringify(list)}) { const s = document.querySelectorAll('#mics select')[slot]; s.value = id; s.dispatchEvent(new Event('change')); } })()`, tw);
+    /** The audio sent in the next `ms`: chunks a second (one capture sends 10), and how many mics they hold. */
+    const audioFor = async (ms) => {
+      const from = await js('performance.now()', tw);
+      await sleep(ms);
+      const chunks = (await sentOut()).filter((x) => x.mics && x.at >= from && x.at < from + ms);
+      return { perSec: chunks.length / (ms / 1000), mics: [...new Set(chunks.map((x) => x.mics))].sort().join() };
+    };
+    const button = () => js(`({ word: document.getElementById('toggleText').textContent, clock: document.getElementById('toggle').dataset.clock ?? null })`, tw);
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await button()).word === 'Stop', 5000);
+    await sleep(700);
+    await pickNow([1, 'none']); // Mic 2 (the USB mic) out: the desk mic is Mic 2 now
+    await sleep(700);
+    await pickNow([2, 'mic-b']); // a device not used so far, in the free place
+    await sleep(700);
+    await pickNow([2, 'mic-c']); // and the USB mic again there
+    await sleep(700);
+    await pickNow([0, 'mic-a']); // Mic 1 is System default: the device behind it, chosen by its name
+    await sleep(700);
+    const byName = await js(`document.querySelectorAll('#mics select')[0].value`, tw);
+    await pickNow([0, '']); // and System default again
+    await sleep(700);
+    const outbox = await sentOut();
+    const lists = outbox.filter((x) => x.msg?.type === 'devices').map((x) => x.msg.mics);
+    // Every chunk of audio holds as many mics as the list sent last before it: the list comes before its capture's audio.
+    let listed = 0;
+    let early = 0;
+    for (const x of outbox) {
+      if (x.msg?.type === 'devices') listed = x.msg.mics.length;
+      else if (x.mics && x.mics !== listed) early++;
+    }
+    const [l1 = [], l2 = [], l3 = [], l4 = [], l5 = [], l6 = []] = lists;
+    t.check('UI-MIC-06', 'the page tells the server which device each mic holds, before that capture\'s audio: a number per device; with Mic 2 of three taken out the third is Mic 2 with its number; a device not used before gets a number of its own; a device chosen again has the number it had; the device behind System default, chosen by its name, keeps System default\'s number',
+      lists.length === 6 && l1.length === 3 && new Set(l1).size === 3 && String(l2) === String([l1[0], l1[2]]) && l3.length === 3 && String(l3.slice(0, 2)) === String(l2) && !l1.includes(l3[2])
+        && String(l4) === String([l1[0], l1[2], l1[1]]) && byName === 'mic-a' && String(l5) === String(l4) && String(l6) === String(l4) && early === 0 && outbox.some((x) => x.mics),
+      `lists ${lists.map((l) => `[${l.join(', ')}]`).join(' → ')} (the fifth with Mic 1 chosen as ${byName || 'System default'}); ${outbox.filter((x) => x.mics).length} chunks of audio, ${early} of them with another number of mics than the list before them`);
+
+    // Opening the mics takes a moment, and another opening may begin meanwhile: only the newest one's capture may run.
+    await pickNow([2, 'none']);
+    await sleep(500);
+    await pickNow([1, 'none']);
+    await sleep(900); // one mic records
+    await pickNow([1, 'mic-b'], [2, 'mic-c']); // two mics added in the same moment
+    await sleep(1500);
+    const afterTwo = await audioFor(1500);
+    t.check('UI-CAP-01', 'two mics added in the same moment while recording: one capture goes on, of three mics, at the usual ten chunks a second (the first opening, overtaken, is closed)',
+      afterTwo.mics === '3' && afterTwo.perSec > 5 && afterTwo.perSec < 14, `chunks of ${afterTwo.mics || 'no'} mics, ${afterTwo.perSec.toFixed(1)} a second`);
+    await js(`(() => { const s = document.querySelectorAll('#mics select')[3]; s.value = 'mic-d'; s.dispatchEvent(new Event('change')); document.getElementById('toggle').click(); })()`, tw); // a fourth mic, and Stop at once
+    await sleep(1500);
+    const afterStop = await audioFor(1500);
+    const stopped = await button();
+    t.check('UI-CAP-02', 'a mic chosen and Stop pressed in the same moment: no audio is sent after Stop (the mics that were still opening are closed), and the button says Start',
+      afterStop.perSec === 0 && stopped.word === 'Start' && stopped.clock === null, `${afterStop.perSec.toFixed(1)} chunks a second after Stop; the button: ${stopped.word}${stopped.clock ? ` ${stopped.clock}` : ''}`);
+    await js(`(() => { const b = document.getElementById('toggle'); b.click(); b.click(); })()`, tw); // Start, twice
+    await until(async () => (await button()).word === 'Stop', 5000);
+    await sleep(1500);
+    const afterTwice = await audioFor(1500);
+    await js(`document.getElementById('toggle').click()`, tw);
+    await sleep(1300); // longer than the clock's second
+    const idle = await button();
+    const afterTwiceStop = await audioFor(1500);
+    t.check('UI-CAP-03', 'Start pressed twice in the same moment: one capture (four mics, ten chunks a second); after Stop no audio is sent and the button shows no clock',
+      afterTwice.mics === '4' && afterTwice.perSec > 5 && afterTwice.perSec < 14 && afterTwiceStop.perSec === 0 && idle.word === 'Start' && idle.clock === null,
+      `recording: chunks of ${afterTwice.mics || 'no'} mics, ${afterTwice.perSec.toFixed(1)} a second; after Stop: ${afterTwiceStop.perSec.toFixed(1)} a second, the button: ${idle.word}${idle.clock ? ` ${idle.clock}` : ''}`);
+
+    // The cases the second review found. Each chunk must hold as many mics as the list sent last before it on its
+    // connection; `since` leaves out what was sent before.
+    const mismatched = (out, since = 0) => {
+      const listedOn = new Map();
+      let wrong = 0;
+      out.slice(since).forEach((x) => {
+        if (x.msg?.type === 'devices') listedOn.set(x.ws, x.msg.mics.length);
+        else if (x.mics && x.mics !== listedOn.get(x.ws)) wrong++;
+      });
+      return wrong;
+    };
+    // A mic taken out while Start's mics are still opening (a Bluetooth mic takes a second; here every mic half a
+    // second): the mics that record are the ones chosen now. The page did nothing, as nothing recorded yet, so Start
+    // went on with the four mics it began with while the page showed three, under a list of three devices.
+    await js(`(() => { const md = navigator.mediaDevices; window.__open = md.getUserMedia; md.getUserMedia = async (c) => { await new Promise((r) => setTimeout(r, 500)); return window.__open.call(md, c); }; })()`, tw);
+    const nowThree = [l1[0], l3[2], l1[1]]; // System default, the device first used in UI-MIC-06, the USB mic: the first three chosen now
+    const beforeSlow = (await sentOut()).length;
+    await js(`document.getElementById('toggle').click()`, tw);
+    await sleep(150);
+    await pickNow([3, 'none']); // Mic 4 out, 0.15 s into the half second
+    await until(async () => (await button()).word === 'Stop', 6000);
+    await sleep(1200);
+    const slowAudio = await audioFor(1200);
+    const slowOut = (await sentOut()).slice(beforeSlow);
+    const slowLists = slowOut.filter((x) => x.msg?.type === 'devices').map((x) => x.msg.mics);
+    const slowChunks = [...new Set(slowOut.filter((x) => x.mics).map((x) => x.mics))].join();
+    const slowButton = await button();
+    await js(`(() => { navigator.mediaDevices.getUserMedia = window.__open; })()`, tw);
+    t.check('UI-CAP-04', 'a mic taken out while Start\'s mics are still opening (each takes half a second): the three mics chosen now record, under a list of those three devices, at ten chunks a second; no chunk of four mics is sent',
+      slowAudio.mics === '3' && slowAudio.perSec > 5 && slowAudio.perSec < 14 && slowChunks === '3' && slowLists.length >= 1 && String(slowLists.at(-1)) === String(nowThree)
+        && mismatched(slowOut) === 0 && slowButton.word === 'Stop',
+      `chunks of ${slowChunks || 'no'} mics, ${slowAudio.perSec.toFixed(1)} a second; lists ${slowLists.map((l) => `[${l.join(', ')}]`).join(' → ') || 'none'}; ${mismatched(slowOut)} chunks with another number of mics than their list; the button: ${slowButton.word}`);
+
+    // The connection drops while three mics record, a fourth is added while the server is away, and the page
+    // reconnects: the audio kept meanwhile is of two captures, and each must come after its own list. The page sent
+    // the newest list alone, so the server took the three mics' kept audio under the list of four.
+    const beforeDrop = (await sentOut()).length;
+    await js(`window.__socket.close()`, tw);
+    await sleep(500); // half a second of three mics is kept
+    await pickNow([3, 'mic-d']); // a fourth mic while the server is away
+    await until(async () => (await sentOut()).slice(beforeDrop).some((x) => x.msg?.type === 'options'), 6000); // connected again
+    await sleep(900);
+    const back = (await sentOut()).slice(beforeDrop);
+    const next = back.find((x) => x.msg?.type === 'options')?.ws;
+    const onNext = back.filter((x) => x.ws === next);
+    const order: string[] = []; // the new connection's lists and audio in the order sent: "list 3", "3 mics" …, runs joined
+    onNext.forEach((x) => {
+      const word = x.msg?.type === 'devices' ? `list ${x.msg.mics.length}` : x.mics ? `${x.mics} mics` : '';
+      if (word && order.at(-1) !== word) order.push(word);
+    });
+    const count = (n) => onNext.filter((x) => x.mics === n).length;
+    const nextLists = onNext.filter((x) => x.msg?.type === 'devices').map((x) => x.msg.mics);
+    t.check('UI-NET-02', 'the connection drops, a fourth mic is added while the server is away, the page reconnects: the audio kept is sent in order, the three mics\' after the list of their three devices and the four mics\' after the list of four, and the audio recorded from then on is of four mics',
+      String(order) === 'list 3,3 mics,list 4,4 mics' && count(3) >= 3 && count(4) >= 5 && mismatched(onNext) === 0
+        && String(nextLists[0]) === String(nowThree) && String(nextLists[1]?.slice(0, 3)) === String(nowThree) && new Set(nextLists[1]).size === 4,
+      `sent on the new connection: ${order.join(', ') || 'no audio'} (${count(3)} chunks of three mics, ${count(4)} of four); lists ${nextLists.map((l) => `[${l.join(', ')}]`).join(' → ') || 'none'}; ${mismatched(onNext)} chunks with another number of mics than their list`);
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await button()).word === 'Start', 5000);
+
+    // A warning while Settings is open: the sheet covers the transcript and the warnings over it, so Settings shows them
+    // too, in its head. A mic is unplugged while it records, then the server says it is behind.
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await button()).word === 'Stop', 5000);
+    await js(`document.getElementById('openSettings').click()`, tw);
+    await sleep(300);
+    await js(`(() => { const f = window.__fake; f.present = f.present.filter((x) => x !== 'mic-c'); const t = f.tracks['mic-c']; if (t && t.readyState === 'live') { t.stop(); t.dispatchEvent(new Event('ended')); } navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`, tw);
+    await until(() => js(`!document.getElementById('settingsError').hidden`, tw), 5000);
+    shelf.send({ type: 'behind', seconds: 45 });
+    await sleep(300);
+    const warnings = () => js(`(() => {
+      const seen = (id) => {
+        const el = document.getElementById(id), r = el.getBoundingClientRect();
+        const top = r.height ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+        return { text: el.hidden ? '' : el.textContent, inView: Boolean(top && (top === el || el.contains(top))) };
+      };
+      return { settingsError: seen('settingsError'), settingsBehind: seen('settingsBehind'), error: seen('error'), behind: seen('behind'), open: !document.getElementById('settings').hidden };
+    })()`, tw);
+    const warned = await warnings();
+    await shot('settings-warning', tw);
+    tw.setContentSize(1100, 620); // low enough for the sheet to scroll
+    await sleep(400);
+    const sheetScroll = await js(`(() => { const d = document.getElementById('settings'); d.scrollTop = 1e5; return [d.scrollTop, d.scrollHeight, d.clientHeight]; })()`, tw);
+    await sleep(200);
+    const warnedScrolled = await warnings();
+    tw.setContentSize(1100, 800);
+    await js(`document.getElementById('settingsClose').click()`, tw);
+    await sleep(300);
+    const warnedClosed = await warnings();
+    const unplugged = (x) => x.text.includes('not connected');
+    t.check('UI-LOOK-10', 'a warning while Settings covers the transcript (a mic unplugged, the model behind): Settings shows both in its head, in view, also with the sheet scrolled to its end; the ones over the transcript are covered meanwhile and in view again once Settings is closed',
+      warned.open && unplugged(warned.settingsError) && warned.settingsError.inView && warned.settingsBehind.text.includes('45 s behind') && warned.settingsBehind.inView
+        && unplugged(warned.error) && !warned.error.inView && !warned.behind.inView && sheetScroll[0] > 0 && warnedScrolled.settingsError.inView && warnedScrolled.settingsBehind.inView
+        && !warnedClosed.open && unplugged(warnedClosed.error) && warnedClosed.error.inView && warnedClosed.behind.inView,
+      `in Settings: "${warned.settingsError.text}" ${warned.settingsError.inView ? 'in view' : 'NOT in view'}, "${warned.settingsBehind.text}" ${warned.settingsBehind.inView ? 'in view' : 'NOT in view'}; over the transcript meanwhile: ${warned.error.inView ? 'in view' : 'covered'}; `
+        + `the sheet scrolled ${sheetScroll[0]} px (${sheetScroll[1]} px in ${sheetScroll[2]} px): ${warnedScrolled.settingsError.inView && warnedScrolled.settingsBehind.inView ? 'still in view' : 'NOT in view'}; Settings closed: ${warnedClosed.error.inView && warnedClosed.behind.inView ? 'in view over the transcript' : 'NOT in view'}`);
+    shelf.send({ type: 'behind', seconds: 0 });
+    await js(`document.getElementById('toggle').click()`, tw);
+    await until(async () => (await button()).word === 'Start', 5000);
+    await js(`(() => { const f = window.__fake; if (!f.present.includes('mic-c')) f.present.push('mic-c'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`, tw);
+    await pickNow([1, 'none']); // three mics again, as the checks before left them
+    await sleep(300);
+
     // Storage that takes no theme (full, or the site's data blocked): the choice still lasts until the page closes.
     nativeTheme.themeSource = 'dark';
     await openShelf();
@@ -319,6 +720,112 @@ app.whenReady().then(async () => {
       `${unsaved.join(' → ')}; system turned light: ${afterSystem.theme}; stored ${afterSystem.stored}`);
     for (const w of [narrow, cw, tw]) w.destroy();
     nativeTheme.themeSource = 'system';
+
+    {
+      // ---------- the recording's clock after hours ----------
+      // A meeting can run for a day. The page's clock is moved ahead (performance.now, which showClock() reads), in a
+      // window of its own so nothing else sees the jump: the clock then reads h:mm:ss, which is wider than mm:ss.
+      const hw = newWindow(1100, 800);
+      await openShelf(hw);
+      const clockBox = () => js(`(() => {
+        const b = document.getElementById('toggle'), r = b.getBoundingClientRect(), after = getComputedStyle(b, '::after');
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById('toggleText'));
+        const word = range.getBoundingClientRect();
+        const right = r.right - parseFloat(getComputedStyle(b).borderRightWidth) - parseFloat(after.right);
+        return { clock: b.dataset.clock ?? null, drawn: after.content, clockLeft: right - parseFloat(after.width), clockRight: right, wordLeft: word.left, wordRight: word.right,
+          button: [r.left, r.top, r.width, r.height].map(Math.round).join(), inside: [r.left, r.right], page: [document.documentElement.scrollWidth, innerWidth] };
+      })()`, hw);
+      const ahead = async (hours: number) => {
+        await js(`(() => { window.__now ??= performance.now.bind(performance); performance.now = () => window.__now() + ${hours} * 3600e3; })()`, hw);
+        await sleep(1300); // the clock is redrawn every second
+        return clockBox();
+      };
+      await js(`document.getElementById('toggle').click()`, hw);
+      await until(async () => (await clockBox()).clock !== null, 5000);
+      const minutes = await clockBox();
+      const after3 = await ahead(3);
+      const after12 = await ahead(12);
+      hw.setContentSize(390, 844);
+      await sleep(500);
+      const phoneMinutes = await ahead(0);
+      const phone12 = await ahead(12);
+      await js(`document.getElementById('toggle').click()`, hw);
+      hw.destroy();
+      // Clear of the word by 6 px or more, and inside the button.
+      const clear = (x) => x.clockLeft >= x.wordRight + 6 && x.clockRight <= x.inside[1] && x.clockLeft >= x.inside[0] && x.page[0] <= x.page[1];
+      const words = (x) => `${x.clock} (word to ${Math.round(x.wordRight)} px, clock from ${Math.round(x.clockLeft)} px)`;
+      t.check('UI-LOOK-09', 'the clock after hours reads h:mm:ss (3 hours, 12 hours), drawn in the Stop button clear of its word, at 1100 px and at phone width; the button and its word stay where they were with mm:ss',
+        /^00:0\d$/.test(minutes.clock ?? '') && /^3:00:0\d$/.test(after3.clock ?? '') && /^12:00:0\d$/.test(after12.clock ?? '') && /^12:00:0\d$/.test(phone12.clock ?? '')
+          && [minutes, after3, after12, phoneMinutes, phone12].every(clear) && [after3, after12].every((x) => x.button === minutes.button && Math.abs(x.wordLeft - minutes.wordLeft) < 1)
+          && phone12.button === phoneMinutes.button && Math.abs(phone12.wordLeft - phoneMinutes.wordLeft) < 1 && after12.drawn.includes(after12.clock),
+        `1100 px: ${[minutes, after3, after12].map(words).join(', ')}; button ${minutes.button} → ${after12.button}; phone: ${[phoneMinutes, phone12].map(words).join(', ')}; button ${phoneMinutes.button} → ${phone12.button}`);
+    }
+
+    {
+      // ---------- four mics through the page, the most the app takes ----------
+      // A real server (MAX_MICS unset: four) with the ElevenLabs stand-in as its model, so this needs no speech model:
+      // which mic a line is on is the page's and the server's work, whatever writes the words (SCN-10 asks the same of
+      // the real model). Each fake mic plays its channel of the four-mic room of the other suites (meeting.ts), in
+      // real time: four people in turn, then the people on mics 3 and 4 at once, then mic 1 again.
+      const room = fourMicRoom();
+      const voices4 = scratch('ui-four-mics');
+      scratchDirs.push(voices4);
+      Room.render(room).forEach((x, i) => saveWav(path.join(voices4, `${'abcd'[i]}.wav`), x));
+      const cloud = await fakeElevenLabs({ text: (c) => `rostirea${c.index} cuvântul${c.index} fraza${c.index}` });
+      fakes.push(cloud);
+      const fourServer = await serve({ model: 'elevenlabs-scribe-v2', env: { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: cloud.url } });
+      const fw = newWindow(1100, 900, voices4);
+      await open(fourServer, fw);
+      await js(`(() => { const f = window.__fake; f.devices.push({ deviceId: 'mic-d', label: 'Desk Microphone', groupId: 'g-d', audio: 'd' }); f.present.push('mic-d'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`, fw);
+      await sleep(400);
+      for (const [slot, id] of [[1, 'mic-b'], [2, 'mic-c'], [3, 'mic-d']] as const) {
+        await js(`(() => { const s = document.querySelectorAll('#mics select')[${slot}]; s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`, fw);
+        await sleep(300);
+      }
+      await js(`(() => { const c = document.getElementById('saveAudio'); c.checked = true; c.dispatchEvent(new Event('change')); })()`, fw);
+      const chosen = await state(fw);
+      await js(`document.getElementById('toggle').click()`, fw);
+      const recordedFrom = Date.now();
+      let fs4 = await waitFor((x) => finals(x).length >= FOUR_MIC_ROOM.lines, (room.length + 20) * 1000, fw);
+      while (Date.now() - recordedFrom < (room.length + 1) * 1000) await sleep(200); // the room's last second of quiet
+      const during = await state(fw);
+      await js(`document.getElementById('toggle').click()`, fw);
+      await sleep(1500);
+      fs4 = await state(fw);
+      await shot('four-mics-recorded', fw);
+      const colours = await js(`[...document.querySelectorAll('#transcript .line:not(.partial)')].map((l) => getComputedStyle(l.querySelector('.who')).color)`, fw);
+      const tileColours = await js(`[...document.querySelectorAll('#mics .mic-tile')].map((x) => getComputedStyle(x).backgroundColor)`, fw);
+      // The same lines as captions: each in its mic's caption colour (the projector has its own four, per theme).
+      await js(`document.getElementById('projector').click()`, fw);
+      await sleep(600);
+      const captions = await js(`(() => {
+        const probe = document.createElement('span');
+        document.getElementById('stage').append(probe);
+        const token = [1, 2, 3, 4].map((n) => { probe.style.color = 'var(--stage-mic-' + n + ')'; return getComputedStyle(probe).color; });
+        probe.remove();
+        return { token, lines: [...document.querySelectorAll('#stage .stage-line')].filter((l) => l.textContent.trim()).map((l) => ({ mic: l.dataset.mic ?? '?', colour: getComputedStyle(l).color })) };
+      })()`, fw);
+      await shot('four-mics-projector', fw);
+      fw.destroy();
+      const said = finals(fs4);
+      const order = said.map((l) => l.who.replace('Mic ', '')).join('');
+      const files4 = fs.readdirSync(fourServer.transcripts).sort();
+      const wavs4 = files4.filter((f) => f.endsWith('.wav'));
+      const wavSec4 = wavs4.map((f) => (fs.statSync(path.join(fourServer.transcripts, f)).size - 44) / (2 * SR));
+      const txt4 = files4.filter((f) => f.endsWith('.txt')).flatMap((f) => fs.readFileSync(path.join(fourServer.transcripts, f), 'utf8').split('\n').filter(Boolean));
+      const txtOrder = txt4.map((l) => l.match(/^\[\d\d:\d\d\] Mic (\d): \S/)?.[1] ?? '?').join('');
+      t.check('UI-MIC-05', 'four mics chosen and recorded through the page: four people in turn, then mics 3 and 4 at once, then mic 1: seven lines, each labelled with its speaker\'s mic and in that mic\'s colour; four labelled meters; the server\'s .txt names the same mics and it writes a WAV per mic',
+        chosen.fields.length === 4 && chosen.fields.every((f, i) => f.name === `Mic ${i + 1}` && f.value !== 'none') && during.levels.length === 4 && during.levels.every((l, i) => l.who === `Mic ${i + 1}`)
+          && said.length === FOUR_MIC_ROOM.lines && /^1234(34|43)1$/.test(order) && said.every((l, i) => l.mic === l.who.replace('Mic ', '') && colours[i] === tileColours[Number(l.mic) - 1])
+          && new Set(tileColours).size === 4 && txtOrder === order && wavs4.length === 4 && wavs4.every((f, i) => f.endsWith(`-mic${i + 1}.wav`)) && Math.max(...wavSec4) - Math.min(...wavSec4) < 0.5 && wavSec4[0] >= room.length,
+        `menus ${chosen.fields.map((f) => `${f.name}=${f.text}`).join(', ')}; meters ${during.levels.map((l) => l.who).join(', ')}; lines on mics ${order || 'none'} (${said.map((l) => l.text).join(' | ')}); `
+          + `colours ${colours.every((c, i) => c === tileColours[Number(said[i]?.mic) - 1]) ? 'as the tiles' : colours.join(' ')}; .txt mics ${txtOrder}; WAVs ${wavs4.map((f, i) => `${f.replace(/^.*-(mic\d)\.wav$/, '$1')} ${wavSec4[i].toFixed(1)} s`).join(', ')}`);
+      const captionMics = captions.lines.map((l) => l.mic).join('');
+      t.check('UI-MIC-07', 'the four-mic recording as captions (the projector): the newest lines, each with its mic\'s caption colour, the four colours all different and the third or fourth mic\'s among them',
+        captions.lines.length >= 2 && order.endsWith(captionMics) && captions.lines.every((l) => l.colour === captions.token[Number(l.mic) - 1]) && new Set(captions.token).size === 4 && /[34]/.test(captionMics),
+        `captions of mics ${captionMics || 'none'} (the transcript: ${order}); colours ${captions.lines.every((l) => l.colour === captions.token[Number(l.mic) - 1]) ? 'each its mic\'s' : captions.lines.map((l) => l.colour).join(' ')}; the four: ${captions.token.join(' ')}`);
+    }
 
     {
       // ---------- a speaker's calibration: the reading screens (#83, phase 2a), on a stand-in server ----------
@@ -708,8 +1215,8 @@ app.whenReady().then(async () => {
     // ---------- one mic: the page as before ----------
     let s = await open();
     t.check('UI-LOAD-01', 'the page loads ready, with the model menu filled', s.status === 'ready' && s.models.length >= 1, `${s.models.length} models`);
-    t.check('UI-MIC-01', 'Mic 1 and Mic 2 menus; Mic 2 starts as None; one unlabeled meter',
-      s.fields.length === 2 && s.fields[0].name === 'Mic 1' && s.fields[1].value === 'none' && s.levels.length === 1 && !s.levels[0].who, s.fields.map((f) => `${f.name}=${f.text}`).join(', '));
+    t.check('UI-MIC-01', 'at first: Mic 1\'s menu and one free slot after it that offers "Add a microphone" (not chosen: none); one unlabeled meter',
+      s.fields.length === 2 && s.fields[0].name === 'Mic 1' && s.fields[1].value === 'none' && s.fields[1].text === 'Add a microphone' && s.levels.length === 1 && !s.levels[0].who, s.fields.map((f) => `${f.name}=${f.text}`).join(', '));
     t.check('UI-MIC-02', 'the mic behind "System default" (Mic 1) is greyed out in Mic 2', s.fields[1].options.includes('mic-a:off') && s.fields[1].options.includes('mic-b'), s.fields[1].options.join(' '));
     await click('toggle');
     s = await waitFor((x) => finals(x).length >= 1);
@@ -746,12 +1253,19 @@ app.whenReady().then(async () => {
     s = await waitFor((x) => x.levels.every((l) => l.width > 0), 5000);
     t.check('UI-MIC-04', 'both meters move while recording', s.levels.every((l) => l.width > 0), s.levels.map((l) => `${l.who} ${l.width.toFixed(0)}%`).join(', '));
     s = await waitFor((x) => x.lines.some((l) => l.partial && l.mic === '1') && x.lines.some((l) => l.partial && l.mic === '2'), 9000); // steady live text: a word shows from a mic's second guess
-    t.check('UI-TX-02', 'live text from both mics at once, each in its mic colour',
-      s.lines.some((l) => l.partial && l.mic === '1') && s.lines.some((l) => l.partial && l.mic === '2') && new Set(s.lines.filter((l) => l.partial).map((l) => l.color)).size === 2);
+    // The design of 2026-12-19: live text is grey whoever speaks, and the mic's colour is on its label and its caret
+    // (before, the live text itself had the mic's colour, dimmed). A final line has its mic's colour (UI-TX-03).
+    const liveLines = s.lines.filter((l) => l.partial);
+    const liveGrey = `rgb(${[1, 3, 5].map((i) => parseInt(s.liveGrey.slice(i, i + 2), 16)).join(', ')})`;
+    t.check('UI-TX-02', 'live text from both mics at once: grey whoever speaks (the theme\'s live-text colour), each line\'s mic label and caret in its mic\'s colour, the two mics\' colours different',
+      liveLines.some((l) => l.mic === '1') && liveLines.some((l) => l.mic === '2') && liveLines.every((l) => l.color === liveGrey && l.caret === l.label && l.label !== liveGrey)
+        && new Set(liveLines.map((l) => l.label)).size === 2,
+      `live text ${[...new Set(liveLines.map((l) => l.color))].join(' / ')} (the theme's: ${liveGrey}); labels ${liveLines.map((l) => `Mic ${l.mic} ${l.label}`).join(', ')}; carets ${liveLines.map((l) => l.caret).join(', ')}`);
     await shot('two-mics-live');
     s = await waitFor((x) => finals(x).length >= 3 && !x.lines.some((l) => l.partial), 20000);
     t.check('UI-TX-03', 'final lines say which mic heard them and are coloured per mic',
-      finals(s).every((l) => l.who === `Mic ${l.mic}`) && new Set(finals(s).map((l) => l.mic)).size === 2, finals(s).map((l) => `${l.who}: ${l.text.slice(0, 20)}`).join(' | '));
+      finals(s).every((l) => l.who === `Mic ${l.mic}` && l.color === l.label) && new Set(finals(s).map((l) => l.mic)).size === 2 && new Set(finals(s).map((l) => l.color)).size === 2,
+      finals(s).map((l) => `${l.who} ${l.color}: ${l.text.slice(0, 20)}`).join(' | '));
     t.check('UI-TX-04', 'lines spoken at the same time are marked ⇄', finals(s).filter((l) => l.overlap).length >= 2);
     await shot('two-mics-final');
     await click('toggle');

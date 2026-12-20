@@ -35,7 +35,7 @@ app.on('window-all-closed', () => {}); // closing the test's windows must not qu
 // ---------- the page ----------
 
 const pageErrors: string[] = [];
-function newWindow({ loop = false, width = 1100, height = 900 } = {}) {
+function newWindow({ loop = false, width = 1100, height = 900, speakers = SPEAKERS } = {}) {
   const w = new BrowserWindow({
     width,
     height,
@@ -45,7 +45,7 @@ function newWindow({ loop = false, width = 1100, height = 900 } = {}) {
       contextIsolation: false,
       sandbox: false,
       backgroundThrottling: false, // a long run behaves like a window on screen
-      additionalArguments: [`--ui-speakers=${SPEAKERS}`, ...(loop ? ['--ui-loop'] : [])],
+      additionalArguments: [`--ui-speakers=${speakers}`, ...(loop ? ['--ui-loop'] : [])],
     },
   });
   w.webContents.on('console-message', (e) => e.level === 'error' && pageErrors.push(e.message));
@@ -304,6 +304,68 @@ async function pageGroup() {
     const mb = (x) => p(x / 1048576, 1);
     t.check('STRESS-PAGE-07', `Clear with ${shown} lines: within 300 ms, page memory back within 20 MB of the start`, clearMs <= 300 && heap1 - heap0 <= 20 * 1048576,
       `Clear took ${p(clearMs, 0)} ms; JS heap ${mb(heap0)} MB at the start, ${mb(heapFull)} MB full, ${mb(heap1)} MB after Clear; page process ${processMb(win)} MB`);
+
+    // PAGE-09: four mics, the most the app takes, in a window of its own whose fake mics hiss (so each has a level and
+    // a state). Lines from all four at 25 a second, each mic's state flipping between speech and listening with them,
+    // Mic 3 muted and unmuted on the way: every line carries its mic's label and colour, and Start, Projector,
+    // Settings, every mic's tile, menu, meter and Mute button stay at the pixel they had before the first line.
+    const hissing = scratch('ui-stress-four-mics');
+    let seed = 7;
+    const hiss = () => Float32Array.from({ length: 10 * SR }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647 * 2 - 1) * 0.0017); // about -60 dBFS
+    for (const f of ['a', 'b', 'c', 'd']) saveWav(path.join(hissing, `${f}.wav`), hiss());
+    const four = newWindow({ loop: true, speakers: hissing });
+    try {
+      await open(four, fake.url); // Mic 2 chosen
+      await js(four, `(() => { const f = window.__fake; f.devices.push({ deviceId: 'mic-d', label: 'Desk Microphone', groupId: 'g-d', audio: 'd' }); f.present.push('mic-d'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`);
+      await sleep(400);
+      for (const [slot, id] of [[2, 'mic-c'], [3, 'mic-d']] as const) {
+        await js(four, `(() => { const s = document.querySelectorAll('#mics select')[${slot}]; s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`);
+        await sleep(300);
+      }
+      await click(four, 'toggle');
+      await sleep(1500);
+      const controls = (): Promise<string> => js(four, `[...document.querySelectorAll('#toggle, #projector, #openSettings, #mics .mic-tile, #mics select, #levels .meter, #levels .mute')].map((el) => {
+        const r = el.getBoundingClientRect();
+        return [r.left, r.top, r.width, r.height].map(Math.round).join();
+      }).join(' ')`);
+      const mute3 = () => js(four, `document.querySelectorAll('#levels .mute')[2].click()`);
+      const M = short ? 200 : 600;
+      const lines4 = fakeLines(0, M).map((l, i) => ({ ...l, mic: i % 4 }));
+      const before = await controls();
+      const seenPlaces = new Set([before]);
+      const states = new Set<string>();
+      let sampling = true;
+      const sampler = (async () => {
+        while (sampling) {
+          seenPlaces.add(await controls());
+          for (const x of await micStates(four)) states.add(x);
+          await sleep(150);
+        }
+      })();
+      const shown4 = () => js(four, `document.querySelectorAll('#transcript .line:not(.partial)').length`);
+      for (let i = 0; i < M; i++) {
+        if (i === Math.floor(M / 3) || i === Math.floor((2 * M) / 3)) await mute3(); // muted for the middle third
+        // The mic says "speech" while its sentence is on the way, as in a meeting: the line's end comes 40 ms later.
+        const [speaking, guess1, guess2, final, quiet] = messages(lines4[i]);
+        for (const msg of [speaking, guess1, guess2]) fake.send(msg);
+        await sleep(40);
+        for (const msg of [final, quiet]) fake.send(msg);
+      }
+      const all4 = await waitFor(async () => (await shown4()) >= M, 60000);
+      sampling = false;
+      await sampler;
+      const after = await controls();
+      const dom4 = await js(four, `[...document.querySelectorAll('#transcript .line:not(.partial)')].map((l) => ({ mic: l.dataset.mic, who: l.querySelector('.who').textContent, colour: getComputedStyle(l.querySelector('.who')).color }))`);
+      const tiles4 = await js(four, `[...document.querySelectorAll('#mics .mic-tile')].map((x) => getComputedStyle(x).backgroundColor)`);
+      const mislabelled = dom4.filter((d, i) => d.mic !== String(lines4[i]?.mic + 1) || d.who.trim() !== `Mic ${lines4[i]?.mic + 1}` || d.colour !== tiles4[lines4[i]?.mic]).length;
+      t.check('STRESS-PAGE-09', `four mics, ${M} lines at 25 a second with every mic's state changing and Mic 3 muted on the way: each line has its mic's label and colour; Start, Projector, Settings, the mics' tiles, menus, meters and Mute buttons never move`,
+        all4 && dom4.length === M && mislabelled === 0 && new Set(tiles4).size === 4 && seenPlaces.size === 1 && after === before && before.split(' ').length === 3 + 4 * 4
+          && ['speech', 'listening', 'muted'].every((x) => states.has(x)),
+        `${dom4.length} of ${M} lines shown, ${mislabelled} with another mic's label or colour; ${before.split(' ').length} controls watched, ${seenPlaces.size} set(s) of places seen${seenPlaces.size > 1 || after !== before ? ` (before ${before}; after ${after})` : ''}; `
+        + `mic states seen: ${[...states].join(', ')}`);
+    } finally {
+      four.destroy();
+    }
     t.check('STRESS-PAGE-08', 'no errors in the page console during the whole run', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
     captions.destroy();
   } finally {
@@ -389,6 +451,9 @@ async function soak() {
     const onCaptions = await waitFor(async () => (await captionText()).includes(newest), 1000);
     // SOAK-08: where the model runs after the hours, as the page says it (#39): still the GPU, never moved to the CPU.
     const where = await js(win, `({ text: document.getElementById('statusText').textContent, title: document.getElementById('status').title })`);
+    // SOAK-10: the Stop button's clock after the hours, its hidden part included (a hidden page's timers are slowed).
+    const clock = await js(win, `document.getElementById('toggle').dataset.clock ?? ''`);
+    const clockAt = (Date.now() - start) / 1000;
     await click(win, 'toggle');
     const stop = Date.now();
     await sleep(8000);
@@ -487,6 +552,9 @@ async function soak() {
         `hidden from ${p(hidden.from / 60, 1)} to ${p(hidden.to / 60, 1)} min (the page said ${[...new Set(hidden.states)].join(', ')}): caught ${g.solo.caught + g.overlapped.caught}/${n}, wrong ${g.wrong}, solo p95 ${p(soloP95, 1)} s; `
         + `the caption window showed ${changed} different texts in ${hidden.captions.length} minutes, the newest line ${hidden.newest ? 'there' : 'missing'}; shown again: ${shownAgain.lines} lines on the page, ${shownAgain.finals} received`);
     } else t.skip('STRESS-SOAK-09', 'the soak\'s last part with the window hidden', Number.isNaN(hidden.from) ? 'the soak was too short to hide its window' : `the window could not be hidden here: the page said ${[...new Set(hidden.states)].join(', ')} (a Mac with its screen locked did so on 2026-12-18: leave the screen unlocked)`);
+    const clockSec = clock.split(':').reduce((sum: number, x: string) => sum * 60 + Number(x), 0);
+    t.check('STRESS-SOAK-10', 'after the hours the Stop button\'s clock reads the time since Start, within 5 s (h:mm:ss past the first hour), the part with the window hidden included',
+      /^(\d+:)?\d\d:\d\d$/.test(clock) && Math.abs(clockSec - clockAt) <= 5 && (clockAt < 3600 || /^\d+:\d\d:\d\d$/.test(clock)), `the clock read ${clock || 'nothing'} (${clockSec} s) ${p(clockAt, 0)} s after Start`);
   } finally {
     win.destroy();
     captions.destroy();

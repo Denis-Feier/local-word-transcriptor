@@ -24,14 +24,15 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/mics.js': ['mics.js', 'text/javascript; charset=utf-8'],
   '/speaker.js': ['speaker.js', 'text/javascript; charset=utf-8'],
   '/backlog.js': ['backlog.js', 'text/javascript; charset=utf-8'],
+  '/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
   '/order.js': ['order.js', 'text/javascript; charset=utf-8'],
   '/calibrate.js': ['calibrate.js', 'text/javascript; charset=utf-8'],
   '/pcm-worklet.js': ['pcm-worklet.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   // The SENS themes (#77): the logo and the fonts, served from here so the app stays offline; the fonts' licences ship with them.
   '/logo.svg': ['logo.svg', 'image/svg+xml'],
-  '/fonts/oswald-latin-500-normal.woff2': ['fonts/oswald-latin-500-normal.woff2', 'font/woff2'],
-  '/fonts/oswald-latin-ext-500-normal.woff2': ['fonts/oswald-latin-ext-500-normal.woff2', 'font/woff2'],
+  '/fonts/oswald-latin-600-normal.woff2': ['fonts/oswald-latin-600-normal.woff2', 'font/woff2'],
+  '/fonts/oswald-latin-ext-600-normal.woff2': ['fonts/oswald-latin-ext-600-normal.woff2', 'font/woff2'],
   '/fonts/league-spartan-latin-400-normal.woff2': ['fonts/league-spartan-latin-400-normal.woff2', 'font/woff2'],
   '/fonts/league-spartan-latin-ext-400-normal.woff2': ['fonts/league-spartan-latin-ext-400-normal.woff2', 'font/woff2'],
   '/fonts/league-spartan-latin-600-normal.woff2': ['fonts/league-spartan-latin-600-normal.woff2', 'font/woff2'],
@@ -40,6 +41,8 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/fonts/jetbrains-mono-latin-ext-400-normal.woff2': ['fonts/jetbrains-mono-latin-ext-400-normal.woff2', 'font/woff2'],
   '/fonts/jetbrains-mono-latin-500-normal.woff2': ['fonts/jetbrains-mono-latin-500-normal.woff2', 'font/woff2'],
   '/fonts/jetbrains-mono-latin-ext-500-normal.woff2': ['fonts/jetbrains-mono-latin-ext-500-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-700-normal.woff2': ['fonts/jetbrains-mono-latin-700-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-ext-700-normal.woff2': ['fonts/jetbrains-mono-latin-ext-700-normal.woff2', 'font/woff2'],
   '/fonts/OFL-oswald.txt': ['fonts/OFL-oswald.txt', 'text/plain; charset=utf-8'],
   '/fonts/OFL-league-spartan.txt': ['fonts/OFL-league-spartan.txt', 'text/plain; charset=utf-8'],
   '/fonts/OFL-jetbrains-mono.txt': ['fonts/OFL-jetbrains-mono.txt', 'text/plain; charset=utf-8'],
@@ -300,6 +303,7 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'reset') session.reset();
     else if (msg.type === 'resume') session.resume(msg, [...sessions]);
     else if (msg.type === 'options') session.setOptions(msg);
+    else if (msg.type === 'devices') session.setDevices(msg.mics);
     else if (msg.type === 'select') selectModel(msg.id);
     else if (msg.type === 'install') install(msg.id);
     else if (msg.type === 'tuning') updateTuning(msg);
