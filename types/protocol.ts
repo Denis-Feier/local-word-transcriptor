@@ -140,6 +140,23 @@ export interface MicSettingsMessage {
   profiles: Profile[];
 }
 
+/**
+ * The model each mic slot uses and how it is (loading, ready, error), sent on connect and when any of them changes.
+ * With 'shared' settings, or a mic whose profile has no model, that is the room's model (the `status` message's).
+ */
+export interface MicModelsMessage {
+  type: 'micModels';
+  /** One entry per mic slot (MAX_MICS), Mic 1 first. */
+  mics: TranscriberStatus[];
+  /** The models loaded now, one copy each however many mics use it: the room's first. */
+  loaded: string[];
+  /** About how much memory the loaded models take (their size on disk), and how much this computer has, in MB. */
+  needMb: number;
+  totalMb: number;
+  /** Set when more than one model is loaded: they may not fit in memory, or keep up together. */
+  warning: string | null;
+}
+
 /** To the window that asked: its change to the profiles was made. `id` is the profile's (a new one's too). */
 export interface ProfileDoneMessage {
   type: 'profileDone';
@@ -170,6 +187,7 @@ export type ServerMessage =
   | BehindMessage
   | ServerOptionsMessage
   | MicSettingsMessage
+  | MicModelsMessage
   | ProfileDoneMessage
   | ProfileRefusedMessage;
 
@@ -223,10 +241,11 @@ export interface SelectMessage {
   id: string;
 }
 
-/** Download a model; it is selected when done. */
+/** Download a model; it is selected when done, unless `select` is false (a mic's own model: the room's stays). */
 export interface InstallMessage {
   type: 'install';
   id: string;
+  select?: boolean;
 }
 
 /** A slider moved (`values`), or Reset to defaults (`reset`). */
@@ -250,22 +269,25 @@ export interface AssignMessage {
 }
 
 /**
- * Save a new profile under a unique name. Settings left out are the room's at that moment. `ref` comes back on the
- * answer (profileDone or profileRefused), so the window can tell its own.
+ * Save a new profile under a unique name. Settings left out are the room's at that moment; without a model (or with
+ * null) its mics use the room's model. `ref` comes back on the answer (profileDone or profileRefused), so the window
+ * can tell its own.
  */
 export interface CreateProfileMessage {
   type: 'createProfile';
   name: string;
   tuning?: Partial<MicTuning>;
+  model?: string | null;
   ref?: string;
 }
 
-/** Rename a profile, or change its settings; mics that use it follow at once. */
+/** Rename a profile, or change its settings or its model (null: the room's); mics that use it follow at once. */
 export interface UpdateProfileMessage {
   type: 'updateProfile';
   id: string;
   name?: string;
   tuning?: Partial<MicTuning>;
+  model?: string | null;
   ref?: string;
 }
 

@@ -493,7 +493,8 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `lib/vad.ts` | Speech detectors: Silero (neural, default) and a loudness fallback |
 | `lib/segmenter.ts` | Turns detector frames into utterances: pre-roll, pause timeout, splits monologues longer than 20 s at the quietest point |
 | `lib/session.ts` | One browser tab: a segmenter per mic, schedules live guesses and finals (or streams each sentence to a streaming model), drops a sentence another mic heard more clearly, writes transcript/audio files |
-| `lib/profiles.ts` | Per-mic profiles: named speech-detection settings (threshold, pause, shortest speech, longest sentence) saved in `profiles.json`, names unique; with *each mic its own*, a mic uses the profile assigned to it, else the room's settings (the page for it comes next) |
+| `lib/profiles.ts` | Per-mic profiles: named speech-detection settings (threshold, pause, shortest speech, longest sentence) and a model, saved in `profiles.json`, names unique; with *each mic its own*, a mic uses the profile assigned to it, else the room's settings and model (the page for it comes next) |
+| `lib/model-pool.ts` | A model per mic: the room's model, plus one loaded copy of each other model a mic's profile names, shared by the mics that name it and unloaded once none does; a memory estimate and a warning when more than one is loaded |
 | `lib/crosstalk.ts` | With several mics: decides which mic each moment of speech belongs to, by clarity above each mic's own noise |
 | `lib/transcriber.ts` | Owns the active model, serialises requests, switches models, restarts a crashed model (after 4 quick crashes, retries it every 30 s) |
 | `lib/engines/*.ts` | One adapter per runtime: whisper.cpp, transcribe.cpp, Python/NeMo, Apple speech, ElevenLabs (`elevenlabs.ts`: a realtime connection per sentence). `sidecar.ts` is the shared logic for models served by a separate process |
