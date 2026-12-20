@@ -63,7 +63,8 @@ app.whenReady().then(async () => {
   const state = (w = win) => js(`(() => ({
     fields: [...document.querySelectorAll('#mics .field')].map((f) => ({ name: f.querySelector('span').textContent, value: f.querySelector('select').value, text: f.querySelector('select').selectedOptions[0]?.text, options: [...f.querySelector('select').options].map((o) => o.value + (o.disabled ? ':off' : '')), dot: f.dataset.mic ?? null })),
     levels: [...document.querySelectorAll('#levels .level')].map((l) => ({ who: l.querySelector('.who').textContent, state: l.querySelector('.speaking').textContent, width: parseFloat(l.querySelector('.meter-fill').style.width) || 0, mute: l.querySelector('.mute').textContent })),
-    lines: [...document.querySelectorAll('#transcript .line')].map((l) => ({ mic: l.dataset.mic ?? null, who: l.querySelector('.who').textContent, text: l.querySelector('.text').textContent, partial: l.classList.contains('partial'), overlap: l.classList.contains('overlap'), color: getComputedStyle(l.querySelector('.text')).color })),
+    lines: [...document.querySelectorAll('#transcript .line')].map((l) => ({ mic: l.dataset.mic ?? null, who: l.querySelector('.who').textContent, text: l.querySelector('.text').textContent, partial: l.classList.contains('partial'), overlap: l.classList.contains('overlap'), color: getComputedStyle(l.querySelector('.text')).color, label: getComputedStyle(l.querySelector('.who')).color, caret: getComputedStyle(l.querySelector('.text'), '::after').backgroundColor })),
+    liveGrey: getComputedStyle(document.documentElement).getPropertyValue('--partial').trim(), // the theme's colour for live text, as the stylesheet has it (#rrggbb)
     error: document.getElementById('error').hidden ? '' : document.getElementById('error').textContent,
     recording: document.getElementById('toggleText').textContent === 'Stop',
     status: document.getElementById('status').dataset.state,
@@ -1252,12 +1253,19 @@ app.whenReady().then(async () => {
     s = await waitFor((x) => x.levels.every((l) => l.width > 0), 5000);
     t.check('UI-MIC-04', 'both meters move while recording', s.levels.every((l) => l.width > 0), s.levels.map((l) => `${l.who} ${l.width.toFixed(0)}%`).join(', '));
     s = await waitFor((x) => x.lines.some((l) => l.partial && l.mic === '1') && x.lines.some((l) => l.partial && l.mic === '2'), 9000); // steady live text: a word shows from a mic's second guess
-    t.check('UI-TX-02', 'live text from both mics at once, each in its mic colour',
-      s.lines.some((l) => l.partial && l.mic === '1') && s.lines.some((l) => l.partial && l.mic === '2') && new Set(s.lines.filter((l) => l.partial).map((l) => l.color)).size === 2);
+    // The design of 2026-12-19: live text is grey whoever speaks, and the mic's colour is on its label and its caret
+    // (before, the live text itself had the mic's colour, dimmed). A final line has its mic's colour (UI-TX-03).
+    const liveLines = s.lines.filter((l) => l.partial);
+    const liveGrey = `rgb(${[1, 3, 5].map((i) => parseInt(s.liveGrey.slice(i, i + 2), 16)).join(', ')})`;
+    t.check('UI-TX-02', 'live text from both mics at once: grey whoever speaks (the theme\'s live-text colour), each line\'s mic label and caret in its mic\'s colour, the two mics\' colours different',
+      liveLines.some((l) => l.mic === '1') && liveLines.some((l) => l.mic === '2') && liveLines.every((l) => l.color === liveGrey && l.caret === l.label && l.label !== liveGrey)
+        && new Set(liveLines.map((l) => l.label)).size === 2,
+      `live text ${[...new Set(liveLines.map((l) => l.color))].join(' / ')} (the theme's: ${liveGrey}); labels ${liveLines.map((l) => `Mic ${l.mic} ${l.label}`).join(', ')}; carets ${liveLines.map((l) => l.caret).join(', ')}`);
     await shot('two-mics-live');
     s = await waitFor((x) => finals(x).length >= 3 && !x.lines.some((l) => l.partial), 20000);
     t.check('UI-TX-03', 'final lines say which mic heard them and are coloured per mic',
-      finals(s).every((l) => l.who === `Mic ${l.mic}`) && new Set(finals(s).map((l) => l.mic)).size === 2, finals(s).map((l) => `${l.who}: ${l.text.slice(0, 20)}`).join(' | '));
+      finals(s).every((l) => l.who === `Mic ${l.mic}` && l.color === l.label) && new Set(finals(s).map((l) => l.mic)).size === 2 && new Set(finals(s).map((l) => l.color)).size === 2,
+      finals(s).map((l) => `${l.who} ${l.color}: ${l.text.slice(0, 20)}`).join(' | '));
     t.check('UI-TX-04', 'lines spoken at the same time are marked ⇄', finals(s).filter((l) => l.overlap).length >= 2);
     await shot('two-mics-final');
     await click('toggle');

@@ -1917,6 +1917,34 @@ if (!silero) {
     t.check('UNIT-GATE-10', 'a mic muted from Start and unmuted while another person talks: the frame in which it is unmuted (part silence) and two odd quiet frames are not taken for its noise, so it still counts as noisy as the others and keeps nothing of what it overhears',
       counted === -50 && overheardMuted === 0, `its noise counted as ${counted} dBFS (the others' median -50; the odd frames were at -60); kept ${overheardMuted} of ${talked} frames of mic 1's person`);
 
+    // Two people at once, heard by a mic that is neither's (found by SCN-11 on the real model): table mics, each
+    // person 6 dB down on the other mics. The people on mics 2 and 3 talk together at -20 dBFS: mic 1 hears the sum of
+    // both, -23 dBFS, only 4 dB under what each of their own mics hears (-19 dBFS with the other person in it). A
+    // whole sentence must be more than half of Mic separation behind (4 dB) to be someone else's, so mic 1's jumble
+    // of both was transcribed. The two clearer mics count together: 7 dB. A person alone, and the two who talk,
+    // measure as before.
+    const sec = (frame: number) => frame * 0.032;
+    const table = new CrosstalkGate(3, config.crosstalkDb);
+    kept(table, 60, [-50, -50, -50], [false, false, false]); // a quiet moment: every mic learns its noise
+    const mix = (...parts: number[]) => 10 * Math.log10(parts.reduce((sum, dbfs) => sum + 10 ** (dbfs / 10), 0));
+    const span = (levels: number[]): [number, number] => {
+      const from = index;
+      kept(table, 100, levels, [true, true, true]);
+      kept(table, 30, [-50, -50, -50], [false, false, false]);
+      return [sec(from), sec(from + 100)];
+    };
+    const atOnce = span([mix(-26, -26), mix(-20, -26), mix(-26, -20)]); // the people on mics 2 and 3 together
+    const softer = span([mix(-26, -29), mix(-20, -29), mix(-26, -23)]); // the same, mic 3's person 3 dB softer
+    const alone = span([-26, -20, -26]); // mic 2's person alone
+    const behind = (mic: number, [from, to]: [number, number]) => table.deficit(mic, from, to);
+    const limit = config.crosstalkDb * 0.5;
+    const d = { third: behind(0, atOnce), talkers: [behind(1, atOnce), behind(2, atOnce)], thirdSofter: behind(0, softer), softTalker: behind(2, softer), copies: [behind(0, alone), behind(2, alone)], alone: behind(1, alone) };
+    t.check('UNIT-GATE-11', 'two people at once on table mics (6 dB down on the others), heard by a third mic: the two mics that hear the moment more clearly count together, so the third mic is 7 dB behind, over the 4 dB that make a sentence someone else\'s (behind each of them alone: 4 dB); the two who talk are not behind, the softer of two by what the other is louder; a person alone measures as before on every mic',
+      d.third > 6.5 && d.third < 7.5 && d.talkers.every((x) => Math.abs(x) < 0.2) && d.thirdSofter > limit + 2 && d.softTalker > 1.2 && d.softTalker < 2.2
+        && d.copies.every((x) => Math.abs(x - 6) < 0.3) && Math.abs(d.alone + 6) < 0.3,
+      `together: the third mic ${d.third.toFixed(1)} dB behind, the talkers ${d.talkers.map((x) => x.toFixed(1)).join(', ')}; one 3 dB softer: the third mic ${d.thirdSofter.toFixed(1)}, the softer talker ${d.softTalker.toFixed(1)}; `
+        + `a person alone: the other mics ${d.copies.map((x) => x.toFixed(1)).join(', ')}, their own ${d.alone.toFixed(1)}; the limit ${limit} dB`);
+
   }
 
   // Session with a stand-in model: same words on both mics -> one copy; different words -> both.
@@ -2117,15 +2145,22 @@ if (!silero) {
   // other three people 12 dB down through the room), frame by frame as the page sends it. The stand-in model writes
   // the words heard for most of a line's time on that line's mic, as a model that hears the bleed would: the mic's own
   // person counts four times (12 dB) as much as someone it overhears.
-  const playRoom = async (m: any, { ownWords = false, onFrame = () => {} }: { ownWords?: boolean, onFrame?: (i: number, session: Session) => void } = {}) => {
+  const playRoom = async (m: any, { ownWords = false, jumble = false, onFrame = () => {} }: { ownWords?: boolean, jumble?: boolean, onFrame?: (i: number, session: Session) => void } = {}) => {
     const sent: any[] = [];
     const out = scratch('session-room');
     const items = truth(m);
     let session: Session | null = null;
     const hears = (seg: { mic: number, start: number, end: number }) => {
       const share = (u: any) => Math.max(0, Math.min(u.at[seg.mic][1], seg.end) - Math.max(u.at[seg.mic][0], seg.start)) * (u.home === seg.mic ? 4 : 1);
-      const most = [...items].sort((a, b) => share(b) - share(a))[0];
-      return share(most) > 0 ? most.text : 'altceva aici';
+      const [most, next] = [...items].sort((a, b) => share(b) - share(a));
+      if (!(share(most) > 0)) return 'altceva aici';
+      // jumble: two people at once on a mic that is neither's. A real model writes some words of each sentence and
+      // some of neither, so no line elsewhere has half of its words and the copy check does not find it.
+      if (jumble && next && most.home !== seg.mic && next.home !== seg.mic && share(next) >= 0.3 * (seg.end - seg.start)) {
+        const [a, b] = [most.text.split(' '), next.text.split(' ')];
+        return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i], b[i], `vorba${i}`]).flat().filter(Boolean).join(' ');
+      }
+      return most.text;
     };
     let asked = 0; // ownWords: every sentence gets words no other has, so only the gate can keep a mic from what it overhears
     const stub = { supportsPrompt: false, avgMs: 10, busy: false, tryTranscribe: () => null,
@@ -2165,6 +2200,15 @@ if (!silero) {
     room4.seats.ok && room4.finals.length === FOUR_MIC_ROOM.lines && room4.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && wavsMatch(room4)
       && Math.abs(room4.sentSec[0] - room4.sentSec[3] - (awaySec - 0.3)) < 0.15 && micsInTxt(room4) === '1234341',
     `${room4.seats.detail}; WAVs ${room4.wavSec.map((x) => x.map((v) => v.toFixed(1)).join('+') || 'none').join(', ')} s of ${room4.sentSec.map((x) => x.toFixed(1)).join(', ')} s sent; .txt mics ${micsInTxt(room4)}`);
+  // Table mics: every mic hears the other three people only 6 dB down, and the mics differ in gain and noise, so some
+  // hear another person almost as clearly as that person's own mic. The copies of a sentence said alone have its
+  // words, and the copy check drops them; but while the people on mics 3 and 4 talk at once, mics 1 and 2 hear the sum
+  // of both, and the model writes a jumble no other line has (the stand-in does as the real model did in SCN-11).
+  room4 = await playRoom(fourMicRoom({ bleedDb: 6 }), { jumble: true });
+  const jumbles = room4.finals.filter((f: any) => /vorba\d/.test(f.text)).length;
+  t.check('UNIT-SESS-35', 'four people on table mics (the other three only 6 dB down), the people on mics 3 and 4 at once: mics 1 and 2 hear the sum of both, and no jumble of the two sentences is written; the 7 lines are on their speakers\' mics, none twice',
+    room4.seats.ok && room4.finals.length === FOUR_MIC_ROOM.lines && room4.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && jumbles === 0 && micsInTxt(room4) === '1234341',
+    `${room4.seats.detail}; ${jumbles} jumbled line(s); .txt mics ${micsInTxt(room4)}`);
   // A lively meeting, nobody pausing for longer than half a second: the last mic is taken out, and chosen again in the
   // middle of someone's sentence. People go on talking for 20 s, then its own person does. With three or four mics
   // the mic used to come back without its noise level (the gate of the mics that stayed had no place to keep it) and

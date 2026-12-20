@@ -464,6 +464,7 @@ export class Session {
    * their speech get through and become 1–3-word lines (issue #3). Over the whole sentence the far mic still heard
    * that speech clearly less well than the other person's own mic did (by more than half of "Mic separation"), which
    * is what this checks before the model runs. A short reply said softly while the other person talks can go with it.
+   * Two people at once, heard by a third mic, count together (CrosstalkGate.deficit).
    */
   #otherSpeaker(mic: number, { id, start, end }: Segment) {
     if (!this.gate) return false;

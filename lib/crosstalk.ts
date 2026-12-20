@@ -188,9 +188,16 @@ export class CrosstalkGate {
    * NaN if this mic heard no speech there. Over a whole sentence, the other person's words that got through for a
    * moment come out well above zero (5–10 dB in the tests), the mic's own speech below zero even where it overlaps the
    * other person, and the same audio on two mics exactly 0.
+   * With three mics or more, two people talking at once reach a mic that is neither's as the sum of both: on table
+   * mics (each person 6 dB down on the others' mics) that is only some 3 dB under each of their own mics, less than
+   * a sentence must be behind to be someone else's, and the mic's line was a jumble of both sentences that no line
+   * elsewhere had word for word (found by SCN-11). So where more than one other mic heard a moment more clearly than
+   * this one, this mic is compared with them together, by the sum of their power: two equally clear ones count 3 dB
+   * clearer than each. One clearer mic, the usual case and the only one with two mics, counts as before, and so does
+   * a mic that is itself the clearest or second clearest (a person talking over another).
    */
   deficit(mic: number, start: number, end: number) {
-    const gaps = this.#gaps(mic, start, end).map(({ gap }) => gap);
+    const gaps = this.#gaps(mic, start, end, true).map(({ gap }) => gap);
     return gaps.length ? median(gaps) : NaN;
   }
 
@@ -246,8 +253,10 @@ export class CrosstalkGate {
   /**
    * At every frame between two session times where this mic's detector heard speech: how much more clearly the
    * clearest other mic heard that moment (dB), each mic at its clearest within HOLD frames, allowing for lag.
+   * together: when more than one other mic heard the moment more clearly than this one, they count together, by the
+   * sum of their power (deficit()).
    */
-  #gaps(mic: number, start: number, end: number) {
+  #gaps(mic: number, start: number, end: number, together = false) {
     const from = Math.max(Math.floor(start / FRAME_SEC), this.latest - HISTORY + 1 + HOLD);
     const to = Math.min(Math.ceil(end / FRAME_SEC), this.latest + 1 - HOLD);
     const peak = (m: number, i: number) => {
@@ -259,8 +268,13 @@ export class CrosstalkGate {
     for (let i = from; i < to; i++) {
       if (!this.heard[mic][i % HISTORY]) continue;
       const own = peak(mic, i);
-      const rival = Math.max(...this.history.map((_, other) => (other === mic ? -Infinity : peak(other, i))));
-      if (Number.isFinite(own) && Number.isFinite(rival)) gaps.push({ index: i, own, gap: rival - own });
+      const others = this.history.map((_, other) => (other === mic ? -Infinity : peak(other, i)));
+      let rival = Math.max(...others);
+      if (!Number.isFinite(own) || !Number.isFinite(rival)) continue;
+      // Two people at once: the mics that heard the moment more clearly than this one count together (their power).
+      const clearer = together ? others.filter((p) => p > own) : [];
+      if (clearer.length > 1) rival = 10 * Math.log10(clearer.reduce((sum, p) => sum + 10 ** (p / 10), 0));
+      gaps.push({ index: i, own, gap: rival - own });
     }
     return gaps;
   }
