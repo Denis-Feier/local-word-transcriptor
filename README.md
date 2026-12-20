@@ -81,6 +81,16 @@ npm start                        # or: PORT=3421 npm start
 
 Open **http://localhost:3000**, press **Start**, and allow the microphone.
 
+The controls are one column, and the transcript is a sheet as high as the window beside it (under it in a narrow
+window). Each control has one place: **Start**, **Projector** and **Settings** at the top, then a block per microphone,
+then the options (model, speaker, noise suppression, save audio, steady live text). **Copy**, **Download .txt** and
+**Clear** sit over the transcript. A microphone's block is its tile (its number, in its colour) with its menu, and under
+them its level meter, its state and **Mute**; after the last one, **Add a microphone** offers the next, up to four.
+Choosing another mic adds a block to the list; no button moves. If the list is longer than the window, the column
+scrolls by itself under the three buttons, and the transcript stays where it is. While it records, **Stop** shows for
+how long. **Settings** opens over the transcript, so the microphones and their meters stay in view while you move a
+slider (over the projector, and in a narrow window, it is a panel at the right).
+
 - Grey text with a cursor is the live guess while someone speaks. With **Steady live text** (on by default) a word
   shows only once two live guesses in a row agree on it (LocalAgreement-2), and a word once shown never changes, so the
   text does not jump around on a projector; words appear about one guess (~0.5 s) later. Untick it to see every guess
@@ -94,8 +104,11 @@ Open **http://localhost:3000**, press **Start**, and allow the microphone.
 ## Themes
 
 Four themes, one for the page, the projector view and the caption window: **Simple dark**, **Simple light**,
-**SENS dark** and **SENS light** (the SENS ones carry the SENS look: a deep-green header with the logo, lime accents,
-League Spartan, Oswald and JetBrains Mono). Switch with one click on the four swatches in the header, beside the
+**SENS dark** and **SENS light**. They are one design in four sets of colours: square corners, outlined buttons in
+Oswald capitals, section labels in JetBrains Mono, text in League Spartan, a header band with a rule under it, the
+transcript on a sheet beside the controls. The
+Simple themes have it in neutral greys with an orange accent and no logo; the SENS ones add the brand: the deep-green
+header with the SENS logo, lime accents and the band under the projector's captions. Switch with one click on the four swatches in the header, beside the
 status, or in the projector toolbar; with <kbd>T</kbd> in the projector view; or with the tiles at the top of
 **Settings**. The choice is remembered in the browser. Until you choose one, the page follows the computer's
 appearance: Simple dark or Simple light. The fonts and the logo come with the app (`public/fonts/`, `public/logo.svg`,
@@ -139,10 +152,12 @@ and override the environment variables below until you press *Reset to defaults*
 
 ## Two microphones
 
-Pick a second input under **Mic 2**. It can be any microphone the computer sees (built-in, USB, jack, Bluetooth,
-a wireless kit's receiver), and each mic is meant for one speaker. Every line then says which mic heard it, in that
-mic's colour: Mic 1 blue, Mic 2 orange, on the page, in the projector view and as `Mic 1:` / `Mic 2:` in the saved
-transcript. Lines spoken at the same time are marked ⇄.
+Up to four microphones can be used at once. Pick the next one under **Add a microphone**, the slot after the last mic;
+choosing **None** in a mic's menu takes it out again. It can be any microphone the computer sees (built-in, USB, jack,
+Bluetooth, a wireless kit's receiver), and each mic is meant for one speaker. Every line then says which mic heard it,
+in that mic's colour: Mic 1 blue, Mic 2 orange, Mic 3 green, Mic 4 purple, on the page (its tile, its meter and its
+lines), in the projector view and as `Mic 1:` / `Mic 2:` in the saved transcript. Lines spoken at the same time are
+marked ⇄.
 
 - **Each mic also hears the other person**, just less clearly. The app keeps those words only on the mic that heard
   them best, so they don't show up twice: a sentence another mic heard clearly better is not transcribed, and if the
@@ -157,7 +172,7 @@ transcript. Lines spoken at the same time are marked ⇄.
   receiver; Jabra Evolve 65: the Jabra Link 360 dongle), or use a USB or jack mic. A Bluetooth mic plus any
   non-Bluetooth mic works.
 - With *Save audio* on, each mic gets its own WAV (`<stamp>-mic1.wav`, `<stamp>-mic2.wav`).
-- `MAX_MICS` changes the limit of 2.
+- `MAX_MICS` lowers the limit of 4 (`MAX_MICS=1` gives the page a single **Microphone** menu); four is the most.
 
 ## A speaker in the room
 
@@ -468,6 +483,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `web/speaker.ts` | Plays the mics on the speaker chosen for the room: full quality, low delay, separate from the transcription |
 | `web/app.ts` | UI: models, mic and speaker choice, live and final lines (coloured per mic), wake lock, reconnect buffering |
 | `web/backlog.ts` | The audio kept while the server is unreachable: the newest 5 minutes, and what a longer outage lost |
+| `web/devices.ts` | A number for every device the page has used, sent with each capture so the server keeps each mic's noise level by device |
 | `web/order.ts` | The order of the lines, the order they were spoken in: one rule for the page, Copy, Download and the saved `.txt` |
 | `web/stage.ts` | Projector view: large centred captions, display preferences, full screen; also the caption window (`/?display`) |
 | `web/settings.ts` | Settings panel: live speech-detection sliders (`lib/tuning.ts` on the server) and projector display options |
@@ -520,7 +536,7 @@ Any of these can also go in `.env.local` (git ignores it; see `.env.example`), o
 | `VAD_SILENCE_MS` | `700` | Pause that ends a sentence. Raise (e.g. `1000`) if sentences get cut while people think |
 | `VAD_MAX_SEGMENT_SEC` | `20` | Longest utterance before a forced split |
 | `PARTIAL_EVERY_SEC` | `0.5` | Fastest refresh of the live guess |
-| `MAX_MICS` | `2` | How many microphones can be used at the same time |
+| `MAX_MICS` | `4` | How many microphones can be used at the same time: 1 to 4 |
 | `CROSSTALK_DB` | `8` | With several mics: a mic ignores speech it hears this many dB less clearly than another mic (Settings → *Mic separation*) |
 | `INITIAL_PROMPT` | empty | Whisper only: names or jargon to prime the first sentence, e.g. `INITIAL_PROMPT="Ședința cu Andrei și Mihaela despre Kubernetes."` Later sentences use the previous text as context automatically |
 | `THREADS` | `4` | CPU threads for the models (Parakeet Redux runs on the CPU only) |
@@ -574,7 +590,7 @@ npm run test:wav -- transcripts/<stamp>-mic1.wav --mic2 transcripts/<stamp>-mic2
 
 ## Limits
 
-- Speakers are told apart only by microphone (one mic per person, up to two): no voice-based speaker labels yet. See *Next steps*.
+- Speakers are told apart only by microphone (one mic per person, up to four): no voice-based speaker labels yet. See *Next steps*.
 - Final text appears ~1 s after someone stops talking (0.7 s pause detection plus inference).
 
 ## Next steps

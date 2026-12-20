@@ -27,14 +27,15 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/mics.js': ['mics.js', 'text/javascript; charset=utf-8'],
   '/speaker.js': ['speaker.js', 'text/javascript; charset=utf-8'],
   '/backlog.js': ['backlog.js', 'text/javascript; charset=utf-8'],
+  '/devices.js': ['devices.js', 'text/javascript; charset=utf-8'],
   '/order.js': ['order.js', 'text/javascript; charset=utf-8'],
   '/calibrate.js': ['calibrate.js', 'text/javascript; charset=utf-8'],
   '/pcm-worklet.js': ['pcm-worklet.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   // The SENS themes (#77): the logo and the fonts, served from here so the app stays offline; the fonts' licences ship with them.
   '/logo.svg': ['logo.svg', 'image/svg+xml'],
-  '/fonts/oswald-latin-500-normal.woff2': ['fonts/oswald-latin-500-normal.woff2', 'font/woff2'],
-  '/fonts/oswald-latin-ext-500-normal.woff2': ['fonts/oswald-latin-ext-500-normal.woff2', 'font/woff2'],
+  '/fonts/oswald-latin-600-normal.woff2': ['fonts/oswald-latin-600-normal.woff2', 'font/woff2'],
+  '/fonts/oswald-latin-ext-600-normal.woff2': ['fonts/oswald-latin-ext-600-normal.woff2', 'font/woff2'],
   '/fonts/league-spartan-latin-400-normal.woff2': ['fonts/league-spartan-latin-400-normal.woff2', 'font/woff2'],
   '/fonts/league-spartan-latin-ext-400-normal.woff2': ['fonts/league-spartan-latin-ext-400-normal.woff2', 'font/woff2'],
   '/fonts/league-spartan-latin-600-normal.woff2': ['fonts/league-spartan-latin-600-normal.woff2', 'font/woff2'],
@@ -43,6 +44,8 @@ const STATIC: Record<string, [file: string, type: string]> = {
   '/fonts/jetbrains-mono-latin-ext-400-normal.woff2': ['fonts/jetbrains-mono-latin-ext-400-normal.woff2', 'font/woff2'],
   '/fonts/jetbrains-mono-latin-500-normal.woff2': ['fonts/jetbrains-mono-latin-500-normal.woff2', 'font/woff2'],
   '/fonts/jetbrains-mono-latin-ext-500-normal.woff2': ['fonts/jetbrains-mono-latin-ext-500-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-700-normal.woff2': ['fonts/jetbrains-mono-latin-700-normal.woff2', 'font/woff2'],
+  '/fonts/jetbrains-mono-latin-ext-700-normal.woff2': ['fonts/jetbrains-mono-latin-ext-700-normal.woff2', 'font/woff2'],
   '/fonts/OFL-oswald.txt': ['fonts/OFL-oswald.txt', 'text/plain; charset=utf-8'],
   '/fonts/OFL-league-spartan.txt': ['fonts/OFL-league-spartan.txt', 'text/plain; charset=utf-8'],
   '/fonts/OFL-jetbrains-mono.txt': ['fonts/OFL-jetbrains-mono.txt', 'text/plain; charset=utf-8'],
@@ -177,6 +180,29 @@ function assignProfile(mic: unknown, id: unknown) {
   if (!Number.isInteger(mic) || (mic as number) < 0 || (mic as number) >= config.maxMics) return;
   if (id !== null && !(typeof id === 'string' && profiles.get(id))) return;
   micProfiles[mic as number] = id as string | null;
+  micSettingsChanged();
+}
+
+/**
+ * The page said which device each mic holds now (DevicesMessage, the page's own numbers): a profile follows its device,
+ * not its place. With Mic 2 of three taken out, the page's Mic 3 becomes Mic 2 and keeps its profile, and the place it
+ * left is emptied; a device chosen again gets back the profile it had on this connection. The first list of a
+ * connection keeps the slots as saved (the page opens the mics it had), and a device not seen before takes the
+ * profile of the place it lands in. As with the noise levels (Session.setDevices), a list that is none keeps the
+ * profiles by place, and the next good one is taken as a first list. `known` is the connection's own: another page
+ * numbers its devices its own way.
+ */
+function followDevices(known: Map<number, string | null>, before: number[], after: number[]) {
+  if (after === before) return; // the session took no list (a closed connection)
+  before.forEach((device, mic) => known.set(device, micProfiles[mic] ?? null));
+  if (!before.length || !after.length) return;
+  const next = micProfiles.map((id, mic) => {
+    if (mic >= after.length) return mic < before.length ? null : id;
+    const had = known.has(after[mic]) ? (known.get(after[mic]) as string | null) : id;
+    return had && profiles.get(had) ? had : null; // a profile deleted since is gone
+  });
+  if (next.every((id, mic) => id === micProfiles[mic])) return;
+  micProfiles = next;
   micSettingsChanged();
 }
 
@@ -376,6 +402,7 @@ wss.on('connection', (ws, req) => {
   send({ type: 'mics', max: config.maxMics });
   send(micSettingsMessage());
   send(micModelsMessage());
+  const deviceProfiles = new Map<number, string | null>(); // the profile each of this page's devices had (followDevices)
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
@@ -405,6 +432,11 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'reset') session.reset();
     else if (msg.type === 'resume') session.resume(msg, [...sessions]);
     else if (msg.type === 'options') session.setOptions(msg);
+    else if (msg.type === 'devices') {
+      const before = session.devices;
+      session.setDevices(msg.mics);
+      followDevices(deviceProfiles, before, session.devices);
+    }
     else if (msg.type === 'select') selectModel(msg.id);
     else if (msg.type === 'install') install(msg.id, msg.select !== false);
     else if (msg.type === 'tuning') updateTuning(msg);

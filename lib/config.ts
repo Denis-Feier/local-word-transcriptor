@@ -71,7 +71,8 @@ export const config: Config = {
     baseUrl: env.ELEVENLABS_BASE_URL || undefined,
   },
 
-  maxMics: Math.max(1, num(env.MAX_MICS, 2)), // microphones used at the same time
+  // Microphones used at the same time: up to four, the number the page has colours and room for.
+  maxMics: ((n) => (Number.isFinite(n) ? Math.min(4, Math.max(1, Math.floor(n))) : 4))(num(env.MAX_MICS, 4)),
   // With several mics, a mic ignores speech it hears this many dB less clearly than another mic (the other speaker).
   crosstalkDb: num(env.CROSSTALK_DB, 8),
 };

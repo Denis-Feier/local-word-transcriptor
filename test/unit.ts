@@ -2,7 +2,7 @@
 // voice detector (models/silero_vad.onnx) and are skipped without it. Case ids match TESTING.md.
 //
 //   node test/unit.ts
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -46,9 +46,10 @@ import { APP_PORT, appPort, tryPort } from '../desktop/port.ts';
 import { installedAsLocked, runInTurn } from './preflight.ts';
 import { nameSlug, saveRecording } from '../lib/calibration-recording.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
+import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort } from './helpers.ts';
-import { MICS, finishedAfterDrop, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, memoryCheck, serverMemoryOk, windowOffsets, windows } from './meeting.ts';
+import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
@@ -195,6 +196,21 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
       && rereadModels.map((p) => p.model).join() === 'apple-dictation,' && withModels.list().length === 2,
     `none ${plain.model}; own ${own.model}; unknown ${unknown}; 42 ${notText}; after a rename ${kept}; set to the room's ${back}; reread ${rereadModels.map((p) => p.model ?? 'null').join(', ')}`);
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------- how many mics (MAX_MICS) ----------
+// The page has four mic colours and room for four rows, so four is the default and the most; lib/config.ts reads the
+// variable when it loads, so each value gets a process of its own (and no .env.local: ENV_FILE names a file that is not there).
+{
+  const limit = (value?: string) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, ENV_FILE: path.join(os.tmpdir(), 'no-such-env-file') };
+    delete env.MAX_MICS;
+    if (value !== undefined) env.MAX_MICS = value;
+    return execFileSync(process.execPath, ['--input-type=module', '-e', "import { config } from './lib/config.ts'; console.log(config.maxMics);"], { cwd: ROOT, env, encoding: 'utf8' }).trim();
+  };
+  const limits = [undefined, '', '1', '2', '3', '4', '9', '0', '-2', '2.7', 'many'].map((v) => `${v === undefined ? 'unset' : JSON.stringify(v)} → ${limit(v)}`);
+  t.check('UNIT-MICS-01', 'MAX_MICS: four mics unless it says fewer (unset, empty or not a number: 4), never more than 4 nor fewer than 1, a fraction rounded down',
+    limits.join(', ') === 'unset → 4, "" → 4, "1" → 1, "2" → 2, "3" → 3, "4" → 4, "9" → 4, "0" → 1, "-2" → 1, "2.7" → 2, "many" → 4', limits.join(', '));
 }
 
 // ---------- model list ----------
@@ -360,6 +376,34 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     short.chunks.length === 50 && short.dropped === 0 && lostNote(short) === '' && b.take().chunks.length === 0);
 }
 
+// ---------- the page's numbers for its devices (the server keeps each mic's noise level by them) ----------
+{
+  // A laptop's own mic behind System default, a USB mic and a headset, chosen as the page's picks have them: '' is
+  // System default, anything else the id the pick was chosen with.
+  const page = createDeviceNumbers();
+  const first = [page.number('', 'builtin'), page.number('usb', 'builtin'), page.number('headset', 'builtin')];
+  const again = [page.number('', 'builtin'), page.number('headset', 'builtin'), page.number('usb', 'builtin')];
+  const byName = page.number('builtin', 'builtin'); // the device behind System default, chosen by its name
+  const newDefault = page.number('', 'usb'); // the system's default input is the USB mic now
+  const unseen = page.number('', 'dock'); // and then a device the page has not used
+  // The first Start of a browser that has not allowed the mic yet: it names no device, so System default has a
+  // number without one. After Start it names them; found by the review of the page's device numbers: Mic 1 then got
+  // a new number, and the server took it for a new device and dropped its noise level.
+  const fresh = createDeviceNumbers();
+  const unnamed = fresh.number('', '');
+  const named = [fresh.number('', 'builtin'), fresh.number('usb', 'builtin')];
+  const namedByName = fresh.number('builtin', 'builtin');
+  const later = fresh.number('', 'dock'); // another device behind System default afterwards is another device
+  const stillUnnamed = createDeviceNumbers();
+  const never = [stillUnnamed.number('', ''), stillUnnamed.number('', ''), stillUnnamed.number('usb', '')];
+  t.check('UNIT-DEVICES-01', 'the page\'s number for each device: one per device, the same when it is chosen again or in another place; System default has the number of the device behind it, also when that one is chosen by name, and another one when the system\'s default input changes; the number given before the browser named the devices (the mic not allowed yet) stays with the device named after the first Start',
+    new Set(first).size === 3 && String(again) === String([first[0], first[2], first[1]]) && byName === first[0] && newDefault === first[1] && !first.includes(unseen)
+      && named[0] === unnamed && named[1] !== unnamed && namedByName === unnamed && later !== unnamed && later !== named[1]
+      && never[0] === never[1] && never[2] !== never[0],
+    `default, USB, headset: ${first.join(', ')}; again in another order: ${again.join(', ')}; the default's device by name: ${byName}; default now the USB mic: ${newDefault}, then an unseen device: ${unseen}; `
+      + `before the devices are named: ${unnamed}, named after Start: ${named[0]} (USB ${named[1]}), by name ${namedByName}, another default later ${later}; never named: ${never.join(', ')}`);
+}
+
 // ---------- the four themes (#77): their tokens in public/style.css, read as a browser would ----------
 {
   const css = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -392,8 +436,9 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
   };
 
   const THEME_IDS = ['simple-dark', 'simple-light', 'sens-dark', 'sens-light'];
-  const COLOURS = ['bg', 'surface', 'text', 'muted', 'faint', 'partial', 'border', 'control-border', 'accent', 'accent-text', 'primary-bg', 'primary-fg',
-    'hover-bg', 'hover-fg', 'header-bg', 'header-fg', 'header-muted', 'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'stage-bg', 'stage-fg', 'stage-dim',
+  const COLOURS = ['bg', 'surface', 'text', 'muted', 'faint', 'partial', 'border', 'control-border', 'accent', 'accent-text', 'mark', 'primary-bg', 'primary-fg',
+    'primary-hover-bg', 'primary-hover-fg', 'hover-bg', 'hover-fg', 'header-bg', 'header-fg', 'header-muted', 'header-rule', 'chip-fg', 'header-ok', 'header-warn', 'header-bad',
+    'ok', 'warn', 'bad', 'mic-1', 'mic-2', 'mic-3', 'mic-4', 'on-mic', 'stage-bg', 'stage-fg', 'stage-dim',
     'stage-accent', 'stage-ok', 'stage-mic-1', 'stage-mic-2', 'stage-mic-3', 'stage-mic-4', 'toolbar-bg', 'toolbar-fg', 'toolbar-line'].map((k) => `--${k}`);
   const themes = new Map(THEME_IDS.map((id) => [id, tokens(id)]));
   const notColours = [...themes].flatMap(([id, tk]) => COLOURS.filter((k) => {
@@ -403,8 +448,9 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
       return true;
     }
   }).map((k) => `${id} ${k}=${tk.get(k)}`));
-  // Simple dark and Simple light are today's two looks, apart from the colours lifted to 4.5:1 (#77): --faint in both,
-  // --partial in Simple light. The speaker colours are today's in every theme: the dark set in the dark themes.
+  // Simple dark and Simple light keep the colours they had before #77, apart from the ones lifted to 4.5:1 then: --faint
+  // in both, --partial in Simple light. (Their shapes and type are the SENS themes' since 2026-12-19; the colours stayed.)
+  // The speaker colours are the same in every theme: the dark set in the dark themes.
   const before: Record<string, Record<string, string>> = {
     'simple-dark': { bg: '#141412', surface: '#1d1c1a', text: '#ecebe7', muted: '#a19d95', faint: '#8a857c', border: '#2f2d2a', accent: '#f97316', 'accent-text': '#1a0d02', ok: '#4ade80', warn: '#fbbf24', bad: '#f87171', partial: '#8f8a81', 'mic-1': '#60a5fa', 'mic-2': '#fb923c', 'mic-3': '#34d399', 'mic-4': '#c084fc' },
     'simple-light': { bg: '#f6f5f2', surface: '#ffffff', text: '#1c1b19', muted: '#6f6b64', faint: '#736e68', border: '#e4e1da', accent: '#c2410c', 'accent-text': '#ffffff', ok: '#15803d', warn: '#b45309', bad: '#b91c1c', partial: '#77726a', 'mic-1': '#1d4ed8', 'mic-2': '#b45309', 'mic-3': '#047857', 'mic-4': '#7e22ce' },
@@ -422,8 +468,16 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     ['--muted', '--surface', 4.5, 'notes in the drawer'], ['--faint', '--surface', 4.5, 'timestamps'], ['--faint', '--bg', 4.5, 'the footer'],
     ['--partial', '--surface', 4.5, 'live text'], ['--accent', '--surface', 3, 'the focus ring, sliders, values'], ['--accent-text', '--accent', 4.5, 'text on the accent'],
     ['--primary-fg', '--primary-bg', 4.5, 'the Start label'], ['--header-fg', '--header-bg', 4.5, 'the header'], ['--header-muted', '--header-bg', 4.5, 'the status in the header'],
+    // Since 2026-12-19 every theme has the header band, the chip on it, outlined controls and buttons that invert under the pointer.
+    ['--chip-fg', '--header-rule', 4.5, 'the language chip'], ['--header-rule', '--header-bg', 3, 'the rule under the header'],
+    ['--header-ok', '--header-bg', 3, 'the header\'s ready light'], ['--header-warn', '--header-bg', 3, 'the header\'s loading light'], ['--header-bad', '--header-bg', 3, 'the header\'s error light'],
+    ['--hover-fg', '--hover-bg', 4.5, 'a button under the pointer'], ['--primary-hover-fg', '--primary-hover-bg', 4.5, 'Start under the pointer'],
+    ['--control-border', '--bg', 3, 'a control\'s outline'], ['--control-border', '--surface', 3, 'a control\'s outline on a card'],
     ['--bad', '--bg', 4.5, 'errors'], ['--bad', '--surface', 4.5, 'errors on a card'], ['--warn', '--bg', 4.5, 'the behind banner'],
     ['--mic-1', '--surface', 4.5, 'speaker 1'], ['--mic-2', '--surface', 4.5, 'speaker 2'], ['--mic-3', '--surface', 4.5, 'speaker 3'], ['--mic-4', '--surface', 4.5, 'speaker 4'],
+    // The full design of 2026-12-19: each mic has a tile in its colour with its number on it, and its meter and state on the page's ground.
+    ['--on-mic', '--mic-1', 4.5, 'the number on mic 1\'s tile'], ['--on-mic', '--mic-2', 4.5, 'the number on mic 2\'s tile'], ['--on-mic', '--mic-3', 4.5, 'the number on mic 3\'s tile'], ['--on-mic', '--mic-4', 4.5, 'the number on mic 4\'s tile'],
+    ['--mic-1', '--bg', 4.5, 'mic 1\'s state on the page'], ['--mic-2', '--bg', 4.5, 'mic 2\'s state on the page'], ['--mic-3', '--bg', 4.5, 'mic 3\'s state on the page'], ['--mic-4', '--bg', 4.5, 'mic 4\'s state on the page'],
     ['--stage-fg', '--stage-bg', 4.5, 'captions'], ['--stage-dim', '--stage-bg', 3, 'older captions'], ['--stage-accent', '--stage-bg', 3, 'the caption caret'],
     ['--stage-mic-1', '--stage-bg', 4.5, 'captions of speaker 1'], ['--stage-mic-2', '--stage-bg', 4.5, 'captions of speaker 2'],
     ['--stage-mic-3', '--stage-bg', 4.5, 'captions of speaker 3'], ['--stage-mic-4', '--stage-bg', 4.5, 'captions of speaker 4'],
@@ -444,10 +498,10 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
     const toolbar = `rgb(${over(rgba(tk.get('--toolbar-bg') as string), rgba(tk.get('--stage-bg') as string)).join(',')})`;
     if (contrast(tk.get('--toolbar-fg') as string, toolbar) < 4.5) low.push(`${id}: the projector toolbar`);
   }
-  // The SENS header is deep green in both themes; its lights (lime, amber, pink) are drawn there.
-  const lights = ['#91FF00', '#FBBF24', '#FF7A7A'].filter((c) => contrast(c, '#0C5118') < 3);
-  t.check('UNIT-THEME-02', 'every text pair of the design\'s contrast table is 4.5:1 or better in all four themes (older captions, the caret and the focus ring 3:1); the projector toolbar 4.5:1; the SENS header lights 3:1 on deep green',
-    !low.length && !lights.length, low.concat(lights.map((c) => `header light ${c}`)).join('; ') || `${PAIRS.length + 1} pairs × 4 themes, the closest at ${lowest.toFixed(2)}× its minimum`);
+  // The header is a band of its own colour in every theme (deep green in the SENS themes, dark grey in the Simple ones,
+  // light page or not), so its lights and its rule are checked on it: the --header-* pairs above.
+  t.check('UNIT-THEME-02', 'every text pair of the design\'s contrast table is 4.5:1 or better in all four themes (older captions, the caret, the focus ring and the outlines of controls 3:1); the projector toolbar 4.5:1; the header\'s lights and its rule 3:1 on the header, in every theme',
+    !low.length, low.join('; ') || `${PAIRS.length + 1} pairs × 4 themes, the closest at ${lowest.toFixed(2)}× its minimum`);
 
   // index.html sets the theme before the first paint with its own copy of the rule; it must accept the four ids
   // (web/theme.ts THEMES) and nothing else, e.g. the projector's old colour names.
@@ -2012,6 +2066,120 @@ if (!silero) {
   g = gate(...twoMics(concat(silence(0.5), A), silence(0.5 + A.length / SR), { bleedDb: 6, lagMs: 150, gain2Db: 12, noise2: -50 }));
   t.check('UNIT-GATE-07', 'A starts 0.5 s after Start, louder and noisier mic 2: mic 2 keeps too little to make a sentence',
     g.kept[1] < SENTENCE_FRAMES && g.kept[0] > 0.5 * g.speech[0], `kept ${g.kept} of ${g.speech} · ${g.g.report()}`);
+  // A mic chosen in the middle of a lively meeting (Add a microphone) has no noise level until somebody pauses. It
+  // counted as almost silent (-66 dBFS) beside mics measured at their real noise, so it looked ~15 dB clearer than it
+  // was and what it overheard passed as its own speech. Frames made by hand: levels in dBFS, 32 ms each.
+  {
+    const lvl = (dbfs: number) => 10 ** (dbfs / 20);
+    let index = 0;
+    const push = (gt: CrosstalkGate, levels: number[], loud: boolean[]) => gt.push(levels.map((dbfs, mic) => ({ samples: new Float32Array(0), level: lvl(dbfs), loud: loud[mic], index })) as any);
+    const kept = (gt: CrosstalkGate, n: number, levels: number[], loud: boolean[]) => {
+      const out = levels.map(() => 0);
+      for (let i = 0; i < n; i++) {
+        const decided = push(gt, levels, loud);
+        index++;
+        decided?.forEach((f: any, mic: number) => (out[mic] += Number(f.loud)));
+      }
+      gt.drain().forEach((frames) => frames.forEach((f, mic) => (out[mic] += Number(f.loud))));
+      return out;
+    };
+    const two = new CrosstalkGate(2, config.crosstalkDb);
+    kept(two, 60, [-50, -46], [false, false]); // a quiet moment: mics 1 and 2 learn their noise
+    const none = new CrosstalkGate(3, config.crosstalkDb);
+    const three = new CrosstalkGate(3, config.crosstalkDb, two.floors); // as the session builds it when a third mic is chosen
+    const assumed = [three.floorDb(0), three.floorDb(1), three.floorDb(2)].map(Math.round);
+    // Mic 1's person talks (-20 dBFS on their mic); mics 2 and 3 hear them 12 dB down, and every detector hears speech.
+    const overheard = kept(three, 100, [-20, -32, -32], [true, true, true]);
+    // Then the new mic's own person, with nobody having paused: the others hear them 12 dB down. (Mic 1 keeps its
+    // first 0.1 s: a mic's own level is taken over the syllable around a moment, and its person had just stopped.)
+    const own = kept(three, 100, [-32, -32, -20], [true, true, true]);
+    const unmeasured = !three.floors[2].learned;
+    kept(three, 60, [-50, -46, -60], [false, false, false]); // the first quiet moment: mic 3 gets its own level
+    t.check('UNIT-GATE-08', 'a mic with no noise level yet, beside two that have theirs (-50 and -46 dBFS), counts as noisy as they are, not as almost silent: it keeps nothing of mic 1\'s person 12 dB down, all of its own person\'s speech, and has its own level after the first quiet moment; with no mic measured, all count the same',
+      assumed.join() === '-50,-46,-50' && overheard[0] === 100 && overheard[1] === 0 && overheard[2] === 0 && own[2] === 100 && own[0] <= 3 && own[1] === 0 && unmeasured
+        && three.floors[2].learned && Math.round(three.floorDb(2)) === -60 && new Set([0, 1, 2].map((mic) => none.floorDb(mic))).size === 1,
+      `assumed noise ${assumed.join(', ')} dBFS; mic 1's person: kept ${overheard.join(', ')} of 100 frames; mic 3's person: kept ${own.join(', ')}; after a quiet moment mic 3 ${Math.round(three.floorDb(2))} dBFS`);
+    // The other way round (found by the review of that fix): a quiet mic, with low gain or noise cancelling, added
+    // beside noisier ones. Counted as noisy as they are, its own person at -42 dBFS was 8 dB above that, under the 10 dB
+    // a mic's speech must have, and nothing they said was kept until the whole room paused. But a mic's noise is no
+    // louder than its quietest frames, and between two syllables it falls to its own noise (-62 dBFS here). Three such
+    // frames are believed, not one: see UNIT-GATE-10.
+    const low = new CrosstalkGate(3, config.crosstalkDb, two.floors);
+    // One frame in six is between two syllables. The first half second after the mics changed is no evidence (SETTLE),
+    // so the third quiet frame the gate believes is the sentence's fifth, 0.93 s in (frame 29): from there on every
+    // frame of the person's speech must be kept; before it the mic still counts as noisy as the others.
+    const BELIEVED = 30;
+    const early = { said: 0, kept: 0 };
+    const late = { said: 0, kept: 0 };
+    let decidedAt = 0; // decisions come in the order of the frames, HOLD frames late
+    let guessed = NaN; // what the mic's noise counts as in mid-sentence, with no level learned
+    const count = (frames: any) => {
+      const part = decidedAt < BELIEVED ? early : late;
+      if (decidedAt++ % 6 === 5) return;
+      part.said++;
+      part.kept += Number(frames[2].loud);
+    };
+    for (let i = 0; i < 120; i++) {
+      const gap = i % 6 === 5;
+      const decided = push(low, [-50, -46, gap ? -62 : -42], [false, false, !gap]); // mics 1 and 2 hear only their noise
+      index++;
+      if (decided) count(decided);
+      if (i === 63 && !low.floors[2].learned) guessed = Math.round(low.floorDb(2));
+    }
+    low.drain().forEach(count);
+    t.check('UNIT-GATE-09', 'a quiet mic with no noise level yet, beside two noisier ones (-50 and -46 dBFS): its person at -42 dBFS is kept from its third quiet frame on (-62 dBFS, between two syllables, a second into the sentence), because its noise counts as no louder than its own quietest frames; until then it counts as noisy as the others',
+      guessed === -62 && late.said === 75 && late.kept === late.said && early.kept <= 3,
+      `from the third quiet frame on: kept ${late.kept} of ${late.said} frames of its person; in the second before it ${early.kept} of ${early.said}; in mid-sentence, with no level learned, its noise counted as ${guessed} dBFS (the others' median: -50)`);
+    // What must not count as a mic's quietest frame (found by the second review): the frame in which it is unmuted, or
+    // plugged back in, is part silence, and one odd frame is no evidence. Mic 3 is muted from Start (digital silence),
+    // so it never learned its noise; it is unmuted while mic 1's person talks, with a first frame 10 dB under its real
+    // noise and two more odd frames later; it hears that person 12 dB down, as mic 2 does.
+    const muted = new CrosstalkGate(3, config.crosstalkDb, two.floors);
+    let overheardMuted = 0;
+    let talked = 0;
+    const count3 = (frames: any) => (overheardMuted += Number(frames[2].loud));
+    for (let i = 0; i < 160; i++) {
+      const off = i < 40; // muted in the page: no signal at all
+      const odd = i === 40 || i === 70 || i === 100; // the unmute frame, part silence; later two frames that dip
+      const decided = push(muted, [-20, -32, off ? -200 : odd ? -60 : -32], [true, true, !off && !odd]);
+      index++;
+      talked += Number(!off && !odd);
+      if (decided) count3(decided);
+    }
+    muted.drain().forEach(count3);
+    const counted = Math.round(muted.floorDb(2));
+    t.check('UNIT-GATE-10', 'a mic muted from Start and unmuted while another person talks: the frame in which it is unmuted (part silence) and two odd quiet frames are not taken for its noise, so it still counts as noisy as the others and keeps nothing of what it overhears',
+      counted === -50 && overheardMuted === 0, `its noise counted as ${counted} dBFS (the others' median -50; the odd frames were at -60); kept ${overheardMuted} of ${talked} frames of mic 1's person`);
+
+    // Two people at once, heard by a mic that is neither's (found by SCN-11 on the real model): table mics, each
+    // person 6 dB down on the other mics. The people on mics 2 and 3 talk together at -20 dBFS: mic 1 hears the sum of
+    // both, -23 dBFS, only 4 dB under what each of their own mics hears (-19 dBFS with the other person in it). A
+    // whole sentence must be more than half of Mic separation behind (4 dB) to be someone else's, so mic 1's jumble
+    // of both was transcribed. The two clearer mics count together: 7 dB. A person alone, and the two who talk,
+    // measure as before.
+    const sec = (frame: number) => frame * 0.032;
+    const table = new CrosstalkGate(3, config.crosstalkDb);
+    kept(table, 60, [-50, -50, -50], [false, false, false]); // a quiet moment: every mic learns its noise
+    const mix = (...parts: number[]) => 10 * Math.log10(parts.reduce((sum, dbfs) => sum + 10 ** (dbfs / 10), 0));
+    const span = (levels: number[]): [number, number] => {
+      const from = index;
+      kept(table, 100, levels, [true, true, true]);
+      kept(table, 30, [-50, -50, -50], [false, false, false]);
+      return [sec(from), sec(from + 100)];
+    };
+    const atOnce = span([mix(-26, -26), mix(-20, -26), mix(-26, -20)]); // the people on mics 2 and 3 together
+    const softer = span([mix(-26, -29), mix(-20, -29), mix(-26, -23)]); // the same, mic 3's person 3 dB softer
+    const alone = span([-26, -20, -26]); // mic 2's person alone
+    const behind = (mic: number, [from, to]: [number, number]) => table.deficit(mic, from, to);
+    const limit = config.crosstalkDb * 0.5;
+    const d = { third: behind(0, atOnce), talkers: [behind(1, atOnce), behind(2, atOnce)], thirdSofter: behind(0, softer), softTalker: behind(2, softer), copies: [behind(0, alone), behind(2, alone)], alone: behind(1, alone) };
+    t.check('UNIT-GATE-11', 'two people at once on table mics (6 dB down on the others), heard by a third mic: the two mics that hear the moment more clearly count together, so the third mic is 7 dB behind, over the 4 dB that make a sentence someone else\'s (behind each of them alone: 4 dB); the two who talk are not behind, the softer of two by what the other is louder; a person alone measures as before on every mic',
+      d.third > 6.5 && d.third < 7.5 && d.talkers.every((x) => Math.abs(x) < 0.2) && d.thirdSofter > limit + 2 && d.softTalker > 1.2 && d.softTalker < 2.2
+        && d.copies.every((x) => Math.abs(x - 6) < 0.3) && Math.abs(d.alone + 6) < 0.3,
+      `together: the third mic ${d.third.toFixed(1)} dB behind, the talkers ${d.talkers.map((x) => x.toFixed(1)).join(', ')}; one 3 dB softer: the third mic ${d.thirdSofter.toFixed(1)}, the softer talker ${d.softTalker.toFixed(1)}; `
+        + `a person alone: the other mics ${d.copies.map((x) => x.toFixed(1)).join(', ')}, their own ${d.alone.toFixed(1)}; the limit ${limit} dB`);
+
+  }
 
   // Session with a stand-in model: same words on both mics -> one copy; different words -> both.
   // text(n, seg): what the model "hears" in the n-th sentence, seg = { mic, start, end }. mics(sec): how many mics are
@@ -2314,6 +2482,259 @@ if (!silero) {
     { margin: config.crosstalkDb, more: [mic3] });
   t.check('UNIT-TAIL-01', 'three mics, only the person on mic 3 talks, mics 1 and 2 hear the last word 3 dB less clearly: no line on mics 1 and 2',
     s.finals.some((f) => f.mic === 2 && f.text === SENTENCE) && s.finals.every((f) => f.mic === 2), spans(s));
+  // Four mics, the limit (MAX_MICS, 4 by default since 2026-12-19): the person on mic 4 talks and the other three hear
+  // them 12 dB less clearly, each with noise of its own.
+  const [mic4, far4a] = twoMics(lead(A), quietMic, { bleedDb: 12 });
+  const [, far4b] = twoMics(lead(A), quietMic, { bleedDb: 12, seed: 11 });
+  const [, far4c] = twoMics(lead(A), quietMic, { bleedDb: 12, seed: 23 });
+  s = await run(far4a, far4b, (n, seg) => (seg.mic === 3 ? SENTENCE : 'altceva aici'), { margin: config.crosstalkDb, more: [far4c, mic4] });
+  t.check('UNIT-SESS-25', 'four mics, only the person on mic 4 talks, the other three hear them 12 dB less clearly: the line is on mic 4 and nowhere else',
+    s.finals.some((f) => f.mic === 3 && f.text === SENTENCE) && s.finals.every((f) => f.mic === 3), spans(s));
+  // Two people, on mics 2 and 4 of four, one after the other: each line on its speaker's mic.
+  // Mics 1 and 3 are on the table between them and hear both, 14 dB less clearly.
+  const turnA = concat(lead(A), silence(1 + B.length / SR));
+  const turnB = concat(silence(1.5 + A.length / SR + 1), B);
+  const bothTurns = Float32Array.from(turnA, (x, i) => x + turnB[i]);
+  const [turn2, turn4] = twoMics(turnA, turnB, { bleedDb: 14 });
+  const [turn1] = twoMics(silence(bothTurns.length / SR), bothTurns, { bleedDb: 14, seed: 11 });
+  const [turn3] = twoMics(silence(bothTurns.length / SR), bothTurns, { bleedDb: 14, seed: 23 });
+  s = await run(turn1, turn2, (n, seg) => `fraza${n} mic${seg.mic + 1}`, { margin: config.crosstalkDb, more: [turn3, turn4] });
+  const turns = s.finals.map((f) => f.mic + 1);
+  t.check('UNIT-SESS-26', 'four mics, the people on mics 2 and 4 talk in turn: lines on mics 2 and 4 only, mic 2\'s first',
+    turns.includes(2) && turns.includes(4) && turns.every((m) => m === 2 || m === 4) && turns.indexOf(2) < turns.indexOf(4), spans(s));
+  // The four-mic room of the other suites (meeting.ts: fourMicRoom(), every mic with its own lag, gain and noise, the
+  // other three people 12 dB down through the room), frame by frame as the page sends it. The stand-in model writes
+  // the words heard for most of a line's time on that line's mic, as a model that hears the bleed would: the mic's own
+  // person counts four times (12 dB) as much as someone it overhears.
+  const playRoom = async (m: any, { ownWords = false, jumble = false, onFrame = () => {} }: { ownWords?: boolean, jumble?: boolean, onFrame?: (i: number, session: Session) => void } = {}) => {
+    const sent: any[] = [];
+    const out = scratch('session-room');
+    const items = truth(m);
+    let session: Session | null = null;
+    const hears = (seg: { mic: number, start: number, end: number }) => {
+      const share = (u: any) => Math.max(0, Math.min(u.at[seg.mic][1], seg.end) - Math.max(u.at[seg.mic][0], seg.start)) * (u.home === seg.mic ? 4 : 1);
+      const [most, next] = [...items].sort((a, b) => share(b) - share(a));
+      if (!(share(most) > 0)) return 'altceva aici';
+      // jumble: two people at once on a mic that is neither's. A real model writes some words of each sentence and
+      // some of neither, so no line elsewhere has half of its words and the copy check does not find it.
+      if (jumble && next && most.home !== seg.mic && next.home !== seg.mic && share(next) >= 0.3 * (seg.end - seg.start)) {
+        const [a, b] = [most.text.split(' '), next.text.split(' ')];
+        return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i], b[i], `vorba${i}`]).flat().filter(Boolean).join(' ');
+      }
+      return most.text;
+    };
+    let asked = 0; // ownWords: every sentence gets words no other has, so only the gate can keep a mic from what it overhears
+    const stub = { supportsPrompt: false, avgMs: 10, busy: false, tryTranscribe: () => null,
+      transcribe: async () => ({ text: ownWords ? `rostirea${++asked} cuvântul${asked} fraza${asked}` : hears([...(session as Session).transcribing.values()].at(-1) as any), model: 'stub', ms: 1 }) };
+    session = new Session({ send: (x) => sent.push(x), transcriber: stub, config: { ...structuredClone(config), transcriptsDir: out } });
+    session.setOptions({ saveAudio: true });
+    const room = new Room(m);
+    const sentSec = MICS.map(() => 0);
+    for (let i = 0; i < m.chunks; i++) {
+      const frame = room.frame(i); // null while the page reopens its capture
+      if (!frame) continue;
+      const count = new Uint32Array(frame, 0, 1)[0];
+      for (let mic = 0; mic < count; mic++) sentSec[mic] += 0.1;
+      session.audio(new Float32Array(frame, 4), count);
+      onFrame(i, session);
+    }
+    session.flush();
+    await sleep(300);
+    session.close();
+    const finals = sent.filter((x) => x.type === 'final' && x.text);
+    const files = fs.readdirSync(out).sort();
+    const wavSec = MICS.map((_, mic) => files.filter((f) => f.endsWith(`-mic${mic + 1}.wav`)).map((f) => (fs.statSync(path.join(out, f)).size - 44) / (2 * SR)));
+    const txt = files.filter((f) => f.endsWith('.txt')).flatMap((f) => fs.readFileSync(path.join(out, f), 'utf8').split('\n').filter(Boolean));
+    return { finals, files, sentSec, wavSec, txt, seats: seats(m, finals.map((f) => ({ mic: f.mic ?? 0, start: f.start, end: f.end, text: f.text }))) };
+  };
+  const wavsMatch = (r: Awaited<ReturnType<typeof playRoom>>) => r.wavSec.every((secs, mic) => secs.length === 1 && Math.abs(secs[0] - r.sentSec[mic]) < 0.15);
+  const micsInTxt = (r: Awaited<ReturnType<typeof playRoom>>) => r.txt.map((l) => l.match(/^\[\d\d:\d\d\] Mic (\d): \S/)?.[1] ?? '?').join('');
+  let room4 = await playRoom(fourMicRoom());
+  t.check('UNIT-SESS-27', 'four people on four mics (the room of the other suites): in turn, then mics 3 and 4 at once, then mic 1: 7 lines, each on its speaker\'s mic, none twice; four WAVs as long as the audio; the .txt names the four mics',
+    room4.seats.ok && room4.finals.length === FOUR_MIC_ROOM.lines && room4.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && wavsMatch(room4) && micsInTxt(room4) === '1234341',
+    `${room4.seats.detail}; WAVs ${room4.wavSec.map((x) => x.map((v) => v.toFixed(1)).join('+') || 'none').join(', ')} s of ${room4.sentSec.map((x) => x.toFixed(1)).join(', ')} s sent; .txt mics ${micsInTxt(room4)}`);
+  // The fourth mic is taken out after the first turn and chosen again just before its person talks: three mics in the
+  // frames meanwhile, the capture reopened twice (0.3 s without audio each time).
+  room4 = await playRoom(fourMicRoom({ fourthAway: true }));
+  const awaySec = FOUR_MIC_ROOM.away[1] - FOUR_MIC_ROOM.away[0];
+  t.check('UNIT-SESS-28', 'the same room, the fourth mic taken out for 10 s between two turns and chosen again: the same 7 lines on the same mics; mic 4\'s WAV is one file, shorter by the time it was away',
+    room4.seats.ok && room4.finals.length === FOUR_MIC_ROOM.lines && room4.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && wavsMatch(room4)
+      && Math.abs(room4.sentSec[0] - room4.sentSec[3] - (awaySec - 0.3)) < 0.15 && micsInTxt(room4) === '1234341',
+    `${room4.seats.detail}; WAVs ${room4.wavSec.map((x) => x.map((v) => v.toFixed(1)).join('+') || 'none').join(', ')} s of ${room4.sentSec.map((x) => x.toFixed(1)).join(', ')} s sent; .txt mics ${micsInTxt(room4)}`);
+  // Table mics: every mic hears the other three people only 6 dB down, and the mics differ in gain and noise, so some
+  // hear another person almost as clearly as that person's own mic. The copies of a sentence said alone have its
+  // words, and the copy check drops them; but while the people on mics 3 and 4 talk at once, mics 1 and 2 hear the sum
+  // of both, and the model writes a jumble no other line has (the stand-in does as the real model did in SCN-11).
+  room4 = await playRoom(fourMicRoom({ bleedDb: 6 }), { jumble: true });
+  const jumbles = room4.finals.filter((f: any) => /vorba\d/.test(f.text)).length;
+  t.check('UNIT-SESS-35', 'four people on table mics (the other three only 6 dB down), the people on mics 3 and 4 at once: mics 1 and 2 hear the sum of both, and no jumble of the two sentences is written; the 7 lines are on their speakers\' mics, none twice',
+    room4.seats.ok && room4.finals.length === FOUR_MIC_ROOM.lines && room4.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && jumbles === 0 && micsInTxt(room4) === '1234341',
+    `${room4.seats.detail}; ${jumbles} jumbled line(s); .txt mics ${micsInTxt(room4)}`);
+  // A lively meeting, nobody pausing for longer than half a second: the last mic is taken out, and chosen again in the
+  // middle of someone's sentence. People go on talking for 20 s, then its own person does. With three or four mics
+  // the mic used to come back without its noise level (the gate of the mics that stayed had no place to keep it) and
+  // took what it overheard for its own speech: a 17 s line of other people on mic 4, or its person's sentence glued to
+  // 3 s of the one before. Both stand-in models: one that writes the words said (the copy check can help), one that
+  // gives every sentence words of its own (the gate alone must do it).
+  {
+    const [s1, s2] = fixtureClips();
+    const say = (person: number, start: number, c: any) => ({ person, start, clip: c });
+    const lively = (mics: number, first: number) => meetingFrom(
+      [say(0, 1.5, s1), say(1, 9.5, s2), say(0, 15.6, s1), say(0, 22.9, s1), say(mics > 3 ? 2 : 0, 30.2, s1), say(mics - 1, 37.5, s2)],
+      { mics, events: [{ t: first, type: 'layout', count: mics - 1 }, { t: 16, type: 'layout', count: mics }] });
+    const outcome: string[] = [];
+    let allOk = true;
+    let levelBack = true;
+    for (const mics of [3, 4]) {
+      for (const ownWords of [false, true]) {
+        // The mic's noise level in the quiet before it is taken out (8.8 s) and in its first frame back (16.3 s).
+        const level: number[] = [];
+        const r = await playRoom(lively(mics, 9), { ownWords, onFrame: (i, session) => (i === 88 || i === 163) && level.push((session.gate as CrosstalkGate).floors[mics - 1]?.db ?? NaN) });
+        allOk &&= r.seats.ok && r.seats.perMic[mics - 1] === 1;
+        levelBack &&= Math.abs(level[1] - level[0]) < 1;
+        outcome.push(`${mics} mics, ${ownWords ? 'words of its own' : 'the words said'}: ${r.seats.ok ? 'ok' : 'NOT ok'} (${r.seats.detail}); its noise level ${level[0]?.toFixed(0)} dB before, ${level[1]?.toFixed(0)} dB when back`);
+      }
+    }
+    t.check('UNIT-SESS-29', 'three and four mics, the last one taken out and chosen again in the middle of a sentence, nobody pausing for 20 s: it is back with the noise level it had, gets no line of what it overhears, and its own person\'s sentence is on it, alone',
+      allOk && levelBack, outcome.join('; '));
+    // The same meeting where that mic was never there before (Add a microphone, mid-sentence): no level to bring back.
+    const added: string[] = [];
+    let addedOk = true;
+    for (const mics of [3, 4]) {
+      for (const ownWords of [false, true]) {
+        const r = await playRoom(lively(mics, 0), { ownWords });
+        addedOk &&= r.seats.ok && r.seats.perMic[mics - 1] === 1;
+        added.push(`${mics - 1} mics then ${mics}, ${ownWords ? 'words of its own' : 'the words said'}: ${r.seats.ok ? 'ok' : 'NOT ok'} (${r.seats.detail})`);
+      }
+    }
+    t.check('UNIT-SESS-30', 'a third or fourth mic added for the first time in the middle of a sentence, nobody pausing for 20 s: no line on it of what it overhears, and its own person\'s sentence is on it, alone',
+      addedOk, added.join('; '));
+    // The liveliest case: the mic is added in the middle of a sentence and its own person starts 0.6 s later, over the
+    // others, and nobody pauses for longer than 0.1 s in the next 25 s. Every detector starts again when the mics
+    // change and notices the speech late; the frames until then were learned as quiet, and one of them was all the new
+    // mic had as its noise level (-22 dBFS): it heard its own person as barely above its noise, their sentences went to
+    // the other mics, and it stayed so until the next pause. (With three mics, mic 2's line begins 1.3 s into the new
+    // person's sentence, which it hears only 6 dB down for their mics' gains: not this fault, so only the new mic is
+    // judged there.)
+    const busy = (mics: number) => meetingFrom(
+      [say(0, 1.5, s1), say(0, 9.0, s1), say(mics - 1, 10.6, s2), say(1, 15.9, s1), say(0, 22.8, s1), say(mics - 1, 29.7, s2)], // two people at once say different sentences
+      { mics, events: [{ t: 0, type: 'layout', count: mics - 1 }, { t: 10, type: 'layout', count: mics }] });
+    const busyRuns: string[] = [];
+    let busyOk = true;
+    for (const mics of [3, 4]) {
+      for (const ownWords of [false, true]) {
+        const r = await playRoom(busy(mics), { ownWords });
+        busyOk &&= r.seats.unheard === 0 && r.seats.perMic[mics - 1] === 2 && (mics === 3 || r.seats.ok);
+        busyRuns.push(`${mics - 1} mics then ${mics}, ${ownWords ? 'words of its own' : 'the words said'}: ${r.seats.unheard} sentence(s) not heard on their own mic, ${r.seats.perMic[mics - 1]} lines on the new mic (${r.seats.detail})`);
+      }
+    }
+    t.check('UNIT-SESS-31', 'a third or fourth mic added in the middle of a sentence, its own person talking over the others 0.6 s later, nobody pausing for 25 s: both of that person\'s sentences are on the new mic and nowhere else',
+      busyOk, busyRuns.join('; '));
+  }
+  // The judge itself must fail a room whose lines are on the wrong mic, or it proves nothing above: the same lines with
+  // mics 3 and 4 swapped, with one line twice on another mic, with one line missing, and with a line on a fifth mic.
+  {
+    const m4 = fourMicRoom();
+    const good = (await playRoom(m4)).finals.map((f) => ({ mic: f.mic as number, start: f.start as number, end: f.end as number, text: f.text as string }));
+    const swapped = seats(m4, good.map((l) => ({ ...l, mic: l.mic === 2 ? 3 : l.mic === 3 ? 2 : l.mic })));
+    const twice = seats(m4, [...good, { ...good[0], mic: 1 }]);
+    const lost = seats(m4, good.slice(1));
+    const fifth = seats(m4, [...good, { mic: 4, start: 22, end: 25, text: 'altceva aici' }]);
+    const quiet = seats(m4, [...good, { mic: 1, start: 40.2, end: 40.9, text: 'altceva aici' }]);
+    t.check('UNIT-SEATS-01', 'the four-mic room\'s judge (seats) passes its own lines and fails them with mics 3 and 4 swapped, a sentence on a second mic, a sentence missing, a line on a fifth mic, a line while nobody talks',
+      seats(m4, good).ok && !swapped.ok && swapped.bad >= 4 && !twice.ok && !lost.ok && lost.unheard === 1 && !fifth.ok && fifth.bad === 1 && !quiet.ok && quiet.bad === 1,
+      `swapped: ${swapped.bad} lines wrong; twice: ${twice.bad} wrong, ${twice.both} on two mics; missing: ${lost.unheard} not heard; fifth mic: ${fifth.bad} wrong; in the quiet: ${quiet.bad} wrong`);
+  }
+  // A mic's noise level belongs to its device, not to its place (found by the review): the page moves the mics after a
+  // removed one up, and says which device each mic holds (Session.setDevices). Four devices with noise of their own,
+  // nobody talking; the levels are read from the gate.
+  {
+    const NOISE = [-60, -52, -45, -56, 0, 0, 0, -48]; // dBFS by device number; 7 is a device nobody has seen
+    let seed = 12345;
+    const hiss = (dbfs: number) => {
+      const amp = 10 ** (dbfs / 20) * Math.sqrt(3);
+      return Float32Array.from({ length: 1600 }, () => (((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1) * amp);
+    };
+    const quietModel = { supportsPrompt: false, avgMs: 10, busy: false, tryTranscribe: () => null, transcribe: async () => ({ text: '', model: 'stub', ms: 1 }) };
+    const fresh = () => new Session({ send: () => {}, transcriber: quietModel, config: { ...structuredClone(config), transcriptsDir: scratch('session-devices') } });
+    /** `sec` of the devices' room noise, as the page sends it: a chunk of all its mics every 100 ms. */
+    const feed = (session: Session, devices: number[], sec: number) => {
+      for (let i = 0; i < Math.round(sec * 10); i++) {
+        const chunk = new Float32Array(devices.length * 1600);
+        devices.forEach((device, mic) => chunk.set(hiss(NOISE[device]), mic * 1600));
+        session.audio(chunk, devices.length);
+      }
+    };
+    const levels = (session: Session) => (session.gate as CrosstalkGate).floors.map((f) => (f.learned ? Math.round(f.db) : null));
+    const near = (got: (number | null)[], devices: (number | null)[]) => got.length === devices.length && got.every((x, mic) => (devices[mic] === null ? x === null : x !== null && Math.abs(x - NOISE[devices[mic] as number]) <= 2));
+    let session = fresh();
+    session.setDevices([0, 1, 2, 3]);
+    feed(session, [0, 1, 2, 3], 3);
+    const four = levels(session);
+    session.setDevices([0, 2, 3]); // Mic 2 taken out: the devices that were Mic 3 and Mic 4 are Mic 2 and Mic 3 now
+    feed(session, [0, 2, 3], 0.1);
+    const three = levels(session);
+    session.setDevices([0, 2, 3, 1]); // the device that was Mic 2 chosen again, in the free place: Mic 4
+    feed(session, [0, 2, 3, 1], 0.1);
+    const back = levels(session);
+    session.setDevices([0, 2, 1, 3]); // two devices change places: the same number of mics, so no new gate
+    const swapped = levels(session);
+    session.setDevices([0, 2, 1, 7]); // a device nobody has seen where another one was
+    feed(session, [0, 2, 1, 7], 0.1);
+    const unseen = levels(session);
+    // A list that is none ends the list in force: the levels stay with the mics as they are, by place from there.
+    const none = [[0, 0, 1, 2], [0, 1.5], ['a', 'b'], [], [-1, 0], [0, 256], 'x', null, { 0: 0 }, Array.from({ length: 300 }, (_, i) => i)];
+    const forgot = none.map((bad) => {
+      session.setDevices([0, 2, 1, 7]);
+      session.setDevices(bad);
+      return session.devices.length === 0 && String(levels(session)) === String(unseen);
+    });
+    session.close();
+    // By place, as for a client that names no devices: the same removal gives each mic its neighbour's level.
+    session = fresh();
+    feed(session, [0, 1, 2, 3], 3);
+    feed(session, [0, 2, 3], 0.1);
+    const byPlace = levels(session);
+    // The first list names the levels a connection already has, by place (a resumed transcript's, #44).
+    session.setDevices([5, 6, 4]);
+    const named = levels(session);
+    session.setDevices([4, 6, 5]);
+    const moved = levels(session);
+    session.close();
+    t.check('UNIT-SESS-32', 'the page says which device each mic holds: with Mic 2 of four taken out, the two after it move up with their own noise levels; the device chosen again in the free place has the level it had; two devices changing places take their levels along; a device nobody has seen starts with none; a client that names no devices keeps levels by place',
+      near(four, [0, 1, 2, 3]) && near(three, [0, 2, 3]) && near(back, [0, 2, 3, 1]) && near(swapped, [0, 2, 1, 3]) && near(unseen, [0, 2, 1, null])
+        && near(byPlace, [0, 1, 2]) && String(named) === String(byPlace) && String(moved) === String([...byPlace].reverse()),
+      `four mics ${four.join(', ')} dB; Mic 2 out: ${three.join(', ')}; chosen again as Mic 4: ${back.join(', ')}; two change places: ${swapped.join(', ')}; an unseen device as Mic 4: ${unseen.map((x) => x ?? 'none').join(', ')}; `
+        + `no devices named, Mic 2 out: ${byPlace.join(', ')}; then named: ${named.join(', ')}, first and last changing places: ${moved.join(', ')}`);
+    t.check('UNIT-SESS-33', 'a list of devices that is none (a device twice, a fraction, words, an empty list, a negative number, a number of 256 or more, a word, nothing, an object, 300 devices) ends the list in force: no device is named any more and the mics keep the levels they have, by place',
+      forgot.every(Boolean), `${forgot.filter(Boolean).length} of ${forgot.length} such lists: no devices named after it, levels still ${unseen.map((x) => x ?? 'none').join(', ')}`);
+    // A reconnect (#44) keeps the levels by device too, also of a device that was not chosen when the connection
+    // dropped (found by the second review): four mics, Mic 4 taken out, the connection drops, the page resumes its
+    // transcript and Mic 4 is chosen again.
+    {
+      const out = scratch('session-devices-resume');
+      const make = () => new Session({ send: () => {}, transcriber: quietModel, config: { ...structuredClone(config), transcriptsDir: out } });
+      const first = make();
+      first.setOptions({ saveAudio: true });
+      first.setDevices([0, 1, 2, 3]);
+      feed(first, [0, 1, 2, 3], 3);
+      first.setDevices([0, 1, 2]);
+      feed(first, [0, 1, 2], 0.5);
+      const name = first.stamp;
+      first.close();
+      const next = make();
+      next.resume({ name, samples: Math.round(3.5 * SR) });
+      next.setDevices([0, 1, 2]);
+      feed(next, [0, 1, 2], 0.1);
+      const resumed = levels(next);
+      next.setDevices([0, 1, 2, 3]);
+      feed(next, [0, 1, 2, 3], 0.1);
+      const again = levels(next);
+      next.close();
+      t.check('UNIT-SESS-34', 'a reconnect keeps the noise levels by device: four mics, Mic 4 taken out, the connection drops and the page resumes its transcript: the three mics have their levels at once, and Mic 4, chosen again, has the one it had before the drop',
+        next.resumed && near(resumed, [0, 1, 2]) && near(again, [0, 1, 2, 3]), `resumed ${next.resumed ? name : 'NOT'}: ${resumed.map((x) => x ?? 'none').join(', ')} dB; Mic 4 chosen again: ${again.map((x) => x ?? 'none').join(', ')}`);
+    }
+  }
   // Issue #46. A stops, B on mic 2 goes on 0.3 s later, and mic 1 hears B's first second only 8 dB less clearly: the gate
   // lets enough of it through to keep A's sentence going, and the model wrote B's words at the end of A's line.
   const aEnd = 1.5 + 5.95; // A's speech ends here

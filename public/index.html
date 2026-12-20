@@ -40,56 +40,81 @@
   </header>
 
   <main>
-    <section class="controls">
-      <button id="toggle" class="primary" disabled>
-        <span class="rec"></span><span id="toggleText">Start</span>
-      </button>
-      <div class="levels" id="levels"></div>
-      <button id="projector" class="ghost" title="Large captions for a projector (P)">Projector</button>
-      <button id="openSettings" class="ghost" aria-controls="settings">Settings</button>
-      <span class="spacer"></span>
-      <button id="copy" class="ghost" disabled>Copy</button>
-      <button id="download" class="ghost" disabled>Download .txt</button>
-      <button id="clear" class="ghost" disabled>Clear</button>
-    </section>
+    <!-- Everything a person presses, in one column that keeps its place: the buttons first, then a row per mic, then
+         the options. Beside the transcript in a wide window, above it in a narrow one. -->
+    <div class="side">
+      <section class="controls" aria-label="Recording">
+        <button id="toggle" class="primary" disabled>
+          <span class="rec"></span><span id="toggleText">Start</span>
+        </button>
+        <button id="projector" class="ghost" title="Large captions for a projector (P)">Projector</button>
+        <button id="openSettings" class="ghost" aria-controls="settings">Settings</button>
+      </section>
 
-    <section class="settings">
-      <label class="field">
-        <span>Model</span>
-        <select id="model"></select>
-      </label>
-      <div class="mics" id="mics"></div>
-      <label class="field" title="Plays the microphones on a speaker in the room. A jack or USB speaker plays at once; Bluetooth plays about 0.2 s late, which the person talking hears as an echo. Put the speaker in front of the mics, facing away from them, or it howls.">
-        <span>Speaker</span>
-        <select id="speaker"></select>
-      </label>
-      <label class="field" id="speakerVolumeField" hidden title="Speaker volume. Turn it down if the speaker howls.">
-        <span>Volume</span>
-        <input type="range" id="speakerVolume" min="0" max="100" step="5">
-      </label>
-      <label class="check" title="The browser's noise filter. Off is usually better for distant voices; turn on for a noisy room.">
-        <input type="checkbox" id="noise"> Noise suppression
-      </label>
-      <label class="check" title="Also save the audio as a WAV next to the transcript, e.g. to compare models later with npm run compare.">
-        <input type="checkbox" id="saveAudio"> Save audio
-      </label>
-      <label class="check" title="The grey live text shows a word only once two live guesses agree on it, and never changes a word it has shown, so it is easy to read on a projector. Words appear about half a second later. The final line replaces it after each pause.">
-        <input type="checkbox" id="steadyLive"> Steady live text
-      </label>
-      <p class="model-notes" id="modelNotes"></p>
-    </section>
+      <section class="panel" aria-labelledby="micsTitle">
+        <h2 class="label" id="micsTitle">Microphones</h2>
+        <!-- One row per mic: its menu (#mics), then its meter, state and Mute (#levels). Both lists are laid out by
+             this grid (display: contents), each item in the row of its mic (--row, set by app.js). -->
+        <div class="mic-list">
+          <div class="mics" id="mics"></div>
+          <div class="levels" id="levels"></div>
+        </div>
+      </section>
 
-    <p class="error" id="error" hidden></p>
-    <p class="behind" id="behind" hidden></p>
+      <section class="panel" aria-labelledby="optionsTitle">
+        <h2 class="label" id="optionsTitle">Options</h2>
+        <div class="settings">
+          <label class="field field-model">
+            <span>Model</span>
+            <select id="model"></select>
+          </label>
+          <p class="model-notes" id="modelNotes"></p>
+          <label class="field field-speaker" title="Plays the microphones on a speaker in the room. A jack or USB speaker plays at once; Bluetooth plays about 0.2 s late, which the person talking hears as an echo. Put the speaker in front of the mics, facing away from them, or it howls.">
+            <span>Speaker</span>
+            <select id="speaker"></select>
+          </label>
+          <label class="field field-volume" id="speakerVolumeField" hidden title="Speaker volume. Turn it down if the speaker howls.">
+            <span>Volume</span>
+            <input type="range" id="speakerVolume" min="0" max="100" step="5">
+          </label>
+          <div class="checks">
+            <label class="check" title="The browser's noise filter. Off is usually better for distant voices; turn on for a noisy room.">
+              <input type="checkbox" id="noise"> Noise suppression
+            </label>
+            <label class="check" title="Also save the audio as a WAV next to the transcript, e.g. to compare models later with npm run compare.">
+              <input type="checkbox" id="saveAudio"> Save audio
+            </label>
+            <label class="check" title="The grey live text shows a word only once two live guesses agree on it, and never changes a word it has shown, so it is easy to read on a projector. Words appear about half a second later. The final line replaces it after each pause.">
+              <input type="checkbox" id="steadyLive"> Steady live text
+            </label>
+          </div>
+        </div>
+      </section>
+    </div>
 
-    <section class="transcript" id="transcript" aria-live="polite">
-      <p class="empty" id="empty">Press <strong>Start</strong> and talk. Text appears as people speak; each sentence is finalised after a short pause.</p>
-    </section>
+    <div class="work">
+      <div class="work-head">
+        <h2 class="label" id="transcriptTitle">Transcript</h2>
+        <div class="actions">
+          <button id="copy" class="ghost" disabled>Copy</button>
+          <button id="download" class="ghost" disabled>Download .txt</button>
+          <button id="clear" class="ghost" disabled>Clear</button>
+        </div>
+      </div>
 
-    <footer class="foot">
-      <span id="file"></span>
-      <span id="privacy">Everything runs locally on this Mac. No audio leaves your machine.</span>
-    </footer>
+      <!-- Under the buttons, so a warning in a meeting moves none of them: the transcript gives it the room. -->
+      <p class="error" id="error" hidden></p>
+      <p class="behind" id="behind" hidden></p>
+
+      <section class="transcript" id="transcript" aria-live="polite" aria-labelledby="transcriptTitle">
+        <p class="empty" id="empty">Press <strong>Start</strong> and talk. Text appears as people speak; each sentence is finalised after a short pause.</p>
+      </section>
+
+      <footer class="foot">
+        <span id="file"></span>
+        <span id="privacy">Everything runs locally on this Mac. No audio leaves your machine.</span>
+      </footer>
+    </div>
   </main>
 
   <!-- A speaker's calibration (/?calibrate, #83): the reading screens, built by calibrate.js in place of <main>. -->
@@ -130,9 +155,14 @@
     <div class="drawer-head">
       <h2 id="settingsTitle">Settings</h2>
       <button class="ghost" id="settingsClose" aria-label="Close settings">Close</button>
+      <!-- The page's warnings again (app.ts showError, showBehind): Settings covers the ones over the transcript. -->
+      <div class="drawer-warnings">
+        <p class="error" id="settingsError" hidden></p>
+        <p class="behind" id="settingsBehind" hidden></p>
+      </div>
     </div>
 
-    <section class="drawer-section">
+    <section class="drawer-section sec-theme">
       <h3>Theme</h3>
       <div class="theme-tiles" role="radiogroup" aria-label="Theme">
         <button type="button" class="tile" data-set-theme="simple-dark" role="radio">
@@ -159,7 +189,7 @@
       </p>
     </section>
 
-    <section class="drawer-section">
+    <section class="drawer-section sec-speech">
       <h3>Speech detection</h3>
       <p class="drawer-note">Changes apply immediately and are remembered. Adjust them while the person is speaking.</p>
       <div class="live levels" id="settingsLevels"></div>
@@ -167,7 +197,7 @@
       <button class="ghost" id="tuningReset">Reset to defaults</button>
     </section>
 
-    <section class="drawer-section">
+    <section class="drawer-section sec-display">
       <h3>Projector display</h3>
       <div class="setting">
         <label for="displaySize"><span>Text size</span><output id="displaySizeOut"></output></label>

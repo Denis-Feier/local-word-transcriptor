@@ -1,6 +1,7 @@
 // Two-mic conversations streamed through a real server and model: each mic must get its own speaker's
 // sentences, never the other's, and never the same sentence twice. Speakers are cut from the fixture; with
 // --recordings two real recordings are used instead (they stay on this computer; never commit them).
+// Then four people on four mics, the most the app takes (SCN-10, SCN-11; the fixture's voice, also with --recordings).
 //
 //   node test/scenarios.ts [--model canary-1b-v2] [--mic-model orukeet] [--speed 2] [--long] [--only SCN-02]
 //   node test/scenarios.ts --recordings transcripts/a.wav,transcripts/b.wav
@@ -12,6 +13,7 @@ import { sharedWords, wordErrorRate } from '../lib/wer.ts';
 import { config } from '../lib/config.ts';
 import { MODELS, isAvailable, isInstalled } from '../lib/models.ts';
 import { SR, startServer, streamWav, speakers, loadWav, saveWav, silence, concat, twoMics, scratch, suite } from './helpers.ts';
+import { fourMicRoom, judge as judgeRoom, playMeeting, seats, truth } from './meeting.ts';
 import type { StreamResult } from '../types/test.ts';
 
 /** Who each mic must hear: a speaker, nobody (null), or either ('any'). */
@@ -188,6 +190,29 @@ for (const [id, title, run, expect, opts = {}] of scenarios) {
   const r = await run();
   // The "same audio" case can't be told apart by speaker: check only that nothing appears twice.
   judge(id, title, r, expect, opts);
+}
+
+// ---------- four mics, the most the app takes (meeting.ts: fourMicRoom) ----------
+// Four people, each on a mic of their own with its own lag, gain and noise: in turn on mics 1, 2, 3 and 4, then the
+// people on mics 3 and 4 at once, then mic 1 again. Judged as the stress tier judges a meeting (seats(), judge()): every
+// line in the time and with the words of its own mic's person, no sentence on two mics, every sentence heard on its
+// speaker's mic, and the five said alone written with at least half of their words.
+const rooms: [id: string, title: string, bleedDb: number | null][] = [
+  ['SCN-10', 'four people on four mics, each hearing the other three 12 dB quieter: in turn, then mics 3 and 4 at once, then mic 1', null],
+  ['SCN-11', 'the same four people on table mics (the other three only 6 dB quieter)', 6],
+];
+for (const [id, title, bleedDb] of rooms) {
+  if (only && id !== only) continue;
+  const m = fourMicRoom({ bleedDb });
+  const r = await playMeeting(server.ws('?mics'), m, { speed: Number(speed) });
+  modelMs.push(...r.finals.map((f) => f.ms));
+  const lines = r.finals.map((f) => ({ mic: f.mic, start: f.start, end: f.end, text: f.text }));
+  const placed = seats(m, lines);
+  const words = judgeRoom(truth(m), lines).all;
+  const ok = !r.timedOut && placed.ok && words.solo.caught === words.solo.n;
+  t.check(id, title, ok, `${r.timedOut ? 'a sentence never came back; ' : ''}${placed.detail}; lines per mic ${placed.perMic.join(', ')}; `
+    + `said alone: ${words.solo.caught} of ${words.solo.n} written, at once: ${words.overlapped.caught} of ${words.overlapped.n}`);
+  if (!ok) for (const f of r.finals) console.log(`     mic${f.mic + 1} #${f.id} [${f.start}–${f.end}] ${f.text.slice(0, 80)}`);
 }
 
 if (args.includes('--long') && (!only || only === 'SCN-07')) {

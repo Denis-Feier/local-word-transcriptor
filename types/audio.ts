@@ -56,6 +56,9 @@ export interface NoiseFloor {
   /** dB; the quietest fifth of the recent quiet frames. */
   readonly db: number;
   readonly learned: boolean;
+  /** dB; the mic's noise is no louder than this, by its quietest frames, whatever was being said (Infinity before it has a few). */
+  readonly lowest: number;
   push(level: number, index: number): void;
   forget(index: number): void;
+  hear(level: number): void;
 }

@@ -92,7 +92,7 @@ export interface FakeCalibrationPost {
 /** fakeServer(): serves the page and sends it whatever a test wants. */
 export interface FakeServer {
   url: string;
-  /** To the newest connection; anything a test wants the page to get, a real message or not. */
+  /** To the newest connection that is still open; anything a test wants the page to get, a real message or not. */
   send(msg: object): void;
   /** WebSocket connections the page opened so far. */
   connections(): number;

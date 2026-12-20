@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Segmenter } from './segmenter.ts';
 import { createDetector, FRAME, vadPool } from './vad.ts';
-import { CrosstalkGate } from './crosstalk.ts';
+import { CrosstalkGate, noiseFloor } from './crosstalk.ts';
 import { resultToText, contextTail } from './text.ts';
 import { SteadyText } from './steady.ts';
 import { sharedWords, comparedWords, words } from './wer.ts';
@@ -130,13 +130,17 @@ const overlap = (a: { start: number; end: number }, b: { start: number; end: num
  * the transcript's path; the newest KEPT_FLOORS, a few kB each.
  */
 const KEPT_FLOORS = 32;
-const keptFloors = new Map<string, NoiseFloor[]>();
+/** floors: by mic, as the mics were when the connection closed; devices, deviceFloors: as Session has them (setDevices). */
+type KeptFloors = { floors: NoiseFloor[]; devices: number[]; deviceFloors: Map<number, NoiseFloor> };
+const keptFloors = new Map<string, KeptFloors>();
 
-function keepFloors(key: string, floors: NoiseFloor[]) {
+function keepFloors(key: string, floors: KeptFloors) {
   keptFloors.delete(key);
   keptFloors.set(key, floors);
   if (keptFloors.size > KEPT_FLOORS) keptFloors.delete(keptFloors.keys().next().value as string); // not empty here
 }
+
+const MAX_DEVICES = 256; // device numbers a page may use (Session.setDevices): far more than the mics of any computer
 
 function takeFloors(key: string) {
   const floors = keptFloors.get(key);
@@ -198,6 +202,8 @@ export class Session {
   mics: Channel[];
   gate: CrosstalkGate | null;
   floors: NoiseFloor[];
+  devices: number[];
+  deviceFloors: Map<number, NoiseFloor>;
   transcribing: Map<number, Sentence>;
   done: Sentence[];
   behindSec: number;
@@ -241,6 +247,8 @@ export class Session {
     this.mics = []; // per mic
     this.gate = null; // with several mics: decides which mic each bit of speech belongs to
     this.floors = []; // each mic's background noise as the gate learned it, kept when the mics change or the page reconnects
+    this.devices = []; // the device each mic holds, as the page numbers them (setDevices); empty: not told, levels go by position
+    this.deviceFloors = new Map(); // device -> its noise level, also of the devices that are not chosen now
     this.transcribing = new Map(); // id -> the sentence waiting for the model
     this.done = []; // transcribed sentences, until published and then for KEEP_SEC
     this.behindSec = 0; // the delay last reported to the page (0: not behind)
@@ -299,6 +307,44 @@ export class Session {
     vadPool.keep(this.config.vad.sileroModel, [this.config.vad.sileroThreshold, ...slots]);
   }
 
+  /**
+   * The page says which device each mic holds now (protocol.ts DevicesMessage), before that capture's first audio. A
+   * mic's noise level belongs to its device, not to its position: with Mic 2 of four taken out, the page's Mic 3 and
+   * Mic 4 become Mic 2 and Mic 3, and by position each would be judged by its neighbour's noise, and a device chosen
+   * later in the free place by the noise of the one that was there, until some 1.3 s of quiet had replaced it. A device
+   * seen for the first time has no level (CrosstalkGate.floorDb guesses until its first quiet frame). With no list in
+   * force (a client that sent none so far), the list names the levels the mics have by position. A list that is none
+   * (not whole numbers from 0, or a device twice: two picks the page cannot tell apart) ends the list in force, and
+   * the levels go by position from there, which is all that is known then.
+   */
+  setDevices(mics: unknown) {
+    if (this.closed) return;
+    const now = this.#allFloors();
+    this.devices.forEach((device, mic) => now[mic] && this.deviceFloors.set(device, now[mic])); // as learned so far
+    const valid = Array.isArray(mics) && mics.length > 0 && mics.length <= MAX_DEVICES
+      && mics.every((device) => Number.isInteger(device) && device >= 0 && device < MAX_DEVICES) && new Set(mics).size === mics.length;
+    if (!valid) {
+      this.floors = now;
+      this.devices = [];
+      return;
+    }
+    const list = mics as number[]; // whole numbers, each once, as checked
+    if (!this.devices.length) list.forEach((device, mic) => now[mic] && this.deviceFloors.set(device, now[mic]));
+    this.devices = list;
+    this.floors = list.map((device) => this.#deviceFloor(device));
+    // The same number of mics with another device in a place: no new gate follows, so this one learns about it here.
+    const held = this.gate?.floors ?? [];
+    for (let mic = 0; mic < Math.min(held.length, list.length); mic++) held[mic] = this.floors[mic];
+  }
+
+  #deviceFloor(device: number) {
+    const known = this.deviceFloors.get(device);
+    if (known) return known;
+    const floor = noiseFloor();
+    this.deviceFloors.set(device, floor);
+    return floor;
+  }
+
   setOptions({ saveAudio, steadyLive }: { saveAudio?: boolean; steadyLive?: boolean }) {
     if (saveAudio !== undefined) this.saveAudio = Boolean(saveAudio);
     if (steadyLive !== undefined && Boolean(steadyLive) !== this.steadyLive) {
@@ -329,7 +375,10 @@ export class Session {
     if (!fs.existsSync(path.join(this.config.transcriptsDir, `${name}.txt`))) return;
     this.stamp = name;
     this.resumed = true;
-    this.floors = takeFloors(path.join(this.config.transcriptsDir, name)) ?? this.floors;
+    // The levels as that connection had them, also of the devices that were not chosen when it closed: the page
+    // numbers its devices the same on its next connection.
+    const kept = takeFloors(path.join(this.config.transcriptsDir, name));
+    if (kept) ({ floors: this.floors, devices: this.devices, deviceFloors: this.deviceFloors } = kept);
   }
 
   /** End the current utterances now (Stop pressed). */
@@ -356,8 +405,11 @@ export class Session {
     this.closed = true;
     this.send = () => {};
     this.flush(); // still transcribe and save the last utterance (and try once more the lines waiting for room)
-    const floors = this.gate?.floors ?? this.floors;
-    if (this.stamp && floors.some((floor) => floor.learned)) keepFloors(path.join(this.config.transcriptsDir, this.stamp), floors);
+    const floors = this.#allFloors();
+    this.devices.forEach((device, mic) => floors[mic] && this.deviceFloors.set(device, floors[mic]));
+    if (this.stamp && [...floors, ...this.deviceFloors.values()].some((floor) => floor.learned)) {
+      keepFloors(path.join(this.config.transcriptsDir, this.stamp), { floors, devices: this.devices, deviceFloors: this.deviceFloors });
+    }
     this.#releaseDetectors();
     for (const audio of this.audioFiles) audio?.writer.close();
     this.audioFiles = [];
@@ -374,8 +426,18 @@ export class Session {
     this.#releaseDetectors(); // first, so the new mics get them back
     this.mics = Array.from({ length: count }, (_, mic) => this.#channel(mic, startFrame, leftovers[mic] ?? new Float32Array(unframed)));
     // The mics' noise levels carry over: learning them again needs a long pause, which a lively meeting may not have.
-    this.floors = this.gate?.floors ?? this.floors;
+    // By device where the page said which is which (setDevices), or else by position.
+    this.floors = this.devices.length ? this.devices.map((device) => this.#deviceFloor(device)) : this.#allFloors();
     this.gate = count > 1 ? new CrosstalkGate(count, this.config.crosstalkDb, this.floors) : null;
+  }
+
+  /**
+   * Every mic's noise level as last learned: the gate's, and after them those of the mics that are not chosen now.
+   * With three or four mics, the last one taken out and chosen again used to start without its level (the gate of the
+   * mics that stayed had no place for it), and until the next long pause it took the others' speech for its own.
+   */
+  #allFloors() {
+    return this.gate ? [...this.gate.floors, ...this.floors.slice(this.gate.floors.length)] : this.floors;
   }
 
   /** Give the mics' voice detectors back for reuse (#4): a dropped one keeps ~3 MB until V8 happens to collect it. */
@@ -423,6 +485,7 @@ export class Session {
    * their speech get through and become 1–3-word lines (issue #3). Over the whole sentence the far mic still heard
    * that speech clearly less well than the other person's own mic did (by more than half of "Mic separation"), which
    * is what this checks before the model runs. A short reply said softly while the other person talks can go with it.
+   * Two people at once, heard by a third mic, count together (CrosstalkGate.deficit).
    */
   #otherSpeaker(mic: number, { id, start, end }: Segment) {
     if (!this.gate) return false;

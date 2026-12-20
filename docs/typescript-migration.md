@@ -132,7 +132,8 @@ place both sides must agree. Server → page, a discriminated union on `type`:
 | `behind` | `seconds: number` (0 = caught up) |
 | `options` | `saveAudio: boolean` (the server turned saving off) |
 
-Page → server: `options { saveAudio?, steadyLive? }`, `resume { name: string \| null, samples: number }`, `flush`,
+Page → server: `options { saveAudio?, steadyLive? }`, `resume { name: string \| null, samples: number }`,
+`devices { mics: number[] }` (which device each mic holds, a number per device, before a capture's first audio), `flush`,
 `reset`, `select { id }`, `install { id }`, `tuning { values?: Partial<Tuning>, reset?: boolean }`. Binary frames:
 `Float32Array` PCM at 16 kHz; on `/ws?mics` a `Uint32` mic count first, then each mic's samples. Also here: the
 `BroadcastChannel` messages between the main window and the caption windows (`hello`, `here`, `bye`, `gone`,

@@ -4,6 +4,7 @@ import { createSettings } from './settings.js';
 import { listInputs, openCapture } from './mics.js';
 import { canChooseOutput, listOutputs, openSpeaker } from './speaker.js';
 import { createBacklog, lostNote } from './backlog.js';
+import { createDeviceNumbers } from './devices.js';
 import { spokenOrder } from './order.js';
 /** An element of the page, by id; the markup has every one asked for. */
 const $ = (id) => document.getElementById(id);
@@ -29,6 +30,8 @@ const els = {
     steadyLive: $('steadyLive'),
     error: $('error'),
     behind: $('behind'),
+    settingsError: $('settingsError'),
+    settingsBehind: $('settingsBehind'),
     transcript: $('transcript'),
     empty: $('empty'),
     file: $('file'),
@@ -111,9 +114,17 @@ function connect() {
         send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
         if (resumeName || sentSamples)
             send({ type: 'resume', name: resumeName, samples: sentSamples });
+        // The audio kept meanwhile, each capture's after the list of its devices (the mics may have changed meanwhile).
         const kept = backlog.take();
-        for (const chunk of kept.chunks)
+        let listed = null;
+        for (const chunk of kept.chunks) {
+            const list = keptDevices.get(chunk) ?? listed;
+            if (list && list !== listed)
+                send({ type: 'devices', mics: (listed = list) });
             sendAudio(chunk);
+        }
+        if (recording && captureDevices !== listed)
+            send({ type: 'devices', mics: captureDevices });
         lost = lostNote(kept) || lost;
         if (lost)
             showError(lost);
@@ -247,7 +258,11 @@ async function refreshDevices() {
     }
     speakerDevicesChanged();
 }
-/** One menu per mic. Mic 1 is always used; the next one offers "None", up to the server's limit. */
+/**
+ * One menu per mic. Mic 1 is always used; after the last mic chosen comes a free slot, "Add a microphone", up to the
+ * server's limit (four). Each menu and its mic's meter (micsUpdated) share a row of the list: --row says which, and
+ * style.css's .mic-list puts them there.
+ */
 function renderMicFields() {
     const count = Math.min(maxMics, picks.length + 1);
     els.mics.replaceChildren();
@@ -256,10 +271,13 @@ function renderMicFields() {
         const taken = new Set(picks.filter((_, other) => other !== mic && other < maxMics).map(resolve));
         const field = document.createElement('label');
         field.className = 'field';
+        field.style.setProperty('--row', String(mic + 1));
         const name = document.createElement('span');
+        name.className = 'mic-name';
         name.textContent = maxMics > 1 ? micName(mic) : 'Microphone';
         const select = document.createElement('select');
-        const first = new Option(mic === 0 ? 'System default' : 'None', mic === 0 ? '' : NONE);
+        const chosen = Boolean(pick) || mic === 0; // the last menu is a free slot until a mic is picked in it
+        const first = new Option(mic === 0 ? 'System default' : chosen ? 'None' : 'Add a microphone', mic === 0 ? '' : NONE);
         first.disabled = mic === 0 && taken.has(defaultId);
         select.add(first);
         inputs.forEach((d, i) => {
@@ -274,7 +292,20 @@ function renderMicFields() {
         select.addEventListener('change', () => chooseMic(mic, select.value));
         if (multiMic() && pick)
             field.dataset.mic = String(mic + 1);
-        field.append(name, select);
+        field.append(name);
+        if (maxMics > 1) {
+            // The mic's tile: its number in its colour (the meter's and its sentences' too); a free slot has a hollow one.
+            const tile = document.createElement('span');
+            tile.className = 'mic-tile';
+            tile.setAttribute('aria-hidden', 'true');
+            tile.textContent = chosen ? String(mic + 1) : '+';
+            field.classList.add('tiled');
+            field.classList.toggle('free', !chosen);
+            if (chosen)
+                field.dataset.slot = String(mic + 1);
+            field.append(tile);
+        }
+        field.append(select);
         els.mics.append(field);
     }
 }
@@ -299,6 +330,9 @@ function micsUpdated() {
         used().forEach((_, mic) => {
             const el = document.createElement('div');
             el.className = 'level';
+            el.style.setProperty('--row', String(mic + 1));
+            if (maxMics > 1)
+                el.dataset.slot = String(mic + 1); // its tile's colour on its meter, also while it is the only mic
             el.innerHTML = '<span class="who"></span><div class="meter" title="Microphone level"><div class="meter-fill"></div></div><span class="speaking"></span><button class="ghost mute" type="button"></button>';
             el.querySelector('.mute').addEventListener('click', () => toggleMute(mic));
             if (multiMic()) {
@@ -389,26 +423,61 @@ function showLevels(buffer) {
         showLevel(Math.sqrt(sum / length), mic);
     }
 }
+/** The number the server knows a mic pick's device by (devices.ts). */
+const deviceNumbers = createDeviceNumbers();
+const deviceNumber = (pick) => deviceNumbers.number(pick.id, defaultId);
+let captureDevices = []; // the devices of the capture that is open, as told to the server
+const keptDevices = new WeakMap(); // and of each chunk kept while the server cannot be reached
+/**
+ * Every opening of the mics has a number, and only the newest one's capture is used. Opening takes a moment (a
+ * Bluetooth mic a second or more), and meanwhile Start may be pressed again, another mic chosen, or Stop pressed. The
+ * capture that then opened late was left running: its audio went to the server beside the newer one's, or after Stop
+ * with the button saying Start. Returns null when a newer opening, or Stop, came meanwhile (that capture is closed).
+ */
+let captureTurn = 0;
 async function openMics() {
-    const opened = await openCapture(used().map(openId), {
-        noiseSuppression: els.noise.checked,
-        muted: mutedMics(),
-        onChunk: (buffer) => {
-            showLevels(buffer);
-            if (ws?.readyState === WebSocket.OPEN)
-                sendAudio(buffer);
-            else {
-                backlog.push(buffer);
-                if (backlog.dropped === 1) {
-                    engine = { ...engine, message: 'Server unreachable; still recording, keeping the last 5 minutes…' };
-                    render();
-                }
-            }
-        },
-        onChange: devicesChanged,
-    });
+    const turn = ++captureTurn;
+    const mics = used(); // as they are now: the list sent is of the mics that are opened, whatever is chosen meanwhile
+    const devices = mics.map(deviceNumber);
+    let opened;
+    try {
+        opened = await openCapture(mics.map(openId), {
+            noiseSuppression: els.noise.checked,
+            muted: mutedMics(),
+            onChunk: (buffer) => {
+                if (turn === captureTurn)
+                    heard(buffer);
+            },
+            onChange: devicesChanged,
+        });
+    }
+    catch (err) {
+        if (turn !== captureTurn)
+            return null; // an older opening failed: the newer one has the say
+        throw err;
+    }
+    if (turn !== captureTurn) {
+        opened.close();
+        return null;
+    }
+    captureDevices = devices;
+    send({ type: 'devices', mics: devices }); // before this capture's first chunk, which comes in a task of its own
     syncMutes(opened);
     return opened;
+}
+/** One chunk of the mics' audio: to the meters and to the server, or kept while the server cannot be reached. */
+function heard(buffer) {
+    showLevels(buffer);
+    if (ws?.readyState === WebSocket.OPEN)
+        sendAudio(buffer);
+    else {
+        keptDevices.set(buffer, captureDevices);
+        backlog.push(buffer);
+        if (backlog.dropped === 1) {
+            engine = { ...engine, message: 'Server unreachable; still recording, keeping the last 5 minutes…' };
+            render();
+        }
+    }
 }
 const isBluetooth = (mic) => /bluetooth|airpods/i.test(picks[mic]?.label ?? '');
 function silentNote(name, mic) {
@@ -448,20 +517,38 @@ function closeCapture() {
     capture?.close();
     capture = null;
 }
+/** How long this recording has run, shown in the Stop button (style.css draws data-clock; the button's text stays "Stop"). */
+let recordingSince = 0;
+let clockTimer = 0;
+function showClock() {
+    els.toggle.dataset.clock = fmtTime((performance.now() - recordingSince) / 1000);
+}
+let starting = 0; // Start pressed, the mics still opening
 async function start() {
     lost = '';
     hideError();
+    let opened;
+    starting++;
     try {
-        capture = await openMics();
+        opened = await openMics();
     }
     catch (err) {
+        starting--;
         const missing = err.name === 'NotFoundError' || err.name === 'OverconstrainedError';
         showError(err.name === 'NotAllowedError'
             ? 'Microphone access was blocked. Allow it in the browser address bar (and in System Settings → Privacy & Security → Microphone), then try again.'
             : missing ? 'The microphone is not connected. Connect it, or pick another one.' : `Could not open the microphone: ${err.message}`);
         return;
     }
+    starting--;
+    if (!opened)
+        return; // Start pressed again meanwhile, or another mic chosen: that opening goes on
+    capture = opened;
     recording = true;
+    recordingSince = performance.now();
+    showClock();
+    window.clearInterval(clockTimer);
+    clockTimer = window.setInterval(showClock, 1000);
     keepAwake(true);
     refreshDevices(); // device names become available once permission is granted
     devicesChanged();
@@ -469,6 +556,9 @@ async function start() {
 }
 function stop() {
     recording = false;
+    captureTurn++; // mics still opening (another mic was just chosen) are closed when they are open
+    window.clearInterval(clockTimer);
+    delete els.toggle.dataset.clock;
     closeCapture();
     send({ type: 'flush' }); // finalise whatever was being said
     keepAwake(Boolean(speaker)); // the speaker plays on
@@ -478,11 +568,16 @@ function stop() {
 }
 /** Mics or noise setting changed mid-recording: reopen the capture without ending the session. */
 async function restartCapture() {
+    if (starting)
+        return void start(); // Start's mics are still opening: open the ones chosen now instead
     if (!recording)
         return;
     closeCapture();
     try {
-        capture = await openMics();
+        const opened = await openMics();
+        if (!opened)
+            return; // another change of mics, or Stop, came meanwhile
+        capture = opened;
         devicesChanged();
     }
     catch (err) {
@@ -850,18 +945,24 @@ function render() {
     els.clear.disabled = lines.size === 0;
     publish();
 }
+/** A warning shows over the transcript and, the same words, at the top of Settings, which covers the transcript. */
 function showError(message) {
-    els.error.textContent = message;
-    els.error.hidden = false;
+    for (const el of [els.error, els.settingsError]) {
+        el.textContent = message;
+        el.hidden = false;
+    }
 }
 /** The model is slower than the talk: lines still come, in order, but late. 0 clears the warning. */
 function showBehind(seconds) {
     const delay = seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
-    els.behind.textContent = `Transcription is ${delay} behind; a faster model would keep up`;
-    els.behind.hidden = !seconds;
+    for (const el of [els.behind, els.settingsBehind]) {
+        el.textContent = `Transcription is ${delay} behind; a faster model would keep up`;
+        el.hidden = !seconds;
+    }
 }
 function hideError() {
     els.error.hidden = true;
+    els.settingsError.hidden = true;
 }
 function flash(button, label) {
     const old = button.textContent;
