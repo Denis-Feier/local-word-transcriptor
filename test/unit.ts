@@ -5,6 +5,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import { createRequire } from 'node:module';
@@ -30,7 +31,7 @@ import { WhisperCppEngine } from '../lib/engines/whisper-cpp.ts';
 import { PythonNemoEngine } from '../lib/engines/python-nemo.ts';
 import { SherpaOnnxEngine } from '../lib/engines/sherpa-onnx.ts';
 import { config, ROOT, modelFile } from '../lib/config.ts';
-import { MODELS, findModel, isAvailable, modelPath } from '../lib/models.ts';
+import { MODELS, findModel, isAvailable, missingFiles, modelPath } from '../lib/models.ts';
 import { pythonShipped } from '../lib/python-env.ts';
 import { liveSteadiness, sumSteadiness } from '../lib/benchmark/metrics.ts';
 import { withNoise, withGain, inRoom, silence as benchSilence, joinClips, rms, db, withVoice, medianPitch } from '../lib/benchmark/audio.ts';
@@ -48,7 +49,7 @@ import { nameSlug, saveRecording } from '../lib/calibration-recording.ts';
 import { createBacklog, lostNote } from '../web/backlog.ts';
 import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
-import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort } from './helpers.ts';
+import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
 import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
@@ -295,6 +296,61 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
       && engine.hint === 'ro' && engine.supportsPrompt && !qwenPrompt && otherPrompt && calls.length === 2 && calls.every((o) => o.language === 'ro')
       && !('prompt' in (calls[0] ?? {})) && calls[1]?.prompt === 'textul de dinainte',
     `${qwen.map((m) => `${m?.id}: ${m?.engine} ${m?.file} ${m?.tier}`).join('; ')}; at ${at('qwen3-asr-1.7b')}/${at('qwen3-asr-0.6b')} (last measured ${lastMeasured}, cloud ${cloudAt}); hint ${engine.hint}; prompt: engine ${engine.supportsPrompt}, Qwen ${qwenPrompt}, without noPrompt ${otherPrompt}; sent ${JSON.stringify(calls)}`);
+}
+
+// A model made of several files counts as installed only with all of them (§14.5 #31): on the Mac the folders of two
+// NeMo models were empty, the page offered both as ready and the server could not start them. Downloading such a model
+// again fetches only what its folder lacks. The install runs in a process of its own, whose models folder is this
+// test's (lib/config.ts reads MODELS_DIR when it loads), from a local stand-in for Hugging Face.
+{
+  const redux = findModel('parakeet-redux') as Model;
+  const canary = findModel('canary-1b-v2') as Model;
+  const root = scratch('model-files');
+  const reduxDir = path.join(root, 'models', 'parakeet-redux');
+  fs.mkdirSync(reduxDir, { recursive: true });
+  const emptyFolder = missingFiles(redux, reduxDir).length;
+  redux.files?.forEach((f, i) => fs.writeFileSync(path.join(reduxDir, f.file), i === 1 ? '' : 'x')); // one left empty
+  const oneEmpty = missingFiles(redux, reduxDir);
+  fs.writeFileSync(path.join(reduxDir, redux.files?.[1]?.file as string), 'x');
+  const whole = missingFiles(redux, reduxDir).length;
+  fs.rmSync(reduxDir, { recursive: true, force: true });
+  fs.mkdirSync(reduxDir); // emptied again: what the Mac had, for the other process
+
+  const fakeDir = path.join(root, 'models', 'fake-folder');
+  fs.mkdirSync(fakeDir);
+  fs.writeFileSync(path.join(fakeDir, 'a.onnx'), 'kept');
+  fs.writeFileSync(path.join(fakeDir, 'b.onnx'), ''); // cut short
+  const asked: string[] = [];
+  const hub = http.createServer((req, res) => {
+    asked.push(String(req.url));
+    res.end(`got ${String(req.url).slice(1)}`);
+  });
+  await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve));
+  const env: NodeJS.ProcessEnv = { ...process.env, MODELS_DIR: path.join(root, 'models'), ENV_FILE: path.join(root, 'no-env-file'),
+    FAKE_BASE: `http://127.0.0.1:${(hub.address() as net.AddressInfo).port}/` };
+  delete env.BUNDLED_MODELS_DIR;
+  const script = `
+    import { findModel, installModel, isInstalled } from './lib/models.ts';
+    const fake = { id: 'fake-folder', label: 'Fake', tier: 'other', reason: '', engine: 'sherpa-onnx', size: '', notes: '', dir: 'fake-folder',
+      files: ['a.onnx', 'b.onnx', 'tokens.txt'].map((file) => ({ file, mb: 1, url: process.env.FAKE_BASE + file })),
+      sherpa: { encoder: 'a.onnx', decoder: 'b.onnx', joiner: 'b.onnx', tokens: 'tokens.txt', modelType: 'nemo_transducer' } };
+    const out = { emptyRedux: isInstalled(findModel('parakeet-redux')), before: isInstalled(fake) };
+    await installModel(fake);
+    out.after = isInstalled(fake);
+    console.log(JSON.stringify(out));`;
+  const ran = await new Promise<{ out: any; err: string }>((resolve) => execFile(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, env, encoding: 'utf8' },
+    (err, stdout) => resolve({ out: err ? null : JSON.parse(stdout.trim().split('\n').at(-1) as string), err: err ? String(err.message).split('\n')[0] : '' })));
+  await new Promise((resolve) => hub.close(resolve));
+  const read = (file: string) => fs.readFileSync(path.join(fakeDir, file), 'utf8');
+  const filesNow = fs.readdirSync(fakeDir).sort().join(',');
+  const left = fs.readdirSync(path.join(root, 'models')).filter((name) => name.startsWith('.download-'));
+  const contents = filesNow === 'a.onnx,b.onnx,tokens.txt' ? [read('a.onnx'), read('b.onnx'), read('tokens.txt')].join('|') : '';
+  fs.rmSync(root, { recursive: true, force: true });
+  t.check('UNIT-MODEL-06', 'a model made of several files is installed only when its folder has every one of them, none empty (an empty folder is not); downloading it again fetches only the files it lacks, keeps the rest, and leaves no download folder behind',
+    emptyFolder === (redux.files?.length ?? 0) && emptyFolder > 0 && oneEmpty.join() === redux.files?.[1]?.file && whole === 0 && !missingFiles(canary).length
+      && ran.out?.emptyRedux === false && ran.out.before === false && ran.out.after === true
+      && asked.join() === '/b.onnx,/tokens.txt' && contents === 'kept|got b.onnx|got tokens.txt' && !left.length,
+    `empty folder: ${emptyFolder} of ${redux.files?.length} missing; one empty: ${oneEmpty.join(', ') || 'none'}; whole: ${whole} missing; ${ran.err || `an empty Parakeet Redux folder installed: ${ran.out?.emptyRedux}; before ${ran.out?.before}, after ${ran.out?.after}`}; downloaded ${asked.join(', ') || 'nothing'}; files ${filesNow}${left.length ? `; left ${left.join(', ')}` : ''}`);
 }
 
 // ---------- what the installers carry: plug and play (scripts/bundle.ts) ----------
@@ -3525,9 +3581,9 @@ if (!silero) {
   }
   const left = fs.readdirSync(tmp).filter((name) => name.startsWith('transcriber-server-'));
   fs.rmSync(tmp, { recursive: true, force: true });
-  t.check('UNIT-SERVE-01', 'a test server that cannot load its model (none is downloaded) is stopped, and its scratch folder removed, before startServer() throws: nothing is left listening',
-    /^server failed:/.test(error?.message ?? '') && /is not downloaded/.test(error?.message ?? '') && !answers && !left.length,
-    `${error ? error.message.split('\n')[0].replace(/:$/, '') : 'the server started'}; its port ${answers ? 'still answers' : 'is closed'}; scratch folders left: ${left.length}`);
+  t.check('UNIT-SERVE-01', 'a test server that cannot load its model (none is downloaded) is stopped, and its scratch folder removed, before startServer() throws: nothing is left listening; the error says why in one line',
+    /^server failed: ✖ .*is not downloaded/.test(error ? whyNotStarted(error) : '') && !answers && !left.length,
+    `${error ? whyNotStarted(error) : 'the server started'}; its port ${answers ? 'still answers' : 'is closed'}; scratch folders left: ${left.length}`);
 }
 
 {

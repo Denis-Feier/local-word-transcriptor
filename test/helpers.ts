@@ -98,6 +98,18 @@ export function scratch(name: string) {
 }
 
 /**
+ * Why startServer() failed, in one line: its first line ("server failed", "server did not start") and the reason the
+ * server's log gives, its ✖ line or else its last line. The first line alone ends in a colon: STRESS-CAP-01 showed only
+ * "server failed:" for two models whose files were gone (TESTING.md §14.5 #31).
+ */
+export function whyNotStarted(err: unknown): string {
+  const [first = '', ...log] = String((err as Error)?.message ?? err).split('\n');
+  const lines = log.map((line) => line.trim()).filter(Boolean);
+  const reason = lines.find((line) => line.startsWith('✖')) ?? lines.at(-1);
+  return reason ? `${first.replace(/:$/, '')}: ${reason}` : first;
+}
+
+/**
  * Start server.ts on a free port with its own settings and transcripts folders, so a test never touches the
  * user's files or a copy of the app that is already running. Models come from ./models (MODELS_DIR overrides).
  * model: null starts without MODEL (the saved or default model); env values of undefined are removed.

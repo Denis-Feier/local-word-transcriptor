@@ -277,8 +277,16 @@ export const findModel = (id: string) => MODELS.find((m) => m.id === id);
 /** The model's file or folder: downloaded into the models folder, or the installer's own copy (`modelFile`). */
 export const modelPath = (model: Model) => modelFile((model.file ?? model.dir) as string); // every model has one of the two
 
+/**
+ * The files of a model made of several (`files`) that its folder lacks, or has empty; none for a single-file model,
+ * which a download only ever puts in place whole. The folder alone says nothing: one whose files were lost would count
+ * as installed, the page would offer the model as ready and starting it would fail (TESTING.md §14.5 #31).
+ */
+export const missingFiles = (model: Model, dir: string = modelPath(model)) => (model.files ?? []).map((f) => f.file)
+  .filter((file) => !(fs.statSync(path.join(dir, file), { throwIfNoEntry: false })?.size));
+
 export const isInstalled = (model: Model) => (model.cloud ? Boolean(config.elevenlabs.apiKey)
-  : fs.existsSync(modelPath(model)) && (!model.python || pythonReady()));
+  : fs.existsSync(modelPath(model)) && !missingFiles(model).length && (!model.python || pythonReady()));
 
 function onPath(cmd: string) {
   if (path.isAbsolute(cmd)) return fs.existsSync(cmd);
@@ -410,20 +418,30 @@ async function installConverted(model: Model, onProgress: OnProgress) {
   onProgress(1);
 }
 
-/** A model made of several files in one folder (e.g. NeMo model + language model), plus the Python env if needed. */
+/**
+ * A model made of several files in one folder (e.g. NeMo model + language model), plus the Python env if needed. The
+ * files go to a folder of their own first, so a download cut short leaves the model's folder as it was; a folder that
+ * lost some of its files (§14.5 #31) gets just those again.
+ */
 async function installFiles(model: Model, onProgress: OnProgress) {
-  const dest = modelPath(model);
-  if (!fs.existsSync(dest)) {
+  const dest = path.join(MODELS_DIR, model.dir as string); // downloads go to the models folder, never the installer's copy
+  const missing = missingFiles(model, dest);
+  const files = (model.files as ModelFile[]).filter((f) => missing.includes(f.file)); // installModel picks this installer for models that have them
+  if (files.length) {
     const staging = path.join(MODELS_DIR, `.download-${model.id}-${process.pid}`);
     fs.mkdirSync(staging, { recursive: true });
-    const files = model.files as ModelFile[]; // installModel picks this installer for models that have them
     const total = files.reduce((n, f) => n + f.mb, 0);
     let done = 0;
     for (const f of files) {
       await download(f.url, path.join(staging, f.file), (x) => onProgress((0.9 * (done + x * f.mb)) / total));
       done += f.mb;
     }
-    fs.renameSync(staging, dest);
+    if (fs.existsSync(dest)) {
+      for (const f of files) fs.renameSync(path.join(staging, f.file), path.join(dest, f.file));
+      fs.rmSync(staging, { recursive: true, force: true });
+    } else {
+      fs.renameSync(staging, dest);
+    }
   }
   if (model.python) await ensurePythonEnv(); // PyTorch + NeMo, ~1.4 GB, first time only
   onProgress(1);
