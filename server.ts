@@ -297,18 +297,23 @@ const refuser = (res: http.ServerResponse) => ({ status, code, message }: Refusa
 function receiveRecording(req: http.IncomingMessage, res: http.ServerResponse, url: URL, use: (recording: { samples: Float32Array; marks: Mark[]; mixed: boolean }) => void) {
   const refuse = refuser(res);
   if (!sameOrigin({ origin: req.headers.origin ?? '', req })) return refuse(new Refusal(403, 'forbidden', 'Only the app\'s own page can save or analyse a calibration.'));
-  if (recordingNow()) return refuse(new Refusal(409, 'busy', 'A meeting is being recorded. Stop it first.'));
   const tooLarge = new Refusal(413, 'too-large', `A calibration recording lasts at most ${MAX_SECONDS / 60} minutes.`);
   if (Number(req.headers['content-length']) > MAX_BYTES) return refuse(tooLarge);
+  // A meeting being recorded: refused, but answered once the body is in, thrown away as it comes. The page is still
+  // sending minutes of audio, and a connection closed under its upload fails its fetch ("Failed to fetch") instead of
+  // showing why it was refused.
+  const early = recordingNow() ? new Refusal(409, 'busy', 'A meeting is being recorded. Stop it first.') : null;
   const chunks: Buffer[] = [];
   let size = 0;
   req.on('data', (chunk: Buffer) => {
     size += chunk.length;
-    if (size <= MAX_BYTES) chunks.push(chunk);
-    else if (!res.headersSent) refuse(tooLarge);
+    if (size > MAX_BYTES) {
+      if (!res.headersSent) refuse(tooLarge);
+    } else if (!early) chunks.push(chunk);
   });
   req.on('end', () => {
     if (res.headersSent) return;
+    if (early) return refuse(early);
     let recording;
     try {
       const samples = samplesOf(Buffer.concat(chunks));
@@ -356,9 +361,8 @@ const MEETING = new Error('A meeting started, so the analysis stopped. The recor
 function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
   const refuse = refuser(res);
   const another = () => new Refusal(409, 'analysing', 'Another calibration is being analysed. Wait for it to finish, or cancel it.');
-  if (analysing) return refuse(another());
   receiveRecording(req, res, url, async ({ samples, marks }) => {
-    if (analysing) return refuse(another());
+    if (analysing) return refuse(another()); // checked once the recording is in, as the meeting's refusal is
     const short = tooShort(marks);
     if (short) return refuse(new Refusal(422, 'too-short', short));
     if (!fs.existsSync(config.vad.sileroModel)) return refuse(new Refusal(500, 'failed', 'A calibration needs the Silero voice detector, which is not here. Run "npm run setup".'));

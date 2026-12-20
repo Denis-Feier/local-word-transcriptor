@@ -102,6 +102,23 @@ export function speechFlags(samples: Float32Array, detector: Detector, rms = fra
   return flags;
 }
 
+/** Frames of a detector run between two breaths (8 s of audio: a few milliseconds of Silero on a Mac). */
+const FRAMES_PER_BREATH = 256;
+
+/**
+ * speechFlags(), awaiting `breathe()` every FRAMES_PER_BREATH frames. A run over a whole calibration takes Silero 0.2 to
+ * 1 s; held in one piece it kept the server from answering a page for that long, and an HTTP request needs a few turns
+ * of the event loop, so pages waited 3 to 4 s while an analysis ran (STRESS-CAL-02, in the cloud container).
+ */
+async function speechFlagsBreathing(samples: Float32Array, detector: Detector, rms: Float64Array, breathe: () => Promise<void>) {
+  const flags = new Uint8Array(rms.length);
+  for (let f = 0; f < rms.length; f++) {
+    flags[f] = detector.isSpeech(samples.subarray(f * FRAME, (f + 1) * FRAME), rms[f]) ? 1 : 0;
+    if (f % FRAMES_PER_BREATH === FRAMES_PER_BREATH - 1) await breathe();
+  }
+  return flags;
+}
+
 /**
  * The lines the app's Segmenter cuts from a detector run's flags with these settings, in seconds. The frames carry no
  * samples (the replay needs only the flags), so 297 replays take well under a second.
@@ -452,7 +469,8 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
   const timing = { preRollMs, maxSegmentSec };
   if (!marks.some(scripted)) throw new Error('The marks have no read sentence: nothing to calibrate on.');
   signal?.throwIfAborted();
-  // Between steps: stop when asked, and let the event loop run (a detector run and the replays are synchronous work).
+  // Between steps, and every few seconds of audio in a detector run: stop when asked, and let the event loop run (the
+  // detector and the replays are synchronous work).
   const breathe = async () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
@@ -473,11 +491,11 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
   const thresholds = [...new Set([...grid.thresholds, room.vadThreshold])].sort((a, b) => a - b);
   const flags = new Map<number, Uint8Array>();
   onProgress('detect', 0, thresholds.length);
-  await breathe(); // the lines so far go out before the first detector run holds the event loop
+  await breathe(); // the lines so far go out before the first detector run
   for (const threshold of thresholds) {
     const detector = options.detector(threshold);
     try {
-      flags.set(threshold, speechFlags(samples, detector, rms));
+      flags.set(threshold, await speechFlagsBreathing(samples, detector, rms, breathe));
     } finally {
       detector.release?.();
     }

@@ -6,6 +6,7 @@
 // Reports (per block and per 10 minutes) go to STRESS_OUT (run-all.ts: test-results/<run>/stress/).
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
@@ -16,7 +17,7 @@ import { MODELS, isInstalled, isAvailable } from '../lib/models.ts';
 import { wordKey } from '../lib/steady.ts';
 import { MIC_TUNING_KEYS, TUNING, sanitizeMicTuning, sanitizeTuning } from '../lib/tuning.ts';
 import { sharedWords } from '../lib/wer.ts';
-import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure, whyNotStarted } from './helpers.ts';
+import { SR, THERMAL_LEVELS, calibrationTake, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure, whyNotStarted } from './helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, WINDOWS, openFiles, processRows } from './system.ts';
 import { CHUNK, MICS, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWords, heavy, hoursScript, judge, keepsUp, meeting, meetingFrom, memoryCheck, memoryWords, quantile, serverMemoryOk, sessionBlocks, table, truth, voices, windows } from './meeting.ts';
 
@@ -1252,15 +1253,15 @@ async function calibration() {
     for (let i = 0; i < 10; i++) statuses.push((await save(`One${i}`)).status);
     statuses.push(...(await Promise.all(['A', 'B', 'C'].map((x) => save(`Together${x}`)))).map((x) => x.status));
     const saved = statuses.filter((x) => x === 200).length;
-    // The second meeting, with a save tried a minute into it: half a second of audio, as the refusal comes before the
-    // body is read. The server answers 409 and closes without reading the rest of a body (server.ts), so a client still
-    // sending a large one can get a reset instead of the answer: Node's fetch did, 7 times in 15, on the Mac (2026-12-18).
+    // The second meeting, with a whole recording sent a minute into it. The server answers 409 once the body is in
+    // (server.ts, receiveRecording): before, it answered and closed the connection under the upload, and Node's fetch
+    // got a reset instead of the answer 7 times in 15 on the Mac (2026-12-18), so this sent half a second only.
     let during: { status: number, body: any } | null = null;
     const second = await play(server, meeting(v, { minutes: { R: 3 } }), {
       speed: 2,
       saveAudio: false,
       async onChunk(i) {
-        if (i === Math.round(60 / STEP)) during = await save('During', audio.slice(0, SR / 2));
+        if (i === Math.round(60 / STEP)) during = await save('During');
       },
     });
     await close(second.ws);
@@ -1271,13 +1272,124 @@ async function calibration() {
     const wavs = files.filter((f) => f.endsWith('.wav'));
     const whole = wavs.filter((f) => fs.statSync(path.join(server.calibration, f)).size === 44 + audio.length * 2);
     const refused = (during as { status: number, body: any } | null);
-    t.check('STRESS-CAL-01', 'calibration recordings of the 8-minute limit saved 10 in a row and 3 at once between meetings: every one whole, one during a meeting refused, memory back, the server answering',
+    t.check('STRESS-CAL-01', 'calibration recordings of the 8-minute limit saved 10 in a row and 3 at once between meetings: every one whole, one (as large) during a meeting refused with its answer, memory back, the server answering',
       saved === 13 && whole.length === 13 && wavs.length === 13 && refused?.status === 409 && mem1 - mem0 <= 30 && slowest <= 500 && second.finals.length > 0,
       `${saved} of 13 saved (${statuses.join(', ')}); ${whole.length} of ${wavs.length} WAVs whole (${(audio.length / SR / 60).toFixed(1)} min each); during the meeting ${refused?.status ?? 'not tried'} ${refused?.body?.error ?? ''}; `
       + `memory ${mem0} → ${mem1} MB; slowest page request ${slowest} ms; the second meeting ${second.finals.length} lines`);
   } finally {
     clearInterval(prober);
     keepLog(server, 'calibration');
+    await server.stop();
+  }
+}
+
+/**
+ * STRESS-CAL-02: the calibration's analysis (POST /calibrate, step 5 of the per-mic plan) again and again on the room's
+ * local model: one to warm up, 6 cancelled at different steps (the request closed, as the page's Cancel does) with the
+ * next one sent 0.1 s later, one stopped by a meeting that starts while it runs, then 3 whole ones (1 with --short). Each
+ * holds the recording, its own detector sessions and the model's work: memory must come back, the cancelled ones must
+ * not change what the whole ones find, pages must still be served, and the meeting must be transcribed.
+ */
+async function calibrationAnalysis() {
+  const server = await startServer({ model: MODEL });
+  let prober: ReturnType<typeof setInterval> | undefined;
+  try {
+    const v = await voices({ people: 3 });
+    await warmUp(server, v);
+    const take = calibrationTake();
+    const body = Buffer.from(take.samples.buffer, take.samples.byteOffset, take.samples.byteLength);
+    type Analysis = { status: number; lines: any[]; ms: number; error: string };
+    /** POST /calibrate over a raw request (closed at once on cancel, as a page's is), closed after the line `cancelAt` picks. */
+    const analyse = (cancelAt: ((line: any) => boolean) | null = null) => new Promise<Analysis>((resolve) => {
+      const t0 = Date.now();
+      const lines: any[] = [];
+      let error = '';
+      const req = http.request(`${server.url}/calibrate`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks), 'Content-Length': String(body.length), Origin: server.url },
+      }, (res) => {
+        let rest = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          rest += chunk;
+          for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n')) {
+            const line = JSON.parse(rest.slice(0, at));
+            rest = rest.slice(at + 1);
+            lines.push(line);
+            if (cancelAt?.(line)) req.destroy();
+          }
+        });
+        res.on('error', () => {});
+        res.on('close', () => resolve({ status: res.statusCode as number, lines, ms: Date.now() - t0, error: error || (res.statusCode === 200 ? '' : rest) }));
+      });
+      req.on('error', (err) => {
+        error = String(err);
+        if (!req.destroyed || !lines.length) resolve({ status: 0, lines, ms: Date.now() - t0, error });
+      });
+      req.end(body);
+    });
+    let slowest = 0;
+    prober = setInterval(async () => {
+      const t0 = Date.now();
+      try {
+        await (await fetch(`${server.url}/`)).text();
+        slowest = Math.max(slowest, Date.now() - t0);
+      } catch {
+        slowest = Infinity;
+      }
+    }, 500);
+    const warm = await analyse();
+    await sleep(2000);
+    const mem0 = await settledMemory(server.pid);
+    const at = (stage: string, done: (line: any) => boolean) => (l: any) => l.type === 'progress' && l.stage === stage && done(l);
+    const cancelPoints: [string, (l: any) => boolean][] = [
+      ['at the start', (l) => l.type === 'start'],
+      ['3 detector runs in', at('detect', (l) => l.done >= 3)],
+      ['132 settings tried', at('replay', (l) => l.done >= 132)],
+      ['all settings tried', at('replay', (l) => l.done === l.total)],
+      ['the first sentence written out', at('transcribe', (l) => l.done >= 1)],
+      ['half the sentences written out', at('transcribe', (l) => l.done >= l.total / 2)],
+    ];
+    const cancelled: { where: string; last: any; status: number }[] = [];
+    for (const [where, point] of cancelPoints) {
+      const a = await analyse(point);
+      cancelled.push({ where, last: a.lines.at(-1), status: a.status });
+      await sleep(100); // the next one as soon as a person could press Analyse again
+    }
+    // A meeting that starts while one runs (after the settings are tried): the analysis stops, the meeting comes first.
+    let replayed: () => void = () => {};
+    const tried = new Promise<void>((resolve) => (replayed = resolve));
+    const stopped = analyse((l) => {
+      if (l.type === 'progress' && l.stage === 'replay' && l.done === l.total) replayed();
+      return false;
+    });
+    await Promise.race([tried, stopped]);
+    const meetingAt = Date.now();
+    const third = await play(server, meeting(v, { minutes: { R: 1 } }), { speed: 2, saveAudio: false });
+    await close(third.ws);
+    const byMeeting = await stopped;
+    const whole: Analysis[] = [];
+    for (let i = 0; i < (short ? 1 : 3); i++) whole.push(await analyse());
+    clearInterval(prober);
+    await sleep(3000);
+    const mem1 = await settledMemory(server.pid);
+    const cancels = (server.log().match(/Calibration analysis cancelled/g) ?? []).length;
+    const summaryOf = (a: Analysis) => {
+      const s = a.lines.at(-1)?.summary;
+      if (!s) return 'none';
+      const { at: _at, seconds: _seconds, ...rest } = s;
+      return JSON.stringify(rest);
+    };
+    const same = whole.every((a) => summaryOf(a) === summaryOf(warm)) && summaryOf(warm) !== 'none';
+    const sum = warm.lines.at(-1)?.summary;
+    t.check('STRESS-CAL-02', 'the calibration\'s analysis on the room\'s local model, again and again: 6 cancelled at different steps, each next one (0.1 s later) accepted; one stopped by a meeting that starts while it runs (an error line, the meeting transcribed); then whole ones finding exactly what the first did; memory back, pages served throughout',
+      warm.status === 200 && typeof sum?.wer.room === 'number' && sum.transcribed > 1 && cancelled.every((c) => c.status === 200 && c.last?.type !== 'result') && cancels >= 6
+        && byMeeting.lines.at(-1)?.type === 'error' && byMeeting.lines.at(-1)?.code === 'busy' && third.finals.length > 0
+        && whole.every((a) => a.status === 200 && a.lines.at(-1)?.type === 'result') && same && mem1 - mem0 <= 50 && slowest <= 1000,
+      `the first ${warm.status} in ${(warm.ms / 1000).toFixed(0)} s: ${sum?.verdict}, WER ${JSON.stringify(sum?.wer)}, ${sum?.transcribed} settings written out; cancelled: ${cancelled.map((c) => `${c.where} (${c.status}, last ${c.last?.type === 'progress' ? `${c.last.stage} ${c.last.done}/${c.last.total}` : c.last?.type})`).join(', ')}; ${cancels} cancels logged; `
+        + `a meeting ${((Date.now() - meetingAt) / 1000).toFixed(0)} s: the analysis ended with ${JSON.stringify(byMeeting.lines.at(-1))}, the meeting ${third.finals.length} lines; whole: ${whole.map((a) => `${a.status} ${(a.ms / 1000).toFixed(0)} s`).join(', ')}, ${same ? 'each as the first' : 'different from the first'}; memory ${mem0} → ${mem1} MB; slowest page request ${slowest} ms`);
+  } finally {
+    clearInterval(prober);
+    keepLog(server, 'calibration-analysis');
     await server.stop();
   }
 }
@@ -1300,7 +1412,10 @@ const GROUPS = {
   conc: concurrent,
   tune: tuning,
   disk,
-  cal: calibration,
+  cal: async () => {
+    await calibration();
+    await calibrationAnalysis();
+  },
   eng: () => (short ? t.skip('STRESS-ENG-01', 'the model process killed', 'not in --short') : engines()),
   permic: async () => {
     await perMicSettings();

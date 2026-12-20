@@ -186,13 +186,17 @@ settings (Settings → **Speech detection**) and the model chosen in **Options**
   save. **Edit** renames it or changes it, and the mics that use it follow at once; **Delete** asks on the card first,
   and its mics go back to the room's settings.
 - **Giving a mic a profile:** with *each mic its own*, every mic has a square button after its device menu. It opens
-  the mic's menu: the room's settings, every profile, and *New profile for Mic N…*, which gives the new profile to that
-  mic once it is saved. The line under the mic says which profile and model it uses, and *loading…* while that model
+  the mic's menu: the room's settings, every profile, *Calibrate Mic N…* (below), and *New profile for Mic N…*, which
+  gives the new profile to that mic once it is saved. The line under the mic says which profile and model it uses, and *loading…* while that model
   loads. Settings → Microphones has the same choice as a menu per mic.
 - **A model per mic:** each model a profile names is loaded once, shared by the mics that use it, and unloaded when no
   mic uses it any more. With more than one model loaded the page warns that they share the computer (or may not fit
   in its memory). A profile can name a model that is not downloaded yet: saving it starts the download. If a mic's
   profile uses ElevenLabs, the footer says that this mic's speech goes to the internet; the other mics stay local.
+- **A profile from a calibration:** *Calibrate Mic N…* in a mic's menu, or **Calibrate a person…** in Settings →
+  Profiles, opens the calibration (next section): the person reads for about 3 minutes, the app works out which
+  settings hear them best, and the result is saved as a profile under a name of your choice, given to that mic at
+  once if you like. Its card says when it was calibrated and on which mic.
 - A profile follows its device: take out Mic 2 and Mic 3 becomes Mic 2 with its own profile.
 - **Same settings for all mics** brings back the room's settings on every mic, as before; the profiles and which mic
   had which are kept for the next time. Profiles are saved in `profiles.json` (`PROFILES_FILE`), never in the
@@ -428,19 +432,27 @@ Published benchmarks are read speech recorded close to the mic. The only reliabl
 
 The report (speed, WER, and every model's full transcript) is written to `transcripts/<name>.compare.md`.
 
-## Calibrating a speaker (measuring, before speaker profiles)
+## Calibrating a speaker
 
-Speaker profiles ([#78](https://github.com/Denis-Feier/local-word-transcriptor/issues/78)) will give each person their own
-speech-detection settings. Before any of that is built, `npm run calibrate` measures whether a person's own settings
-would beat the room's, from about 3 minutes of them reading on their own mic. Nothing leaves the computer.
+The app can measure whether a person is heard better with settings of their own than with the room's, from about
+3 minutes of them reading on the mic they use in meetings, and save what it finds as a profile (above). Nothing leaves
+the computer: the speech is written out only with a model on this computer, never with ElevenLabs.
 
-1. Record the script in the app. In the desktop app: **Help → Record a speaker calibration…**; from source, open
-   <http://localhost:3000/?calibrate> while `npm start` runs. The screens (Romanian or English) check the mic, then lead
-   the person through 10 s of quiet, 20 sentences shown one at a time, and a minute of free talk (about a minute more
-   with **mixes Romanian and English**). Esc pauses; R reads a sentence again, S skips it. Saving is refused while a
-   meeting is recording. The recording and its marks go to `calibration/` (in the desktop app, the data folder's
-   `calibration/`: **Help → Open calibration folder**), and the last screen shows the command for step 2.
-2. Analyse the recording, with the command the app showed:
+1. Open the calibration: *Calibrate Mic N…* in a mic's profile menu (that mic is filled in), **Calibrate a person…**
+   in Settings → Profiles, or in the desktop app **Help → Calibrate a speaker…**; from source,
+   <http://localhost:3000/?calibrate> while `npm start` runs. The screens (Romanian or English) check the mic, then
+   lead the person through 10 s of quiet, 20 sentences shown one at a time, and a minute of free talk (about a minute
+   more with **mixes Romanian and English**). Esc pauses; R reads a sentence again, S skips it.
+2. The app analyses the recording (usually under a minute; **Cancel** stops it, and the recording stays on the page to
+   analyse again). It is refused while a meeting is being recorded: stop the meeting, then **Try again**.
+3. The result says whether this person gets settings of their own, and why (sentences no longer cut in two, short
+   replies such as "Da." heard, fewer words wrong), or that the room's settings suit them; **Details** shows the
+   numbers. Notes say what to do better next time (a mic too far away, a sentence that did not match the script), and
+   that words were not measured when the room's model is ElevenLabs or none is ready.
+4. **Save profile** under a name no other profile has; *Use it on Mic N now* gives it to that mic and turns on
+   *Each mic its own*. The recording is then deleted, unless **Keep the recording** was ticked: it goes to
+   `calibration/` (in the desktop app, the data folder's `calibration/`: **Help → Open calibration folder**) and the
+   last screen shows the command to analyse it again on the command line:
    ```bash
    npm run calibrate -- calibration/2026-12-18_15-00-00_Ana.wav --marks calibration/2026-12-18_15-00-00_Ana.marks.json
    ```

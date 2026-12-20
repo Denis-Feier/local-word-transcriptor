@@ -6,7 +6,7 @@
 import { app, BrowserWindow, session, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, SR, FIXTURE, startServer, speakers, loadWav, saveWav, scratch, sleep, suite, fakeElevenLabs, fakeServer } from '../helpers.ts';
+import { ROOT, SR, FIXTURE, startServer, speakers, loadWav, saveWav, scratch, sleep, suite, fakeElevenLabs, fakeServer, fakeAnalysis, fakeSummary } from '../helpers.ts';
 import { FOUR_MIC_ROOM, Room, fourMicRoom } from '../meeting.ts';
 import type { FakeElevenLabs, FakeServer, StartServerOptions, TestServer } from '../../types/test.ts';
 
@@ -1040,9 +1040,9 @@ app.whenReady().then(async () => {
       desk.send({ type: 'profileDone', action: 'create', id: 'c', ref: made[0]?.ref });
       await sleep(200);
       const given = sent('assign', from);
-      t.check('UI-PROF-05', 'each mic\'s button on its row: its profile\'s initials (AP) or a sliders mark for the room\'s settings; it opens a menu (role menu) of the room\'s settings and every profile, the one in use ticked and focused, then New profile for Mic 2…, Edit Ana Pop… and All profiles…; ↓ and Enter give Mic 2 Bogdan (assign) and close it, the focus back on the button; Esc and a press outside close it sending nothing; New profile for Mic 2… opens Settings on a form for Mic 2, and the new profile is given to Mic 2 once saved',
+      t.check('UI-PROF-05', 'each mic\'s button on its row: its profile\'s initials (AP) or a sliders mark for the room\'s settings; it opens a menu (role menu) of the room\'s settings and every profile, the one in use ticked and focused, then Calibrate Mic 2…, New profile for Mic 2…, Edit Ana Pop… and All profiles…; ↓ and Enter give Mic 2 Bogdan (assign) and close it, the focus back on the button; Esc and a press outside close it sending nothing; New profile for Mic 2… opens Settings on a form for Mic 2, and the new profile is given to Mic 2 once saved',
         rows.buttons.map((b) => b.text).join() === ',AP' && rows.buttons[1].own && rows.buttons[1].label === 'Mic 2\'s profile: Ana Pop' && rows.buttons[0].label === 'Mic 1\'s profile: room\'s settings'
-          && opened.menu?.role === 'menu' && opened.menu?.items.join('|') === 'Room\'s settings|*Ana Pop|Bogdan|New profile for Mic 2…|Edit Ana Pop…|All profiles…' && opened.focusText === 'Ana Pop' && opened.expanded[1] === 'true'
+          && opened.menu?.role === 'menu' && opened.menu?.items.join('|') === 'Room\'s settings|*Ana Pop|Bogdan|Calibrate Mic 2…|New profile for Mic 2…|Edit Ana Pop…|All profiles…' && opened.focusText === 'Ana Pop' && opened.expanded[1] === 'true'
           && moved.focusText === 'Bogdan' && chose.length === 1 && chose[0].mic === 1 && chose[0].profile === 'b' && closed.menu === null && closed.focus === '1' && closed.expanded[1] === 'false'
           && escaped.menu === null && outside.menu === null && quiet === 0
           && forMic.settingsOpen && forMic.form?.title === 'New profile for Mic 2' && made.length === 1 && given.length === 1 && given[0].mic === 1 && given[0].profile === 'c',
@@ -1076,6 +1076,37 @@ app.whenReady().then(async () => {
       await sleep(400);
       const phone = await p(`(() => { const b = document.querySelector('.mic-prof').getBoundingClientRect(); const s = document.querySelector('#mics .field select').getBoundingClientRect(); return { scroll: document.documentElement.scrollWidth > document.documentElement.clientWidth, button: [Math.round(b.width), Math.round(b.height)], gap: Math.round(b.left - s.right), right: Math.round(b.right), freeRight: Math.round(document.querySelector('#mics .field.free select').getBoundingClientRect().right) }; })()`);
       await shot('profiles-phone', pw);
+
+      // Calibrating from the main page (step 5): Calibrate Mic 2… in Mic 2's menu and Calibrate a person… in Settings ›
+      // Profiles open the calibration's window (window.open, recorded here); a profile a calibration made says so on its card.
+      pw.setContentSize(1100, 900);
+      await p(`window.__opened = []; window.open = (url, name, features) => (window.__opened.push([url, name, features]), null); true`);
+      await clickSel('.mic-prof[data-for-mic="1"]');
+      await sleep(150);
+      const calMenu = await view();
+      await clickSel('.mic-menu [data-act="calibrate"]');
+      await sleep(150);
+      const afterItem = await view();
+      await p(`document.getElementById('openSettings').click()`);
+      await sleep(200);
+      const personButton = await p(`document.getElementById('calibrateProfile').textContent`);
+      await clickSel('#calibrateProfile');
+      await sleep(150);
+      const calibration = (mic) => ({ at: '2026-12-20T10:00:00.000Z', mic, noiseDb: -58.2, speechAboveNoiseDb: 24.1, verdict: 'own', model: null });
+      desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, 'b', null, null], profiles: [
+        { ...profile('a', 'Ana Pop', { silenceMs: 1500 }, 'fake-2'), calibration: calibration(1) }, // saved by the calibration, as it was
+        { ...profile('b', 'Bogdan', {}, 'cloudy'), updated: '2026-12-21T09:00:00.000Z', calibration: calibration(null) }, // changed by hand since
+        profile('c', 'Carmen', {}), // made by hand
+      ] });
+      await sleep(250);
+      const calCards = await p(`[...document.querySelectorAll('#profileList .profile')].map((c) => c.querySelector('.profile-cal')?.textContent ?? '')`);
+      const day = await p(`new Date('2026-12-20T10:00:00.000Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })`);
+      const openedUrls = await p('window.__opened');
+      t.check('UI-PROF-09', 'calibrating from the main page: Mic 2\'s menu has Calibrate Mic 2… after the profiles, which closes the menu and opens /?calibrate&mic=2 in the calibration window; Settings › Profiles has Calibrate a person…, which opens /?calibrate; a profile saved by a calibration says on its card when, and on which mic ("Calibrated <date> on Mic 2"), with ", edited since" once changed by hand; one made by hand says nothing of it',
+        calMenu.menu?.items.join('|') === 'Room\'s settings|Ana Pop|*Bogdan|Calibrate Mic 2…|New profile for Mic 2…|Edit Bogdan…|All profiles…' && afterItem.menu === null
+          && JSON.stringify(openedUrls) === JSON.stringify([['/?calibrate&mic=2', 'calibrate', 'popup,width=1100,height=820'], ['/?calibrate', 'calibrate', 'popup,width=1100,height=820']])
+          && personButton === 'Calibrate a person…' && calCards.join('|') === `Calibrated ${day} on Mic 2|Calibrated ${day}, edited since|`,
+        `menu ${calMenu.menu?.items.join(' | ')}, then ${afterItem.menu ? 'still open' : 'closed'}; opened ${JSON.stringify(openedUrls)}; Settings: "${personButton}"; cards: ${calCards.map((c) => c || '(nothing)').join(' / ')}`);
       pw.destroy();
       const sameBox = (a, b) => String(a) === String(b);
       t.check('UI-PROF-07', 'the mic\'s button is the 40 px square after its menu (44 px at phone width): Start and Settings keep their place and size, the free slot\'s menu its left edge and size (the profile lines push it down), the menu narrows by the button and a gap, the button ends where the free slot\'s menu ends; no sideways scrolling at 390 px',
@@ -1158,6 +1189,26 @@ app.whenReady().then(async () => {
           focus: v.contains(active) ? active.dataset.act ?? active.dataset.lang ?? active.dataset.ref ?? active.tagName : '',
           command: q('[data-ref="command"]')?.textContent ?? '', name: q('[data-ref="nameField"]')?.value ?? null,
           meter: q('[data-ref="meter"]')?.style.width ?? '', // set by each frame the page hears: '' until its mic sends audio
+          // The analysis, the result and the saved screens (step 5 of the per-mic plan):
+          work: [...v.querySelectorAll('[data-ref="work"] li')].map((li) => {
+            const sub = li.querySelector('.cal-work-sub').textContent;
+            const bar = li.querySelector('.cal-work-bar');
+            return (li.getAttribute('aria-current') === 'step' ? '>' : li.className === 'done' ? '+' : '') + li.querySelector('.cal-work-text').textContent + (sub ? ' [' + sub + ']' : '') + (bar.hidden ? '' : ' ' + bar.getAttribute('aria-valuenow') + '%');
+          }),
+          anModel: q('[data-ref="anModel"]')?.textContent ?? '', lead: q('.cal-lead')?.textContent ?? '',
+          who: q('[data-ref="who"]')?.textContent ?? '', progress: q('[data-ref="progress"]')?.getAttribute('aria-valuenow') ?? '',
+          notes: [...v.querySelectorAll('[data-note]')].map((n) => n.dataset.note + ': ' + n.querySelector('strong').textContent),
+          reasons: [...v.querySelectorAll('[data-reason]')].map((li) => li.dataset.reason + ' ' + li.querySelector('.cal-change').textContent + (li.querySelector('.cal-why') ? ' +why' : '')),
+          facts: [...v.querySelectorAll('.cal-facts > div')].map((d) => d.querySelector('dt').textContent + ' ' + d.querySelector('dd').textContent),
+          expanded: q('[data-act="details"]')?.getAttribute('aria-expanded') ?? '',
+          details: [...v.querySelectorAll('[data-ref="details"] tr')].map((tr) => [...tr.children].map((c) => c.textContent).join('|')),
+          measured: q('[data-ref="details"] .cal-hint')?.textContent ?? '',
+          profile: q('[data-ref="profileField"]')?.value ?? null, invalid: q('[data-ref="profileField"]')?.getAttribute('aria-invalid') ?? '',
+          profileError: q('[data-ref="profileError"]') && !q('[data-ref="profileError"]').hidden ? q('[data-ref="profileError"]').textContent : '',
+          useMic: q('[data-ref="useMicField"]') ? { checked: q('[data-ref="useMicField"]').checked, label: q('[data-ref="useMicField"]').parentElement.textContent.trim() } : null,
+          keep: q('[data-ref="keepField"]')?.checked ?? null,
+          files: q('[data-ref="files"]')?.textContent ?? '', deleted: q('[data-ref="deleted"]')?.textContent ?? '',
+          saveLabel: q('[data-act="saveProfile"]')?.textContent ?? '',
         };
       })()`);
       const calWait = async (cond: (v: any) => boolean, ms = 8000) => {
@@ -1191,18 +1242,23 @@ app.whenReady().then(async () => {
         el.dispatchEvent(new Event(el.tagName === 'INPUT' && el.type === 'text' ? 'input' : 'change', { bubbles: true }));
       })()`);
 
-      /** The reading screens of a stand-in, fresh, with the cue mic plugged in and chosen as the main page's Mic 1. */
-      const openCalibration = async (stand: FakeServer) => {
+      /**
+       * The reading screens of a stand-in, fresh, with the cue mic plugged in and chosen as the main page's Mic 1 (or as
+       * the mics given); `search` opens it as the main page's mic menu would (?calibrate&mic=2).
+       */
+      const openCalibration = async (stand: FakeServer, { mics = [{ id: 'mic-cue', label: 'Reading mic' }], search = '?calibrate' } = {}) => {
         await kw.loadURL(`${stand.url}?calibrate`);
         await k(`localStorage.clear(); sessionStorage.clear(); (() => {
           const f = window.__fake;
           f.devices.push({ deviceId: 'mic-cue', label: 'Reading mic', groupId: 'g-q', audio: 'cue' });
           f.present.push('mic-cue');
           f.persist();
-          localStorage.setItem('mics', JSON.stringify([{ id: 'mic-cue', label: 'Reading mic' }])); // the main page's Mic 1
+          localStorage.setItem('mics', ${JSON.stringify(JSON.stringify(mics))}); // the main page's mics
         })()`);
-        await kw.loadURL(`${stand.url}?calibrate`);
+        await kw.loadURL(`${stand.url}${search}`);
       };
+      /** Enter typed in the profile's name on the result. */
+      const enterInProfile = () => k(`document.querySelector('#calibrate [data-ref="profileField"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
       await openCalibration(desk);
       let v = await calWait((x) => x.mics.includes('mic-cue') && x.acts.includes('start:off'));
       const first = v;
@@ -1414,15 +1470,29 @@ app.whenReady().then(async () => {
       const before30 = await calView();
       const after30 = await calWait((x) => x.count.includes('0:31'), 5000);
       const talkAt = Date.now();
-      desk.answers.push({ status: 409, body: { error: 'busy', message: 'A meeting is being recorded. Stop it first.' } });
+      // The analysis (step 5 of the per-mic plan): the talk ends and the page sends the recording to POST /calibrate. The
+      // stand-in answers each analysis as its next plan says: a meeting is being recorded (409), then one that runs until
+      // Cancel, another calibration being analysed (409), the model failing, the server failing (500), one that runs
+      // until Esc, and last the result: personal settings, measured without a local model.
+      const own = fakeSummary({
+        verdict: 'own', pick: { vadThreshold: 0.35, silenceMs: 1100, minSpeechMs: 150 },
+        counts: { room: { cut: 4, merged: 0, missed: 3, missedShort: 2, falseSegments: 1 }, pick: { cut: 1, merged: 0, missed: 1, missedShort: 0, falseSegments: 1 } },
+        wer: { room: null, pick: null }, levels: { noiseDb: -52, speechDb: -40.5, speechAboveNoiseDb: 11.5 }, pauseP95Ms: 1300, model: null, transcribed: 0,
+        findings: [{ code: 'own', missed: 2, cut: 3, merged: 0, werPoints: 0 }, { code: 'cloud-model' }, { code: 'quiet-voice', db: 12 }, { code: 'far', ids: ['R3', 'R9'] }, { code: 'short-unheard', n: 1 }, { code: 'pause-under-own', silenceMs: 1100, p95: 1300 }],
+        far: ['R3', 'R9'],
+      });
+      const slow = fakeAnalysis({}, { model: 'Parakeet TDT 0.6B v3' }).slice(0, -1); // every line but the result
+      desk.analysisPlans.push(
+        { status: 409, body: { error: 'busy', message: 'A meeting is being recorded. Stop it first.' } },
+        { lines: slow, gapMs: 700, open: true },
+        { status: 409, body: { error: 'analysing', message: 'Another calibration is being analysed.' } },
+        { lines: [slow[0], slow[1], { type: 'error', code: 'model', message: 'Parakeet stopped' }], gapMs: 50 },
+        { status: 500, body: { error: 'failed', message: 'Disk full' } },
+        { lines: slow.slice(0, 2), gapMs: 100, open: true },
+        { lines: fakeAnalysis(own, { model: null, cloud: true }), gapMs: 500 },
+      );
       const busy = await calWait((x) => x.banner?.title === 'Opriți mai întâi înregistrarea', 34000);
       const endedAfter = (Date.now() - talkAt) / 1000;
-      await act('save');
-      const done = await calWait((x) => x.title === '' && x.command.startsWith('npm run calibrate'), 5000);
-      await shot('cal-done', kw);
-      await act('copy');
-      await sleep(200);
-      const copied = await k('window.__clipboard');
       t.check('UI-PREP-11', 'free talk: the prompt and a clock counting up; Finish disabled and Enter ignored before 0:30; the part ends by itself at 1:00',
         talk.count.startsWith('Vorbire liberă · 0:0') && talk.count.endsWith('din 1:00') && before30.acts.includes('finish:off') && before30.title === 'Vorbiți liber un minut'
           && after30.acts.includes('finish') && endedAfter > 26 && endedAfter < 33,
@@ -1432,11 +1502,111 @@ app.whenReady().then(async () => {
           && m1.steps.includes('>Mixte') && e1.live === 'polite' && lost.banner?.role === 'alert' && !e1.mainShown,
         `keys ${r2.keys.join(' ')}; Space, S and R repeating on R11: ${held.count}; M1 "${m1.tag}" (${m1.count}), E1 lang=${e1.sentenceLang} "${e1.tag}"; steps ${m1.steps.join(' ')}`);
 
+      // Try again: the waiting screen, each of its four steps as the progress comes, then Cancel.
+      await act('analyse');
+      const waiting = await calWait((x) => x.title === 'Analizăm înregistrarea' && x.anModel !== '', 3000);
+      const replaying = await calWait((x) => x.work[1]?.startsWith('>') ?? false, 4000);
+      const writing = await calWait((x) => x.work[2]?.includes('[30 din 60 de propoziții]') ?? false, 5000);
+      const choosing = await calWait((x) => x.work[3]?.startsWith('>') ?? false, 5000);
+      await sleep(300); // a frame painted since the change: capturePage gives the last one
+      await shot('cal-analysing', kw);
+      await act('cancelAnalysis');
+      const cancelled = await calWait((x) => x.banner?.title === 'Analiză anulată', 3000);
+      for (let i = 0; i < 30 && desk.analysesClosed() < 1; i++) await sleep(100);
+      const closedByCancel = desk.analysesClosed();
+      // Analyse again: another calibration is being analysed; the model fails; the server fails. Each keeps the recording.
+      await act('analyse');
+      const other = await calWait((x) => x.banner?.title === 'Se analizează altă calibrare', 3000);
+      await act('analyse');
+      const modelFailed = await calWait((x) => x.banner?.title === 'Modelul de vorbire nu mai funcționează', 3000);
+      await act('analyse');
+      const failed = await calWait((x) => x.banner?.title === 'Analiza nu s-a încheiat', 3000);
+      // Esc while it runs cancels it too.
+      await act('analyse');
+      await calWait((x) => x.title === 'Analizăm înregistrarea' && x.anModel !== '', 3000);
+      await calKey('Escape');
+      const escaped = await calWait((x) => x.banner?.title === 'Analiză anulată', 3000);
+      for (let i = 0; i < 30 && desk.analysesClosed() < 2; i++) await sleep(100);
+      const closedByEsc = desk.analysesClosed();
+      // The result: personal settings, measured without a local model (the room's model is a cloud one).
+      await act('analyse');
+      const onCloud = await calWait((x) => x.anModel.startsWith('Modelul folosit trimite'), 3000);
+      const ownResult = await calWait((x) => x.title === 'Ana primește setări proprii', 8000);
+      await sleep(300); // a frame painted since the change: capturePage gives the last one
+      await shot('cal-result-own', kw);
+      await k(`document.querySelector('#calibrate [data-act="details"]').focus()`); // as a click or Tab would: it keeps the focus when the details open
+      await act('details');
+      const details = await calWait((x) => x.expanded === 'true', 2000);
+      await sleep(300); // a frame painted since the change: capturePage gives the last one
+      await shot('cal-result-details', kw);
+      const work = (v) => v.work.map((w) => w.replace(/ \[.*$/, '').replace(/ \d+%$/, '')).join(' / ');
+      t.check('UI-PREP-13', 'the analysis\'s waiting screen: Result the current part, the title focused, the model named ("with Parakeet…, on this computer"); four steps, each current in turn as the server\'s progress comes (measuring, trying 297 settings, writing out with "30 of 60 sentences" and its bar, choosing); Cancel closes the request ("Analysis cancelled", the recording kept, Analyse again focused); Esc while it runs does the same',
+        waiting.focus === 'anTitle' && waiting.count === 'Analiză' && waiting.steps.at(-1) === '>Rezultat' && waiting.steps.slice(0, -1).every((x) => x.startsWith('+'))
+          && waiting.anModel === 'Cu Parakeet TDT 0.6B v3, pe acest calculator. Nu se trimite nimic nicăieri.' && waiting.hint === 'De obicei durează sub un minut. Ana poate lăsa microfonul.' && waiting.acts.includes('cancelAnalysis') && !waiting.acts.includes('pause')
+          && waiting.work[0].startsWith('>Măsurăm') && waiting.work.slice(1).every((w) => !/^[>+]/.test(w))
+          && replaying.work[0].startsWith('+') && replaying.work[1] === '>Încercăm 297 de setări de detectare a vorbirii'
+          && writing.work[1].startsWith('+') && writing.work[2] === '>Transcriem propozițiile cu cele mai bune setări [30 din 60 de propoziții] 50%'
+          && choosing.work[2].startsWith('+') && choosing.work[3] === '>Alegem setările' && choosing.focus === 'anTitle'
+          && cancelled.banner?.buttons.join() === 'Analizează din nou,Renunță' && cancelled.banner?.role === 'status' && cancelled.focus === 'analyse' && closedByCancel === 1
+          && escaped.banner?.title === 'Analiză anulată' && closedByEsc === 2,
+        `"${waiting.title}" (focus ${waiting.focus}, then ${choosing.focus}), parts ${waiting.steps.join(' ')}; "${waiting.hint}" "${waiting.anModel}"; steps: ${work(waiting)} → ${work(replaying)} → ${writing.work[2]} → ${work(choosing)}; Cancel: "${cancelled.banner?.title}" (${cancelled.banner?.buttons.join(' / ')}, focus ${cancelled.focus}), ${closedByCancel} closed; Esc: "${escaped.banner?.title}", ${closedByEsc} closed`);
+      t.check('UI-PREP-16', 'what stops an analysis, each keeping the recording (sent again whole by Try again or Analyse again, UI-PREP-12): another calibration being analysed (409) "Another calibration is being analysed" with Try again; the model failing mid-way (an error line) "The speech model stopped working" with its message; the server failing (500) "The analysis didn\'t finish" with its message; failures as alerts, the first button focused',
+        other.banner?.buttons[0] === 'Încearcă din nou' && other.banner?.role === 'status' && other.focus === 'analyse'
+          && modelFailed.banner?.text.includes('\u201eParakeet stopped\u201d') && modelFailed.banner?.role === 'alert' && modelFailed.banner?.buttons[0] === 'Analizează din nou' && modelFailed.focus === 'analyse'
+          && failed.banner?.text.includes('\u201eDisk full\u201d') && failed.banner?.role === 'alert' && failed.focus === 'analyse',
+        `"${other.banner?.title}" (${other.banner?.role}; ${other.banner?.buttons.join(' / ')}); "${modelFailed.banner?.title}": ${modelFailed.banner?.text} (${modelFailed.banner?.role}); "${failed.banner?.title}": ${failed.banner?.text} (${failed.banner?.role})`);
+      t.check('UI-PREP-15', 'the result "Ana gets personal settings": the waiting screen said words are not measured with the cloud model and step 3 said why; the title focused; each saving with its reason and before → after (sentences cut in two 4 → 1, short replies 1 of 3 → 3 of 3; nothing for what did not get better); the notes: words not measured (the cloud model), the voice only 12 dB above the noise, sentences 3 and 9 not matching, one short reply never heard, pauses that may still cut; Details shows both settings side by side and what was measured',
+        onCloud.work[2] === 'Cuvintele nu se transcriu: alegerea se face doar după numărători' && ownResult.focus === 'resultTitle' && ownResult.lead === 'Cu ele, Ana se aude mai bine decât cu setările sălii:'
+          && ownResult.reasons.join() === 'cut 4 \u2192 1 +why,short 1 din 3 \u2192 3 din 3 +why' && ownResult.facts.length === 0 && ownResult.progress === '100' && ownResult.steps.at(-1) === '>Rezultat'
+          && ownResult.notes.join('|') === 'cloud-model: Precizia cuvintelor nu a fost măsurată|quiet-voice: Vocea e doar cu 12 dB peste zgomotul de fond al microfonului|far: Propozițiile 3 și 9 nu se potrivesc cu ce s-a citit|short-unheard: Un răspuns scurt nu s-a auzit cu nicio setare|pause-under-own: Unele pauze pot încă tăia o propoziție'
+          && ownResult.expanded === 'false' && ownResult.details.length === 0
+          && details.details.join('/') === '|Setările sălii|Setări proprii/Pragul vocii|0,50|0,35/Pauza care încheie propoziția|0,7 s|1,1 s/Cea mai scurtă vorbire|0,25 s|0,15 s/Propoziții tăiate în două|4|1/Propoziții lipite|0|0/Propoziții pierdute (răspunsuri scurte)|3 (2)|1 (0)/Rânduri fără vorbire|1|1/Rata erorilor de cuvinte (WER)|\u2013|\u2013'
+          && details.measured === 'Zgomot \u221252 dBFS \u00b7 vocea cu 12 dB peste el \u00b7 2,4 cuvinte pe secundă \u00b7 pauze în propoziție: 95 % sub 1,3 s \u00b7 297 de setări încercate.' && details.focus === 'details',
+        `waiting: step 3 "${onCloud.work[2]}"; "${ownResult.title}" (focus ${ownResult.focus}); reasons ${ownResult.reasons.join(', ')}; notes ${ownResult.notes.join(' | ')}; details ${details.details.join(' / ')} (focus ${details.focus}); "${details.measured}"`);
+
+      // Save as a profile: the name starts as the person's; no name is caught on the page; a name taken is refused by the
+      // server; Keep sends the recording first, once; Use on Mic 1 unticked; Enter in the name saves.
+      const sends = () => desk.posts.length + desk.profilePosts.length;
+      const form = ownResult;
+      await setField('profileField', '  ');
+      await act('saveProfile');
+      const noName = await calWait((x) => x.profileError !== '', 2000);
+      const sentNoName = sends();
+      await setField('profileField', 'Ana');
+      await setField('keepField', true);
+      desk.profileAnswers.push({ status: 400, body: { error: 'name-taken', message: 'A profile named "Ana" is already saved.' } });
+      await act('saveProfile');
+      const taken = await calWait((x) => x.profileError.startsWith('Un profil numit'), 4000);
+      const [keptAtRefusal, askedAtRefusal] = [desk.posts.length, desk.profilePosts.length];
+      await setField('profileField', 'Ana (sala mare)');
+      await setField('useMicField', false);
+      await enterInProfile();
+      const savedOwn = await calWait((x) => x.banner?.title === 'Profil salvat: Ana (sala mare)', 4000);
+      await sleep(300); // a frame painted since the change: capturePage gives the last one
+      await shot('cal-saved', kw);
+      await act('copy');
+      await sleep(200);
+      const copied = await k('window.__clipboard');
+      const [first_, second_] = desk.profilePosts;
+      const calibrationSent = { at: own.at, mic: 0, noiseDb: -52, speechAboveNoiseDb: 11.5, verdict: 'own', model: null };
+      t.check('UI-PREP-19', 'Save profile: the name starts as the person\'s (Ana), Use it on Mic 1 now ticked (the main page\'s Mic 1 is this mic); no name is caught on the page (nothing sent); a name the server refuses shows its message under the field (an alert, the field invalid and focused) and the result stays; Enter in the name saves; the post has the name, the picked settings, the mic (none when unticked) and the calibration (when, which mic, the levels, the verdict, no model); "Saved: Ana (sala mare)" says how to give it to a mic, Back to the app focused',
+        form.profile === 'Ana' && form.useMic?.checked && form.useMic.label.startsWith('Folosește-l acum la microfonul 1') && form.keep === false
+          && noName.profileError === 'Profilul are nevoie de un nume.' && sentNoName === 0
+          && taken.profileError === 'Un profil numit \u201eAna\u201d e deja salvat. Alegeți alt nume.' && taken.invalid === 'true' && taken.focus === 'profileField' && taken.title === 'Ana primește setări proprii'
+          && JSON.stringify(first_) === JSON.stringify({ name: 'Ana', settings: own.pick, mic: 0, calibration: calibrationSent })
+          && JSON.stringify(second_) === JSON.stringify({ name: 'Ana (sala mare)', settings: own.pick, mic: null, calibration: calibrationSent }) && desk.profilePosts.length === 2
+          && savedOwn.banner?.text === 'Dați profilul Ana (sala mare) unui microfon din butonul de lângă microfon sau din Setări \u203a Microfoane.' && savedOwn.focus === 'back'
+          && savedOwn.steps.every((x) => x.startsWith('+')),
+        `name "${form.profile}", ${form.useMic?.label} ${form.useMic?.checked ? 'ticked' : 'unticked'}; no name: "${noName.profileError}", ${sentNoName} sent; taken: "${taken.profileError}" (invalid ${taken.invalid}, focus ${taken.focus}); posts ${JSON.stringify(desk.profilePosts)}; "${savedOwn.banner?.title}": ${savedOwn.banner?.text} (focus ${savedOwn.focus})`);
+      const keptOwn = savedOwn;
+      await act('another');
+      const anotherOne = await calWait((x) => x.title === 'Calibrarea unei persoane', 3000);
+
       // What the page sent: the recording without the dropped tries, the marks, nothing on /ws.
-      const posts = desk.posts;
-      const body = posts[1]?.body ?? Buffer.alloc(0);
+      const posts = desk.analyses;
+      const body = posts[0]?.body ?? Buffer.alloc(0);
       const samples = new Float32Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength - (body.byteLength % 4)));
-      const sent: { id: string; start: number; end: number }[] = JSON.parse((posts[1]?.headers['x-marks'] as string) ?? '[]');
+      const sent: { id: string; start: number; end: number }[] = JSON.parse((posts[0]?.headers['x-marks'] as string) ?? '[]');
       // Where the tone is: runs of at least 3 frames of 32 ms above -40 dBFS, each narrowed to the tone's first and last
       // sample (|x| > 0.02; the hiss stays under 0.002), also looked for in the frame on either side, which a few of its
       // samples don't make loud. By whole frames a voice began up to 31 ms early, so one starting just after a mark ended
@@ -1477,15 +1647,14 @@ app.whenReady().then(async () => {
       const onSpace = byId.R15 && islands.find((i) => i.end > byId.R15.end);
       const onSpaceMs = onSpace ? Math.round((onSpace.start - byId.R15.end) * 1000) : NaN;
       const order = 'S R1 R2 R3 R4 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R5 M1 E1 F';
-      t.check('UI-PREP-12', 'what the page sends: POST /calibrate/recording to its own server, mixed=1 and the name; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after), also when the next voice starts with the Space that ends it (R15); nothing on /ws; a refused save (409) says "Stop the recording first" and Try again sends the same recording',
-        posts.length === 2 && posts[0].body.equals(body) && posts[1].query.mixed === '1' && posts[1].query.name === 'Ana' && posts[1].headers['content-type'] === 'application/octet-stream'
+      t.check('UI-PREP-12', 'what the page sends: POST /calibrate to its own server when the talk ends, with mixed=1; 16 kHz mono Float32 holding each reading once (19 voices: not the first quiet-part voice, the slip, the try read again, the skipped reading, the paused voice); a sentence keeps at most 3 s of quiet before its voice (R7, after 6 s); X-Marks with ids and times only, each read mark around its voice (from 0.5 s before to 1 s after), also when the next voice starts with the Space that ends it (R15); nothing on /ws; a refused analysis (409, a meeting being recorded) says "Stop the recording first", and Try again, like each Analyse again after it (UI-PREP-13, UI-PREP-16), sends the same recording and marks',
+        posts.length === 7 && posts.every((x) => x.body.equals(body) && x.query.mixed === '1' && x.headers['content-type'] === 'application/octet-stream' && x.headers['x-marks'] === posts[0].headers['x-marks'])
           && sent.map((m) => m.id).join(' ') === order && sent.every((m) => Object.keys(m).join() === 'id,start,end')
           && islands.length === 19 && fits.every(Boolean) && byId.S.start === 0 && Math.abs(byId.S.end - 10) < 0.2 && Math.abs(byId.F.end - byId.F.start - 60) < 0.3
-          && byId.R12.start - byId.R11.end < 1.5 && byId.R7.start - byId.R4.end > 2 && byId.R7.start - byId.R4.end < 3.2 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou'
-          && done.banner?.title === 'Înregistrare salvată: Ana' && copied === done.command,
-        `${posts.length} saves (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}${misfits.length ? ` (not: ${misfits.join(', ')})` : ''}; `
+          && byId.R12.start - byId.R11.end < 1.5 && byId.R7.start - byId.R4.end > 2 && byId.R7.start - byId.R4.end < 3.2 && desk.connections() === 0 && busy.banner?.buttons[0] === 'Încearcă din nou',
+        `${posts.length} analyses, the same recording each time (${(samples.length / SR).toFixed(1)} s); marks ${sent.map((m) => m.id).join(' ')}; ${islands.length} voices; marks around their voice: ${fits.filter(Boolean).length}/${fits.length}${misfits.length ? ` (not: ${misfits.join(', ')})` : ''}; `
           + `R16's voice, begun with the Space that ended R15, ${onSpaceMs} ms after R15's end; `
-          + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; R4 end ${byId.R4?.end} → R7 start ${byId.R7?.start}; ${desk.connections()} WebSocket connections; "${done.banner?.title}"`);
+          + `R11 end ${byId.R11?.end} → R12 start ${byId.R12?.start}; R4 end ${byId.R4?.end} → R7 start ${byId.R7?.start}; ${desk.connections()} WebSocket connections; busy: ${busy.banner?.buttons.join(' / ')}`);
 
       // The server's limit on a recording (GET /calibrate/script's maxSec): 16 s on this stand-in. The page stops 1 s
       // before it, in R2, sends nothing (the server would refuse it, 413) and starts again from Before you start.
@@ -1508,6 +1677,71 @@ app.whenReady().then(async () => {
         limit.banner?.title === 'Înregistrarea e prea lungă pentru a fi salvată' && limit.banner?.role === 'alert' && limit.banner?.buttons.join() === 'Reîncepe'
           && limit.focus === 'stop' && postsAtLimit === 0 && again.name === 'Ana' && again.acts.includes('start'),
         `"${limit.banner?.title}" (${limit.banner?.role}; ${limit.banner?.buttons.join(' / ')}, focus ${limit.focus}); ${postsAtLimit} saves; then "${again.title}", name ${again.name}`);
+
+      // A Mic N page: the main page's "Calibrate Mic 2…" opens /?calibrate&mic=2, the cue mic being its Mic 2. The room's
+      // settings suit Ion (15 of the 20 sentences read, no mixed part); the recording is not kept.
+      const micDesk = await fakeServer();
+      fakes.push(micDesk);
+      await openCalibration(micDesk, { mics: [{ id: 'mic-a', label: 'Mic A' }, { id: 'mic-cue', label: 'Reading mic' }], search: '?calibrate&mic=2' });
+      const micPage = await calWait((x) => x.mic === 'mic-cue' && x.acts.includes('start:off') && x.meter !== '', 8000);
+      await setField('nameField', 'Ion');
+      await calWait((x) => x.acts.includes('start'), 3000);
+      await act('start');
+      const quietPart = await calWait((x) => x.who !== '', 3000);
+      await calWait((x) => x.id === 'R1', 14000);
+      for (let i = 0; i < 15; i++) await read(0.6);
+      for (let i = 0; i < 5; i++) await skip();
+      const talkB = await calWait((x) => x.title === 'Vorbiți liber un minut', 4000);
+      await say(2);
+      await calWait((x) => x.count.includes('0:31'), 34000);
+      const suits = {
+        read: 15, shortRead: 2, wer: { room: 0.081, pick: 0.081 }, at: '2026-12-20T11:00:00.000Z',
+        counts: { room: { cut: 1, merged: 0, missed: 1, missedShort: 1, falseSegments: 0 }, pick: { cut: 1, merged: 0, missed: 1, missedShort: 1, falseSegments: 0 } },
+      };
+      micDesk.analysisPlans.push({ lines: fakeAnalysis(suits), gapMs: 100 });
+      await act('finish');
+      const roomResult = await calWait((x) => x.title === 'Pentru Ion, setările sălii sunt potrivite', 8000);
+      await sleep(300); // a frame painted since the change: capturePage gives the last one
+      await shot('cal-result-room', kw);
+      t.check('UI-PREP-14', 'the result "The room\'s settings suit Ion": the title focused, why nothing needs to change, and the facts in large numbers (13 / 15 sentences caught whole, 1 / 2 short replies heard, 8 in 100 words written wrong); no savings listed and no notes when nothing went wrong; the profile can still be saved (the room\'s settings under Ion\'s name)',
+        roomResult.focus === 'resultTitle' && roomResult.lead === 'Nicio altă setare nu a fost mai bună pentru Ion, deci nu trebuie schimbat nimic.'
+          && roomResult.facts.join('|') === '13 / 15 propoziții prinse întregi|1 / 2 răspunsuri scurte auzite|8 din 100 cuvinte scrise greșit'
+          && roomResult.reasons.length === 0 && roomResult.notes.length === 0 && roomResult.profile === 'Ion' && roomResult.acts.includes('saveProfile') && roomResult.acts.includes('calAgain') && roomResult.acts.includes('discard'),
+        `"${roomResult.title}" (focus ${roomResult.focus}): ${roomResult.lead}; facts ${roomResult.facts.join(' | ')}; ${roomResult.reasons.length} savings, ${roomResult.notes.length} notes; buttons ${roomResult.acts.join(' ')}`);
+
+      // Keep ticked, and the server cannot keep it (500): the profile is not asked for. Unticked, the profile is saved on Mic 2.
+      await setField('keepField', true);
+      micDesk.answers.push({ status: 500, body: { error: 'failed', message: 'Disk full' } });
+      await act('saveProfile');
+      const keepFailed = await calWait((x) => x.profileError !== '', 4000);
+      const askedAfterKeepFailed = micDesk.profilePosts.length;
+      await setField('keepField', false);
+      await act('saveProfile');
+      const savedRoom = await calWait((x) => x.banner?.title === 'Profil salvat: Ion', 4000);
+      await act('back');
+      let landed = '';
+      for (let i = 0; i < 50 && landed !== '/'; i++) {
+        await sleep(100);
+        landed = await k('location.pathname + location.search').catch(() => '');
+      }
+      const mainShown = landed === '/' && await k(`document.getElementById('calibrate').hidden && getComputedStyle(document.querySelector('main')).display !== 'none'`).catch(() => false);
+      const ion = micDesk.profilePosts[0];
+      t.check('UI-PREP-17', 'a Mic N page (/?calibrate&mic=2, from the main page\'s Mic 2): its device chosen, and the top line "Mic 2 · Reading mic" through every part; on the result Use it on Mic 2 now is ticked, and the profile is sent with mic 1 (Mic 2) and the calibration\'s mic; "Saved: Ion" says Mic 2 uses it now; Back to the app goes to the main page (no window opened it)',
+        micPage.mic === 'mic-cue' && quietPart.who === 'Microfonul 2 \u00b7 Reading mic' && talkB.who === 'Microfonul 2 \u00b7 Reading mic' && roomResult.who === 'Microfonul 2 \u00b7 Reading mic'
+          && roomResult.useMic?.checked && roomResult.useMic.label.startsWith('Folosește-l acum la microfonul 2')
+          && JSON.stringify(ion) === JSON.stringify({ name: 'Ion', settings: { vadThreshold: 0.5, silenceMs: 700, minSpeechMs: 250 }, mic: 1, calibration: { at: suits.at, mic: 1, noiseDb: -61, speechAboveNoiseDb: 27, verdict: 'room', model: 'fake' } })
+          && savedRoom.banner?.text === 'Microfonul 2 folosește acum profilul Ion, iar fiecare microfon are setările lui (Setări \u203a Microfoane).' && mainShown,
+        `mic ${micPage.mic}; top line "${quietPart.who}" / "${talkB.who}" / "${roomResult.who}"; ${roomResult.useMic?.label} ${roomResult.useMic?.checked ? 'ticked' : 'unticked'}; sent ${JSON.stringify(ion)}; "${savedRoom.banner?.title}": ${savedRoom.banner?.text}; Back: ${landed || 'stayed'}${mainShown ? ', the main page' : ''}`);
+      t.check('UI-PREP-18', 'Keep the recording: unticked at first; ticked, Save sends the recording to POST /calibrate/recording (the same body and marks as the analysis, mixed=1, the name) before the profile, and only once although the first profile was refused; the saved screen shows the command to analyse it and the two files, and Copy copies it; when the server cannot keep it (500), the message says so and how to save without it, and no profile is sent; unticked, nothing is kept and the saved screen says the recording was deleted',
+        form.keep === false && keptAtRefusal === 1 && askedAtRefusal === 1 && desk.posts.length === 1 && desk.posts[0].body.equals(body) && desk.posts[0].headers['x-marks'] === posts[0].headers['x-marks']
+          && desk.posts[0].query.mixed === '1' && desk.posts[0].query.name === 'Ana'
+          && keptOwn.command === 'npm run calibrate -- calibration/fake.wav --marks calibration/fake.marks.json' && keptOwn.files === 'calibration/fake.wav\ncalibration/fake.marks.json' && copied === keptOwn.command && keptOwn.deleted === ''
+          && keepFailed.profileError === 'Înregistrarea nu a putut fi păstrată: \u201eDisk full\u201d. Debifați Păstrează ca să salvați profilul fără ea.' && askedAfterKeepFailed === 0
+          && micDesk.posts.length === 1 && micDesk.profilePosts.length === 1 && savedRoom.deleted === 'Înregistrarea a fost ștearsă.' && savedRoom.command === '' && !savedRoom.acts.includes('copy'),
+        `Ana: kept ${keptAtRefusal} before the refused profile, ${desk.posts.length} in all (${desk.posts[0]?.body.equals(body) ? 'the analysed recording' : 'another body'}, ${JSON.stringify(desk.posts[0]?.query)}); "${keptOwn.command}"; copied ${copied === keptOwn.command ? 'it' : JSON.stringify(copied)}; Ion: "${keepFailed.profileError}", ${askedAfterKeepFailed} profiles asked; unticked: "${savedRoom.deleted}"`);
+      t.check('UI-PREP-22', 'after a saved profile, Calibrate another person goes back to Before you start with the name empty, the mic open again',
+        anotherOne.title === 'Calibrarea unei persoane' && anotherOne.name === '' && anotherOne.acts.includes('start:off'),
+        `"${anotherOne.title}", name "${anotherOne.name}", ${anotherOne.acts.join(' ')}`);
       kw.destroy();
     }
 

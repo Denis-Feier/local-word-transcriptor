@@ -4119,9 +4119,13 @@ if (!silero) {
       const events: { stage: string; done: number; total: number }[] = [];
       let ticks = 0;
       let spinning = true;
+      let lastTick = performance.now();
+      let held = 0; // the longest the event loop went without a turn: how long a page would wait on the server
       const spin = () => {
         if (!spinning) return;
         ticks++;
+        held = Math.max(held, performance.now() - lastTick);
+        lastTick = performance.now();
         setImmediate(spin);
       };
       spin();
@@ -4131,10 +4135,10 @@ if (!silero) {
       const order = [...new Set(events.map((e) => e.stage))].join(' ');
       const [det, rep_, tr] = [of('detect'), of('replay'), of('transcribe')];
       const rising = (xs: { done: number }[]) => xs.every((e, i) => i === 0 || e.done > xs[i - 1].done);
-      t.check('UNIT-CAL-16', 'progress: the detector runs (0 to 9 of 9), the replays (every 33, to 297 of 297), then each line sent to the model (1 by 1, ending at its total, which was announced before the first line), in that order and only rising; no language step without mixed or English sentences; the event loop runs between the steps (as many turns as steps or more)',
+      t.check('UNIT-CAL-16', 'progress: the detector runs (0 to 9 of 9), the replays (every 33, to 297 of 297), then each line sent to the model (1 by 1, ending at its total, which was announced before the first line), in that order and only rising; no language step without mixed or English sentences; the event loop runs between the steps (as many turns as steps or more) and within each detector run, never held for 250 ms (before, a whole run held it, 0.6 to 1 s in the cloud container, and pages waited 3 to 4 s)',
         order === 'detect replay transcribe' && det.length === 10 && det.every((e, i) => e.done === i && e.total === 9) && rep_.length === 10 && rep_.at(-1)?.done === 297 && rep_.every((e) => e.total === 297 && e.done % 33 === 0)
-          && tr.length >= 2 && tr[0].done === 0 && tr[0].total > 0 && rising(tr) && tr.at(-1)?.done === tr.at(-1)?.total && tr.slice(1).every((e, i) => e.done === i + 1) && ticks >= det.length + rep_.length + tr.length - 3,
-        `${order}; detect ${det.map((e) => e.done).join(',')}/${det[0]?.total}; replay ${rep_.map((e) => e.done).join(',')}; transcribe ${tr.length} steps, announced ${tr[0]?.total}, ended ${tr.at(-1)?.done}/${tr.at(-1)?.total}; ${ticks} turns of the event loop`);
+          && tr.length >= 2 && tr[0].done === 0 && tr[0].total > 0 && rising(tr) && tr.at(-1)?.done === tr.at(-1)?.total && tr.slice(1).every((e, i) => e.done === i + 1) && ticks >= det.length + rep_.length + tr.length - 3 && held < 250,
+        `${order}; detect ${det.map((e) => e.done).join(',')}/${det[0]?.total}; replay ${rep_.map((e) => e.done).join(',')}; transcribe ${tr.length} steps, announced ${tr[0]?.total}, ended ${tr.at(-1)?.done}/${tr.at(-1)?.total}; ${ticks} turns of the event loop, held at most ${held.toFixed(0)} ms`);
     }
 
     // UNIT-CAL-17: stopped by its signal: before it starts, between the detector runs, in the replays, while transcribing.
