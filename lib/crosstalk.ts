@@ -26,13 +26,20 @@ type Entry = { frames: Frame[]; speech: boolean[]; clarity: number[] };
  * of a second to notice someone starting softly ("Era…"), and those frames, learned as noise, made a mic look 10–20 dB
  * noisier until the next long pause, so the other mic's bleed won (issue #3). Being louder than the room, they rarely
  * reach the quietest fifth, and neither do a door or a chair. Until its first quiet frame a mic counts as noisy as the
- * others (CrosstalkGate.floorDb).
+ * others, and no noisier than its own quietest frame (CrosstalkGate.floorDb).
  */
 class NoiseFloor {
   db = db(MIN_FLOOR);
   learned = false;
+  lowest = Infinity; // dB: the quietest frame the mic has sent, speech or not
   levels: number[] = []; // dB, oldest first
   frames: number[] = []; // the frame index of each level
+
+  /** Any frame of the mic, whatever is being said: its noise is no louder than this. */
+  hear(level: number) {
+    if (level < NO_SIGNAL) return; // not connected, or muted in the page: no news about its noise
+    this.lowest = Math.min(this.lowest, db(Math.max(level, MIN_FLOOR)));
+  }
 
   push(level: number, index: number) {
     if (level < NO_SIGNAL) return;
@@ -61,6 +68,9 @@ class NoiseFloor {
     this.db = this.learned ? [...this.levels].sort((a, b) => a - b)[Math.floor((this.levels.length - 1) / 5)] : db(MIN_FLOOR);
   }
 }
+
+/** A mic's noise level before anything is known about it (the session keeps one per device, Session.setDevices). */
+export const noiseFloor = (): Floor => new NoiseFloor();
 
 /**
  * Mics in one room all hear every speaker, the farther ones more quietly ("bleed"). Each mic should only
@@ -105,6 +115,7 @@ export class CrosstalkGate {
   push(frames: Frame[]): Frame[] | null {
     const speech = frames.map((f) => f.loud);
     const clarity = frames.map((f, mic) => {
+      this.floors[mic].hear(f.level);
       const value = db(f.level) - this.floorDb(mic);
       this.history[mic][f.index % HISTORY] = value;
       this.heard[mic][f.index % HISTORY] = f.loud ? 1 : 0;
@@ -120,14 +131,17 @@ export class CrosstalkGate {
    * A mic's noise level for its clarity: as learned, or, until its first quiet frame, the level of the mics that have
    * one (their median). A mic chosen in the middle of a lively meeting, or one that connects late, may hear nobody
    * pause for a long time; counted as almost silent (MIN_FLOOR) beside mics measured at their real, higher noise, it
-   * looked some 10 dB clearer than it was, and what it overheard of the others passed as its own speech. With no mic
-   * measured yet they all count the same.
+   * looked some 10 dB clearer than it was, and what it overheard of the others passed as its own speech.
+   * But never above the quietest frame the mic itself has sent: a quiet mic (low gain, noise cancelling) beside
+   * noisier ones would count as noisy as they are, its own person would be less than MIN_CLARITY above that, and
+   * nothing they said would be kept until the whole room paused. Between two words a mic falls close to its real
+   * noise, so the first of those moments corrects the guess. With no mic measured yet they all count the same.
    */
   floorDb(mic: number) {
     const floor = this.floors[mic];
     if (floor.learned) return floor.db;
     const known = this.floors.filter((f) => f.learned).map((f) => f.db);
-    return known.length ? median(known) : floor.db;
+    return known.length ? Math.min(median(known), floor.lowest) : floor.db;
   }
 
   /** Decide the frames still waiting for look-ahead (Stop pressed). */

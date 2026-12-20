@@ -1809,7 +1809,7 @@ if (!silero) {
   {
     const lvl = (dbfs: number) => 10 ** (dbfs / 20);
     let index = 0;
-    const push = (gt: CrosstalkGate, levels: number[], loud: boolean[]) => gt.push(levels.map((dbfs, mic) => ({ samples: new Float32Array(0), level: lvl(dbfs), loud: loud[mic], index })) as any) ?? (index++, null);
+    const push = (gt: CrosstalkGate, levels: number[], loud: boolean[]) => gt.push(levels.map((dbfs, mic) => ({ samples: new Float32Array(0), level: lvl(dbfs), loud: loud[mic], index })) as any);
     const kept = (gt: CrosstalkGate, n: number, levels: number[], loud: boolean[]) => {
       const out = levels.map(() => 0);
       for (let i = 0; i < n; i++) {
@@ -1836,6 +1836,27 @@ if (!silero) {
       assumed.join() === '-50,-46,-50' && overheard[0] === 100 && overheard[1] === 0 && overheard[2] === 0 && own[2] === 100 && own[0] <= 3 && own[1] === 0 && unmeasured
         && three.floors[2].learned && Math.round(three.floorDb(2)) === -60 && new Set([0, 1, 2].map((mic) => none.floorDb(mic))).size === 1,
       `assumed noise ${assumed.join(', ')} dBFS; mic 1's person: kept ${overheard.join(', ')} of 100 frames; mic 3's person: kept ${own.join(', ')}; after a quiet moment mic 3 ${Math.round(three.floorDb(2))} dBFS`);
+    // The other way round (found by the review of that fix): a quiet mic, with low gain or noise cancelling, added
+    // beside noisier ones. Counted as noisy as they are, its own person at -42 dBFS was 8 dB above that, under the 10 dB
+    // a mic's speech must have, and nothing they said was kept until the whole room paused. But a mic's noise is no
+    // louder than its quietest frame, and between two syllables it falls to its own noise (-62 dBFS here).
+    const low = new CrosstalkGate(3, config.crosstalkDb, two.floors);
+    let said = 0;
+    let own3 = 0;
+    let guessed = NaN; // what the mic's noise counts as in mid-sentence, with no level learned
+    const count = (frames: any) => (own3 += Number(frames[2].loud));
+    for (let i = 0; i < 120; i++) {
+      const gap = i % 6 === 5; // one frame in six: between two syllables
+      said += Number(!gap);
+      const decided = push(low, [-50, -46, gap ? -62 : -42], [false, false, !gap]); // mics 1 and 2 hear only their noise
+      index++;
+      if (decided) count(decided);
+      if (i === 63 && !low.floors[2].learned) guessed = Math.round(low.floorDb(2));
+    }
+    low.drain().forEach(count);
+    t.check('UNIT-GATE-09', 'a quiet mic with no noise level yet, beside two noisier ones (-50 and -46 dBFS): its person at -42 dBFS is kept, because its noise counts as no louder than its own quietest frame (-62 dBFS, between two syllables)',
+      guessed === -62 && own3 >= said - 6, `kept ${own3} of ${said} frames of its person; in mid-sentence, with no level learned, its noise counted as ${guessed} dBFS (the others' median: -50)`);
+
   }
 
   // Session with a stand-in model: same words on both mics -> one copy; different words -> both.
@@ -2158,6 +2179,66 @@ if (!silero) {
     t.check('UNIT-SEATS-01', 'the four-mic room\'s judge (seats) passes its own lines and fails them with mics 3 and 4 swapped, a sentence on a second mic, a sentence missing, a line on a fifth mic, a line while nobody talks',
       seats(m4, good).ok && !swapped.ok && swapped.bad >= 4 && !twice.ok && !lost.ok && lost.unheard === 1 && !fifth.ok && fifth.bad === 1 && !quiet.ok && quiet.bad === 1,
       `swapped: ${swapped.bad} lines wrong; twice: ${twice.bad} wrong, ${twice.both} on two mics; missing: ${lost.unheard} not heard; fifth mic: ${fifth.bad} wrong; in the quiet: ${quiet.bad} wrong`);
+  }
+  // A mic's noise level belongs to its device, not to its place (found by the review): the page moves the mics after a
+  // removed one up, and says which device each mic holds (Session.setDevices). Four devices with noise of their own,
+  // nobody talking; the levels are read from the gate.
+  {
+    const NOISE = [-60, -52, -45, -56, 0, 0, 0, -48]; // dBFS by device number; 7 is a device nobody has seen
+    let seed = 12345;
+    const hiss = (dbfs: number) => {
+      const amp = 10 ** (dbfs / 20) * Math.sqrt(3);
+      return Float32Array.from({ length: 1600 }, () => (((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1) * amp);
+    };
+    const quietModel = { supportsPrompt: false, avgMs: 10, busy: false, tryTranscribe: () => null, transcribe: async () => ({ text: '', model: 'stub', ms: 1 }) };
+    const fresh = () => new Session({ send: () => {}, transcriber: quietModel, config: { ...structuredClone(config), transcriptsDir: scratch('session-devices') } });
+    /** `sec` of the devices' room noise, as the page sends it: a chunk of all its mics every 100 ms. */
+    const feed = (session: Session, devices: number[], sec: number) => {
+      for (let i = 0; i < Math.round(sec * 10); i++) {
+        const chunk = new Float32Array(devices.length * 1600);
+        devices.forEach((device, mic) => chunk.set(hiss(NOISE[device]), mic * 1600));
+        session.audio(chunk, devices.length);
+      }
+    };
+    const levels = (session: Session) => (session.gate as CrosstalkGate).floors.map((f) => (f.learned ? Math.round(f.db) : null));
+    const near = (got: (number | null)[], devices: (number | null)[]) => got.length === devices.length && got.every((x, mic) => (devices[mic] === null ? x === null : x !== null && Math.abs(x - NOISE[devices[mic] as number]) <= 2));
+    let session = fresh();
+    session.setDevices([0, 1, 2, 3]);
+    feed(session, [0, 1, 2, 3], 3);
+    const four = levels(session);
+    session.setDevices([0, 2, 3]); // Mic 2 taken out: the devices that were Mic 3 and Mic 4 are Mic 2 and Mic 3 now
+    feed(session, [0, 2, 3], 0.1);
+    const three = levels(session);
+    session.setDevices([0, 2, 3, 1]); // the device that was Mic 2 chosen again, in the free place: Mic 4
+    feed(session, [0, 2, 3, 1], 0.1);
+    const back = levels(session);
+    session.setDevices([0, 2, 1, 3]); // two devices change places: the same number of mics, so no new gate
+    const swapped = levels(session);
+    session.setDevices([0, 2, 1, 7]); // a device nobody has seen where another one was
+    feed(session, [0, 2, 1, 7], 0.1);
+    const unseen = levels(session);
+    const before = session.devices.join();
+    for (const bad of [[0, 0, 1, 2], [0, 1.5], ['a', 'b'], [], [-1, 0], [0, 256], 'x', null, { 0: 0 }, Array.from({ length: 300 }, (_, i) => i)]) session.setDevices(bad);
+    const ignored = session.devices.join() === before && String(levels(session)) === String(unseen);
+    session.close();
+    // By place, as for a client that names no devices: the same removal gives each mic its neighbour's level.
+    session = fresh();
+    feed(session, [0, 1, 2, 3], 3);
+    feed(session, [0, 2, 3], 0.1);
+    const byPlace = levels(session);
+    // The first list names the levels a connection already has, by place (a resumed transcript's, #44).
+    session.setDevices([5, 6, 4]);
+    const named = levels(session);
+    session.setDevices([4, 6, 5]);
+    const moved = levels(session);
+    session.close();
+    t.check('UNIT-SESS-32', 'the page says which device each mic holds: with Mic 2 of four taken out, the two after it move up with their own noise levels; the device chosen again in the free place has the level it had; two devices changing places take their levels along; a device nobody has seen starts with none; a client that names no devices keeps levels by place',
+      near(four, [0, 1, 2, 3]) && near(three, [0, 2, 3]) && near(back, [0, 2, 3, 1]) && near(swapped, [0, 2, 1, 3]) && near(unseen, [0, 2, 1, null])
+        && near(byPlace, [0, 1, 2]) && String(named) === String(byPlace) && String(moved) === String([...byPlace].reverse()),
+      `four mics ${four.join(', ')} dB; Mic 2 out: ${three.join(', ')}; chosen again as Mic 4: ${back.join(', ')}; two change places: ${swapped.join(', ')}; an unseen device as Mic 4: ${unseen.map((x) => x ?? 'none').join(', ')}; `
+        + `no devices named, Mic 2 out: ${byPlace.join(', ')}; then named: ${named.join(', ')}, first and last changing places: ${moved.join(', ')}`);
+    t.check('UNIT-SESS-33', 'a list of devices that is not one is ignored: a device twice, a fraction, words, an empty list, a negative number, a number of 256 or more, no list at all, 300 devices',
+      ignored, `after ten such lists the devices are still ${before.split(',').join(', ')} and the levels ${unseen.map((x) => x ?? 'none').join(', ')}: ${ignored}`);
   }
   // Issue #46. A stops, B on mic 2 goes on 0.3 s later, and mic 1 hears B's first second only 8 dB less clearly: the gate
   // lets enough of it through to keep A's sentence going, and the model wrote B's words at the end of A's line.

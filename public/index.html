@@ -155,6 +155,11 @@
     <div class="drawer-head">
       <h2 id="settingsTitle">Settings</h2>
       <button class="ghost" id="settingsClose" aria-label="Close settings">Close</button>
+      <!-- The page's warnings again (app.ts showError, showBehind): Settings covers the ones over the transcript. -->
+      <div class="drawer-warnings">
+        <p class="error" id="settingsError" hidden></p>
+        <p class="behind" id="settingsBehind" hidden></p>
+      </div>
     </div>
 
     <section class="drawer-section sec-theme">

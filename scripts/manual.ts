@@ -181,8 +181,12 @@ async function screenshots() {
     // Settings with two mics, so Mic separation is active: the window grows to show the whole drawer.
     await click('openSettings');
     await js('document.activeElement.blur()');
-    const tall = await js(`document.getElementById('settings').scrollHeight`);
-    win.setContentSize(width, tall);
+    // From the main window Settings is a sheet under the header, as high as the window lets it be: its own height plus
+    // where it starts. Measured again once the window has grown, because the sheet's height follows the window's.
+    const tall = `(() => { const d = document.getElementById('settings'); return Math.ceil(d.getBoundingClientRect().top + d.scrollHeight); })()`;
+    win.setContentSize(width, await js(tall));
+    await sleep(300);
+    win.setContentSize(width, await js(tall));
     await sleep(500);
     await shot('settings', '#settings section:has(#tuningFields)'); // Speech detection; the Theme section comes first
     await click('settingsClose');

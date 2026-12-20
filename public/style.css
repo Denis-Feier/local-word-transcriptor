@@ -1027,6 +1027,14 @@ body.display-only > main { display: none; }
   border-bottom: 1px solid var(--border);
 }
 .drawer-head h2 { margin: 0; font: var(--display-weight) 26px/1 var(--font-display); letter-spacing: 0.08em; text-transform: uppercase; }
+/* The page's warnings, shown here too while Settings is open: it covers the ones over the transcript (all of them as
+   a sheet, most of them as a panel). In the head, so they stay in view while the sections scroll. */
+.drawer-head { flex-wrap: wrap; }
+.drawer-warnings { flex: 0 0 100%; min-width: 0; }
+.drawer-warnings:not(:has(> :not([hidden]))) { display: none; }
+.drawer-warnings > .error,
+.drawer-warnings > .behind { margin: 0; font-size: 15px; }
+.drawer-warnings > .error:not([hidden]) + .behind { margin-top: 8px; }
 .drawer-head button { min-height: 36px; padding: 0 16px; font-size: 13px; }
 .drawer-section { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 /* A section's label, as in the page: a square mark, mono capitals, a rule to the edge. */

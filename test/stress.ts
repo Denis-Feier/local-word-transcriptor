@@ -146,6 +146,7 @@ async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio
   while (Date.now() < startAt) await sleep(2);
   const events = new Map<number, any>(m.events.filter((e) => e.type !== 'layout').map((e) => [Math.round(e.t / STEP), e]));
   const t0 = performance.now();
+  let listed = 0; // the mics of the device list sent last
   for (let i = from; i < m.chunks && !r.closed; i++) {
     if (i * STEP >= cutAt) {
       ws.terminate();
@@ -156,8 +157,10 @@ async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio
     if (e?.type === 'clear') ws.send(JSON.stringify({ type: 'reset' }));
     const frame = room.frame(i);
     if (frame) {
-      ws.send(frame);
       const count = new Uint32Array(frame, 0, 1)[0];
+      // As the page does before every capture's first audio: which device each mic holds (the room's mics are 0, 1, 2…).
+      if (count !== listed) ws.send(JSON.stringify({ type: 'devices', mics: Array.from({ length: (listed = count) }, (_, mic) => mic) }));
+      ws.send(frame);
       for (let mic = 0; mic < count; mic++) r.sentPerMic[mic] += CHUNK;
       r.sentSec += STEP;
     }

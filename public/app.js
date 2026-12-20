@@ -29,6 +29,8 @@ const els = {
     steadyLive: $('steadyLive'),
     error: $('error'),
     behind: $('behind'),
+    settingsError: $('settingsError'),
+    settingsBehind: $('settingsBehind'),
     transcript: $('transcript'),
     empty: $('empty'),
     file: $('file'),
@@ -111,6 +113,8 @@ function connect() {
         send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
         if (resumeName || sentSamples)
             send({ type: 'resume', name: resumeName, samples: sentSamples });
+        if (recording)
+            sendDevices(); // before the audio kept meanwhile
         const kept = backlog.take();
         for (const chunk of kept.chunks)
             sendAudio(chunk);
@@ -412,26 +416,66 @@ function showLevels(buffer) {
         showLevel(Math.sqrt(sum / length), mic);
     }
 }
+/** A number for every device this page has opened, for the server to keep each mic's noise level by (sendDevices). */
+const deviceNumbers = new Map();
+function deviceNumber(id) {
+    if (!deviceNumbers.has(id))
+        deviceNumbers.set(id, deviceNumbers.size);
+    return deviceNumbers.get(id);
+}
+/**
+ * Tell the server which device each mic holds now, before that capture's audio (protocol.ts DevicesMessage). Also
+ * when the connection is back (connect): a list sent meanwhile went nowhere.
+ */
+function sendDevices() {
+    send({ type: 'devices', mics: used().map((pick) => deviceNumber(openId(pick))) });
+}
+/**
+ * Every opening of the mics has a number, and only the newest one's capture is used. Opening takes a moment (a
+ * Bluetooth mic a second or more), and meanwhile Start may be pressed again, another mic chosen, or Stop pressed. The
+ * capture that then opened late was left running: its audio went to the server beside the newer one's, or after Stop
+ * with the button saying Start. Returns null when a newer opening, or Stop, came meanwhile (that capture is closed).
+ */
+let captureTurn = 0;
 async function openMics() {
-    const opened = await openCapture(used().map(openId), {
-        noiseSuppression: els.noise.checked,
-        muted: mutedMics(),
-        onChunk: (buffer) => {
-            showLevels(buffer);
-            if (ws?.readyState === WebSocket.OPEN)
-                sendAudio(buffer);
-            else {
-                backlog.push(buffer);
-                if (backlog.dropped === 1) {
-                    engine = { ...engine, message: 'Server unreachable; still recording, keeping the last 5 minutes…' };
-                    render();
-                }
-            }
-        },
-        onChange: devicesChanged,
-    });
+    const turn = ++captureTurn;
+    let opened;
+    try {
+        opened = await openCapture(used().map(openId), {
+            noiseSuppression: els.noise.checked,
+            muted: mutedMics(),
+            onChunk: (buffer) => {
+                if (turn === captureTurn)
+                    heard(buffer);
+            },
+            onChange: devicesChanged,
+        });
+    }
+    catch (err) {
+        if (turn !== captureTurn)
+            return null; // an older opening failed: the newer one has the say
+        throw err;
+    }
+    if (turn !== captureTurn) {
+        opened.close();
+        return null;
+    }
+    sendDevices(); // before this capture's first chunk, which comes in a task of its own
     syncMutes(opened);
     return opened;
+}
+/** One chunk of the mics' audio: to the meters and to the server, or kept while the server cannot be reached. */
+function heard(buffer) {
+    showLevels(buffer);
+    if (ws?.readyState === WebSocket.OPEN)
+        sendAudio(buffer);
+    else {
+        backlog.push(buffer);
+        if (backlog.dropped === 1) {
+            engine = { ...engine, message: 'Server unreachable; still recording, keeping the last 5 minutes…' };
+            render();
+        }
+    }
 }
 const isBluetooth = (mic) => /bluetooth|airpods/i.test(picks[mic]?.label ?? '');
 function silentNote(name, mic) {
@@ -480,8 +524,9 @@ function showClock() {
 async function start() {
     lost = '';
     hideError();
+    let opened;
     try {
-        capture = await openMics();
+        opened = await openMics();
     }
     catch (err) {
         const missing = err.name === 'NotFoundError' || err.name === 'OverconstrainedError';
@@ -490,9 +535,13 @@ async function start() {
             : missing ? 'The microphone is not connected. Connect it, or pick another one.' : `Could not open the microphone: ${err.message}`);
         return;
     }
+    if (!opened)
+        return; // Start pressed again meanwhile: that opening goes on
+    capture = opened;
     recording = true;
     recordingSince = performance.now();
     showClock();
+    window.clearInterval(clockTimer);
     clockTimer = window.setInterval(showClock, 1000);
     keepAwake(true);
     refreshDevices(); // device names become available once permission is granted
@@ -501,6 +550,7 @@ async function start() {
 }
 function stop() {
     recording = false;
+    captureTurn++; // mics still opening (another mic was just chosen) are closed when they are open
     window.clearInterval(clockTimer);
     delete els.toggle.dataset.clock;
     closeCapture();
@@ -516,7 +566,10 @@ async function restartCapture() {
         return;
     closeCapture();
     try {
-        capture = await openMics();
+        const opened = await openMics();
+        if (!opened)
+            return; // another change of mics, or Stop, came meanwhile
+        capture = opened;
         devicesChanged();
     }
     catch (err) {
@@ -884,18 +937,24 @@ function render() {
     els.clear.disabled = lines.size === 0;
     publish();
 }
+/** A warning shows over the transcript and, the same words, at the top of Settings, which covers the transcript. */
 function showError(message) {
-    els.error.textContent = message;
-    els.error.hidden = false;
+    for (const el of [els.error, els.settingsError]) {
+        el.textContent = message;
+        el.hidden = false;
+    }
 }
 /** The model is slower than the talk: lines still come, in order, but late. 0 clears the warning. */
 function showBehind(seconds) {
     const delay = seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
-    els.behind.textContent = `Transcription is ${delay} behind; a faster model would keep up`;
-    els.behind.hidden = !seconds;
+    for (const el of [els.behind, els.settingsBehind]) {
+        el.textContent = `Transcription is ${delay} behind; a faster model would keep up`;
+        el.hidden = !seconds;
+    }
 }
 function hideError() {
     els.error.hidden = true;
+    els.settingsError.hidden = true;
 }
 function flash(button, label) {
     const old = button.textContent;

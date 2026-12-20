@@ -302,6 +302,7 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'reset') session.reset();
     else if (msg.type === 'resume') session.resume(msg, [...sessions]);
     else if (msg.type === 'options') session.setOptions(msg);
+    else if (msg.type === 'devices') session.setDevices(msg.mics);
     else if (msg.type === 'select') selectModel(msg.id);
     else if (msg.type === 'install') install(msg.id);
     else if (msg.type === 'tuning') updateTuning(msg);

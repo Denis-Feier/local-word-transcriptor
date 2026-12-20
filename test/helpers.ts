@@ -424,9 +424,9 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     res.writeHead(200, { 'Content-Type': entry[1] }).end(fs.readFileSync(path.join(ROOT, 'public', entry[0])));
   });
   const wss = new WebSocketServer({ server, path: '/ws' });
-  let client: import('ws').WebSocket | null = null;
+  const pages: import('ws').WebSocket[] = []; // every connection, oldest first
   wss.on('connection', (ws) => {
-    client = ws;
+    pages.push(ws);
     connections++;
     const send = (msg: object) => ws.send(JSON.stringify(msg));
     send({ type: 'models', active: 'fake', models: [{ id: 'fake', label: 'Fake model', engine: 'fake', size: '0 MB', download: '0 MB', notes: 'Stand-in for the tests.', installed: true, progress: null }] });
@@ -437,7 +437,8 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
   return {
     url: `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/`,
-    send: (msg) => (client as import('ws').WebSocket).send(JSON.stringify(msg)), // the page has connected
+    // To the page that connected last and is still there (a window closed since then gets nothing).
+    send: (msg) => (pages.findLast((ws) => ws.readyState === ws.OPEN) as import('ws').WebSocket).send(JSON.stringify(msg)), // a page has connected
     connections: () => connections,
     posts,
     answers,
