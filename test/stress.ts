@@ -16,7 +16,7 @@ import { MODELS, isInstalled, isAvailable } from '../lib/models.ts';
 import { wordKey } from '../lib/steady.ts';
 import { MIC_TUNING_KEYS, TUNING, sanitizeMicTuning, sanitizeTuning } from '../lib/tuning.ts';
 import { sharedWords } from '../lib/wer.ts';
-import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure } from './helpers.ts';
+import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure, whyNotStarted } from './helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, WINDOWS, openFiles, processRows } from './system.ts';
 import { CHUNK, MICS, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWords, heavy, hoursScript, judge, keepsUp, meeting, meetingFrom, memoryCheck, memoryWords, quantile, serverMemoryOk, sessionBlocks, table, truth, voices, windows } from './meeting.ts';
 
@@ -526,7 +526,7 @@ async function capacity() {
   for (const id of ids) {
     const server = await startServer({ model: id, timeoutMs: 900000 }).catch((err) => ({ error: err })) as TestServer & { error?: Error };
     if (server.error) {
-      t.check('STRESS-CAP-01', `${id} keeps up with a meeting at 2× real time`, false, `server did not start: ${String(server.error.message).split('\n')[0]}`);
+      t.check('STRESS-CAP-01', `${id} keeps up with a meeting at 2× real time`, false, whyNotStarted(server.error));
       continue;
     }
     try {
