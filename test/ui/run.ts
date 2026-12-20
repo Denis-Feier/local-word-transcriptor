@@ -863,13 +863,13 @@ app.whenReady().then(async () => {
           fields: [...document.querySelectorAll('#mics .field')].map((f) => ({ own: f.classList.contains('own-settings'), free: f.classList.contains('free') })),
           assign: [...document.querySelectorAll('#micAssign .assign-row')].map((r) => ({ slot: r.dataset.slot, value: r.querySelector('select').value, options: [...r.querySelector('select').options].map((o) => o.text), line: r.querySelector('.assign-line').textContent })),
           assignHidden: q('#micAssign').hidden,
-          cards: [...document.querySelectorAll('#profileList .profile')].map((c) => ({ id: c.dataset.id, name: c.querySelector('.profile-name').textContent, used: [...c.querySelectorAll('.chip')].map((x) => x.textContent).join(','), sum: c.querySelector('.profile-sum').textContent, model: c.querySelector('.profile-model').textContent, ask: c.querySelector('.profile-ask')?.textContent ?? '', askRole: c.querySelector('.profile-ask')?.getAttribute('role') ?? '', acts: [...c.querySelectorAll('[data-act]')].map((b) => b.dataset.act) })),
+          cards: [...document.querySelectorAll('#profileList .profile')].map((c) => ({ id: c.dataset.id, name: c.querySelector('.profile-name').textContent, used: [...c.querySelectorAll('.chip')].map((x) => x.textContent).join(','), sum: c.querySelector('.profile-sum').textContent, model: c.querySelector('.profile-model').textContent, modelCloud: c.querySelector('.profile-model').classList.contains('cloud'), ask: c.querySelector('.profile-ask')?.textContent ?? '', askRole: c.querySelector('.profile-ask')?.getAttribute('role') ?? '', acts: [...c.querySelectorAll('[data-act]')].map((b) => b.dataset.act) })),
           empty: q('#profileList .profile-empty')?.textContent ?? '',
           form: q('.profile-form') ? { title: q('.profile-form-title').textContent, name: q('.pf-name input').value, values: Object.fromEntries(['vadThreshold', 'silenceMs', 'minSpeechMs', 'maxSegmentSec'].map((k) => [k, Number(q('.profile-form [name="' + k + '"]').value)])), model: q('.profile-form select[name="model"]').value, modelNote: q('.pf-model-note').textContent, error: q('.pf-error').hidden ? '' : q('.pf-error').textContent, saveDisabled: q('.profile-form button[type="submit"]').disabled } : null,
           newHidden: q('#newProfile').hidden,
-          menu: q('.mic-menu') ? { label: q('.mic-menu').getAttribute('aria-label'), role: q('.mic-menu').getAttribute('role'), items: [...document.querySelectorAll('.mic-menu .menu-item')].map((i) => (i.getAttribute('aria-checked') === 'true' ? '*' : '') + i.textContent), roles: [...new Set([...document.querySelectorAll('.mic-menu .menu-item')].map((i) => i.getAttribute('role')))].join(',') } : null,
+          menu: q('.mic-menu') ? { label: q('.mic-menu').getAttribute('aria-label'), role: q('.mic-menu').getAttribute('role'), items: [...document.querySelectorAll('.mic-menu .menu-item')].map((i) => (i.getAttribute('aria-checked') === 'true' ? '*' : '') + i.textContent), roles: [...new Set([...document.querySelectorAll('.mic-menu .menu-item')].map((i) => i.getAttribute('role')))].join(','), itemRoles: [...document.querySelectorAll('.mic-menu .menu-item')].map((i) => i.getAttribute('role')) } : null,
           expanded: [...document.querySelectorAll('#mics .mic-prof')].map((b) => b.getAttribute('aria-expanded')),
-          focus: active?.dataset?.act ?? active?.dataset?.forMic ?? active?.id ?? active?.className ?? '', focusText: active?.textContent ?? '',
+          focus: active?.dataset?.act ?? active?.dataset?.forMic ?? active?.id ?? active?.className ?? '', focusText: active?.textContent ?? '', focusCard: active?.closest?.('.profile')?.dataset.id ?? '',
           micWarning: q('#micWarning').hidden ? '' : q('#micWarning').textContent, modelWarning: q('#modelWarning').hidden ? '' : q('#modelWarning').textContent,
           privacy: q('#privacy').textContent, privacyCloud: q('#privacy').classList.contains('cloud'),
           speechNote: q('#speechNote').textContent, settingsOpen: !q('#settings').hidden,
@@ -881,6 +881,14 @@ app.whenReady().then(async () => {
       const typeName = (text) => p(`(() => { const i = document.querySelector('.pf-name input'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input')); })()`);
       const slide = (key, value) => p(`(() => { const i = document.querySelector('.profile-form [name="${key}"]'); i.value = '${value}'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); })()`);
       const submit = () => p(`document.querySelector('.profile-form').requestSubmit()`);
+      // A key as the keyboard sends it (a synthetic keydown does not press a focused button; this one does).
+      const realKey = async (keyCode: string) => {
+        pw.webContents.focus();
+        pw.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+        if (keyCode === 'Enter') pw.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+        pw.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+        await sleep(150);
+      };
       const box = (sel) => p(`(() => { const r = document.querySelector(${JSON.stringify(sel)})?.getBoundingClientRect(); return r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null; })()`);
 
       // The mode: shared at first, nothing of it on the mics' rows; Each mic its own is sent, and shown once the server says so.
@@ -901,22 +909,24 @@ app.whenReady().then(async () => {
       await sleep(200);
       const arrowSent = sent('micMode', from).map((m) => m.mode);
       const arrowFocus = await p(`document.activeElement?.dataset.micMode ?? ''`);
-      t.check('UI-PROF-01', 'Settings › Microphones: the same settings for all mics at first (no profile button or line on the mics\' rows); "Each mic its own" sends the mode and shows it once the server answers: a profile button and a line on each chosen mic, none on the free slot, a profile menu per mic in Settings, the Speech detection note naming the room\'s settings; ← sends the other mode',
+      t.check('UI-PROF-01', 'Settings › Microphones: the same settings for all mics at first (no profile button or line on the mics\' rows); "Each mic its own" sends the mode and shows it only once the server answers (until then the tiles and rows stay as they were): a profile button and a line on each chosen mic, none on the free slot, a profile menu per mic in Settings, the Speech detection note naming the room\'s settings; ← sends the other mode',
         atFirst.sections.slice(0, 3).join() === 'Theme,Microphones,Profiles' && atFirst.modes.join() === 'shared=true,perMic=false' && atFirst.buttons.length === 0 && atFirst.lines.length === 0 && atFirst.assignHidden
-          && modeSent.join() === 'perMic' && beforeAnswer.buttons.length === 0
+          && modeSent.join() === 'perMic' && beforeAnswer.buttons.length === 0 && beforeAnswer.modes.join() === 'shared=true,perMic=false'
           && perMic.modes.join() === 'shared=false,perMic=true' && perMic.buttons.length === 2 && perMic.lines.length === 2 && perMic.fields.map((f) => (f.free ? 'free' : f.own ? 'own' : '-')).join() === 'own,own,free'
           && perMic.lines.every((l) => l.text === 'Room\'s settings · Fake model') && perMic.assign.length === 2 && perMic.assign.every((a) => a.value === '' && a.options.join() === 'Room\'s settings') && /room's settings/i.test(perMic.speechNote)
           && arrowSent.join() === 'shared' && arrowFocus === 'shared',
-        `sections ${atFirst.sections.join(' / ')}; at first ${atFirst.modes.join(' ')}, ${atFirst.buttons.length} buttons; sent ${modeSent.join() || 'nothing'}, before the answer ${beforeAnswer.buttons.length} buttons; then ${perMic.modes.join(' ')}, rows ${perMic.fields.map((f) => (f.free ? 'free' : f.own ? 'own' : '-')).join(' ')}, lines ${perMic.lines.map((l) => l.text).join(' | ')}, Settings rows ${perMic.assign.length}; ← sent ${arrowSent.join() || 'nothing'} (focus ${arrowFocus})`);
+        `sections ${atFirst.sections.join(' / ')}; at first ${atFirst.modes.join(' ')}, ${atFirst.buttons.length} buttons; sent ${modeSent.join() || 'nothing'}, before the answer ${beforeAnswer.buttons.length} buttons and ${beforeAnswer.modes.join(' ')}; then ${perMic.modes.join(' ')}, rows ${perMic.fields.map((f) => (f.free ? 'free' : f.own ? 'own' : '-')).join(' ')}, lines ${perMic.lines.map((l) => l.text).join(' | ')}, Settings rows ${perMic.assign.length}; ← sent ${arrowSent.join() || 'nothing'} (focus ${arrowFocus})`);
 
       // A new profile: from the room's values; a refused name stays on the form; the same name in other letters is caught here.
       await clickSel('#newProfile');
       await sleep(200);
       const fresh = await view();
       const nameFocused = await p(`document.activeElement === document.querySelector('.pf-name input')`);
+      from = mark();
       await submit();
       await sleep(150);
       const blank = await view();
+      const blankSent = desk.received.length - from;
       await typeName('  Ana  ');
       await slide('silenceMs', 1500);
       from = mark();
@@ -947,10 +957,10 @@ app.whenReady().then(async () => {
       const c0 = created[0] ?? {};
       t.check('UI-PROF-02', 'a new profile: an empty list says how to make one; the form starts from the room\'s settings (pause 0.9 s) with the room\'s model and the name focused; no name is not sent; Save sends createProfile with the name tidied, the four values and model null; a name the server refuses shows its message on the form, which stays; the same name in other letters (ANĂ) is caught before sending; once done the form closes and the focus goes back to New profile',
         /No profiles yet/.test(atFirst.empty) && fresh.form?.title === 'New profile' && fresh.form?.values.silenceMs === 900 && fresh.form?.values.vadThreshold === 0.45 && fresh.form?.model === '' && nameFocused && fresh.newHidden
-          && blank.form?.error === 'A profile needs a name.' && created.length === 1 && c0.name === 'Ana' && JSON.stringify(c0.tuning) === JSON.stringify({ vadThreshold: 0.45, silenceMs: 1500, minSpeechMs: 250, maxSegmentSec: 20 }) && c0.model === null && typeof c0.ref === 'string'
+          && blank.form?.error === 'A profile needs a name.' && blankSent === 0 && created.length === 1 && c0.name === 'Ana' && JSON.stringify(c0.tuning) === JSON.stringify({ vadThreshold: 0.45, silenceMs: 1500, minSpeechMs: 250, maxSegmentSec: 20 }) && c0.model === null && typeof c0.ref === 'string'
           && waiting.form?.saveDisabled && refused.form?.error === 'A profile named "Ana" is already saved. Pick another name.' && !refused.form?.saveDisabled
           && /already saved/.test(sameName.form?.error ?? '') && sameSent === 0 && second.length === 1 && saved.form === null && saved.focus === 'newProfile' && saved.cards.map((c) => c.name).join() === 'Ana,Bogdan',
-        `empty: "${atFirst.empty.slice(0, 40)}…"; the form "${fresh.form?.title}" at pause ${fresh.form?.values.silenceMs} ms, model "${fresh.form?.model}", name focused ${nameFocused}; no name: "${blank.form?.error}"; sent ${JSON.stringify(c0)}; refused: "${refused.form?.error}"; ANĂ: "${sameName.form?.error}" (${sameSent} sent); after done: form ${saved.form ? 'open' : 'closed'}, focus ${saved.focus}, cards ${saved.cards.map((c) => c.name).join(', ')}`);
+        `empty: "${atFirst.empty.slice(0, 40)}…"; the form "${fresh.form?.title}" at pause ${fresh.form?.values.silenceMs} ms, model "${fresh.form?.model}", name focused ${nameFocused}; no name: "${blank.form?.error}" (${blankSent} sent); sent ${JSON.stringify(c0)}; refused: "${refused.form?.error}"; ANĂ: "${sameName.form?.error}" (${sameSent} sent); after done: form ${saved.form ? 'open' : 'closed'}, focus ${saved.focus}, cards ${saved.cards.map((c) => c.name).join(', ')}`);
 
       // The cards, and editing one: renamed, its model set to one not downloaded (the download starts once it is saved).
       desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, 'a', null, null], profiles: [profile('a', 'Ana', { silenceMs: 1500 }), profile('b', 'Bogdan', {}, 'cloudy')] });
@@ -974,10 +984,10 @@ app.whenReady().then(async () => {
       const afterEdit = await view();
       const u0 = updated[0] ?? {};
       t.check('UI-PROF-03', 'the cards: each profile\'s name, the mics that use it (Ana on Mic 2), its four settings and its model (the room\'s, or its own, the cloud one marked); Edit opens the form in place with its values; renamed and given a model not downloaded, the form says saving starts the download; Save sends updateProfile with its id, and the download (install, select false: the room\'s model stays) only once the server has saved it',
-        cards.cards.length === 2 && cards.cards[0].used === '2' && cards.cards[1].used === '' && cards.cards[0].sum === 'Threshold 0.45 · pause 1.5 s · ignore under 250 ms · longest 20 s' && cards.cards[0].model === 'Model: the room\'s (Fake model)' && cards.cards[1].model === 'Model: Cloud model'
+        cards.cards.length === 2 && cards.cards[0].used === '2' && cards.cards[1].used === '' && cards.cards[0].sum === 'Threshold 0.45 · pause 1.5 s · ignore under 250 ms · longest 20 s' && cards.cards[0].model === 'Model: the room\'s (Fake model)' && cards.cards[1].model === 'Model: Cloud model' && cards.cards[1].modelCloud && !cards.cards[0].modelCloud
           && editing.form?.title === 'Edit Ana' && editing.form?.name === 'Ana' && editing.form?.values.silenceMs === 1500 && editing.cards.length === 1 && /saving the profile starts the download \(1 GB\)/.test(picked.form?.modelNote ?? '')
           && u0.id === 'a' && u0.name === 'Ana Pop' && u0.model === 'fake-2' && u0.tuning?.silenceMs === 1500 && installEarly === 0 && installs.length === 1 && installs[0].id === 'fake-2' && installs[0].select === false && afterEdit.form === null,
-        `cards ${cards.cards.map((c) => `${c.name} [${c.used}] "${c.sum}" "${c.model}"`).join('; ')}; editing "${editing.form?.title}" (${editing.form?.name}, ${editing.form?.values.silenceMs} ms), note "${picked.form?.modelNote}"; sent ${JSON.stringify(u0)}; install before the answer ${installEarly}, after ${JSON.stringify(installs)}`);
+        `cards ${cards.cards.map((c) => `${c.name} [${c.used}] "${c.sum}" "${c.model}"${c.modelCloud ? ' (marked)' : ''}`).join('; ')}; editing "${editing.form?.title}" (${editing.form?.name}, ${editing.form?.values.silenceMs} ms), note "${picked.form?.modelNote}"; sent ${JSON.stringify(u0)}; install before the answer ${installEarly}, after ${JSON.stringify(installs)}`);
 
       // Delete asks on the card (never a browser dialog), Keep sends nothing.
       from = mark();
@@ -992,11 +1002,26 @@ app.whenReady().then(async () => {
       await clickSel('.profile[data-id="a"] [data-act="confirm-delete"]');
       await sleep(150);
       const deleted = sent('deleteProfile', from);
+      const goneAtOnce = await view(); // before the server answers
+      desk.send({ type: 'profileRefused', code: 'not-saved', message: 'The profiles could not be saved: the disk is full', ref: deleted[0]?.ref });
+      await sleep(150);
+      const back = await view();
+      await clickSel('.profile[data-id="a"] [data-act="delete"]');
+      await clickSel('.profile[data-id="a"] [data-act="confirm-delete"]');
+      await sleep(150);
+      const again = sent('deleteProfile', from);
+      desk.send({ type: 'profileDone', action: 'delete', id: 'a', ref: again[1]?.ref });
+      desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, null, null, null], profiles: [profile('b', 'Bogdan', {}, 'cloudy')] });
+      await sleep(200);
+      const done = await view();
       const dialogs = await p('window.__confirmed.length');
-      t.check('UI-PROF-04', 'Delete asks on the card itself, as an alert naming the mics that go back to the room\'s settings ("Mic 2 goes back"), with Delete profile focused and Keep; Keep sends nothing; Delete profile sends deleteProfile; no browser dialog',
+      t.check('UI-PROF-04', 'Delete asks on the card itself, as an alert naming the mics that go back to the room\'s settings ("Mic 2 goes back"), with Delete profile focused and Keep; Keep sends nothing; Delete profile sends deleteProfile and the card goes at once, the focus on the next card\'s Edit; refused (not saved), the card comes back saying why; done, it stays gone; no browser dialog',
         asking.cards[0].ask === 'Delete Ana? Mic 2 goes back to the room\'s settings.' && asking.cards[0].askRole === 'alert' && asking.cards[0].acts.join() === 'confirm-delete,keep' && asking.focus === 'confirm-delete'
-          && kept.cards[0].ask === '' && keptSent === 0 && deleted.length === 1 && deleted[0].id === 'a' && dialogs === 0,
-        `"${asking.cards[0].ask}" (${asking.cards[0].askRole}; ${asking.cards[0].acts.join(' / ')}, focus ${asking.focus}); Keep: ${keptSent} sent; Delete profile: ${JSON.stringify(deleted)}; dialogs ${dialogs}`);
+          && kept.cards[0].ask === '' && keptSent === 0 && deleted.length === 1 && deleted[0].id === 'a'
+          && goneAtOnce.cards.map((c) => c.id).join() === 'b' && goneAtOnce.focus === 'edit' && goneAtOnce.focusCard === 'b'
+          && back.cards.map((c) => c.id).join() === 'a,b' && back.cards[0].ask === 'Not deleted: The profiles could not be saved: the disk is full' && back.cards[0].askRole === 'alert' && back.cards[0].acts.join() === 'edit,delete'
+          && again.length === 2 && done.cards.map((c) => c.id).join() === 'b' && dialogs === 0,
+        `"${asking.cards[0].ask}" (${asking.cards[0].askRole}; ${asking.cards[0].acts.join(' / ')}, focus ${asking.focus}); Keep: ${keptSent} sent; Delete profile: ${JSON.stringify(deleted)}, cards before the answer ${goneAtOnce.cards.map((c) => c.name).join(', ')}, focus ${goneAtOnce.focus} on ${goneAtOnce.focusCard}; refused: cards ${back.cards.map((c) => c.name).join(', ')}, "${back.cards[0]?.ask}"; done: ${done.cards.map((c) => c.name).join(', ')}; dialogs ${dialogs}`);
 
       // A mic's menu in the main window: the room's settings and every profile, the one in use ticked; keys; a new profile for that mic.
       await p(`document.getElementById('settingsClose').click()`);
@@ -1009,9 +1034,7 @@ app.whenReady().then(async () => {
       await keyFocused('ArrowDown');
       const moved = await view();
       from = mark();
-      await keyFocused('Enter');
-      await p(`document.activeElement.click()`).catch(() => {}); // Enter on a focused button presses it in a browser; a synthetic key does not
-      await sleep(150);
+      await realKey('Enter');
       const chose = sent('assign', from);
       const closed = await view();
       await clickSel('.mic-prof[data-for-mic="1"]');
@@ -1025,9 +1048,39 @@ app.whenReady().then(async () => {
       await p(`document.querySelector('.transcript').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
       await sleep(100);
       const outside = await view();
-      const quiet = desk.received.length - from;
+      // The other keys: End, Home, ↑ (round to the last), and Tab, which leaves the menu closed to the browser's next stop.
       await clickSel('.mic-prof[data-for-mic="1"]');
       await sleep(100);
+      await keyFocused('End');
+      const atEnd = await view();
+      await keyFocused('Home');
+      const atHome = await view();
+      await keyFocused('ArrowUp');
+      const roundUp = await view();
+      await keyFocused('Tab');
+      await sleep(100);
+      const tabbed = await view();
+      const quiet = desk.received.length - from;
+      // Edit Ana Pop… opens Settings on Ana Pop's form; All profiles… opens Settings at Profiles, no form.
+      await clickSel('.mic-prof[data-for-mic="1"]');
+      await sleep(100);
+      await clickSel('.mic-menu [data-act="edit"]');
+      await sleep(250);
+      const editFromMenu = await view();
+      await clickSel('.profile-form [data-act="cancel"]');
+      await p(`document.getElementById('settingsClose').click()`);
+      await sleep(150);
+      await clickSel('.mic-prof[data-for-mic="1"]');
+      await sleep(100);
+      await clickSel('.mic-menu [data-act="all"]');
+      await sleep(250);
+      const allFromMenu = await view();
+      const profilesInView = await p(`(() => { const r = document.querySelector('.sec-profiles').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; })()`);
+      await p(`document.getElementById('settingsClose').click()`);
+      await sleep(150);
+      await clickSel('.mic-prof[data-for-mic="1"]');
+      await sleep(100);
+      await sleep(400); // capturePage gives the last frame painted, which can be from before the last steps
       await shot('profiles-menu', pw);
       await clickSel('.mic-menu [data-act="new"]');
       await sleep(250);
@@ -1040,13 +1093,16 @@ app.whenReady().then(async () => {
       desk.send({ type: 'profileDone', action: 'create', id: 'c', ref: made[0]?.ref });
       await sleep(200);
       const given = sent('assign', from);
-      t.check('UI-PROF-05', 'each mic\'s button on its row: its profile\'s initials (AP) or a sliders mark for the room\'s settings; it opens a menu (role menu) of the room\'s settings and every profile, the one in use ticked and focused, then Calibrate Mic 2…, New profile for Mic 2…, Edit Ana Pop… and All profiles…; ↓ and Enter give Mic 2 Bogdan (assign) and close it, the focus back on the button; Esc and a press outside close it sending nothing; New profile for Mic 2… opens Settings on a form for Mic 2, and the new profile is given to Mic 2 once saved',
+      t.check('UI-PROF-05', 'each mic\'s button on its row: its profile\'s initials (AP) or a sliders mark for the room\'s settings; it opens a menu (role menu) of the room\'s settings and every profile (menuitemradio), the one in use ticked and focused, then Calibrate Mic 2…, New profile for Mic 2…, Edit Ana Pop… and All profiles… (menuitem); ↓ and a real Enter give Mic 2 Bogdan (assign) and close it, the focus back on the button; End, Home and ↑ (round to the last) move the focus; Tab, Esc and a press outside close it sending nothing; Edit Ana Pop… opens Settings on her form, All profiles… at Profiles with no form; New profile for Mic 2… opens Settings on a form for Mic 2, and the new profile is given to Mic 2 once saved',
         rows.buttons.map((b) => b.text).join() === ',AP' && rows.buttons[1].own && rows.buttons[1].label === 'Mic 2\'s profile: Ana Pop' && rows.buttons[0].label === 'Mic 1\'s profile: room\'s settings'
           && opened.menu?.role === 'menu' && opened.menu?.items.join('|') === 'Room\'s settings|*Ana Pop|Bogdan|Calibrate Mic 2…|New profile for Mic 2…|Edit Ana Pop…|All profiles…' && opened.focusText === 'Ana Pop' && opened.expanded[1] === 'true'
+          && opened.menu?.itemRoles.join() === 'menuitemradio,menuitemradio,menuitemradio,menuitem,menuitem,menuitem,menuitem'
           && moved.focusText === 'Bogdan' && chose.length === 1 && chose[0].mic === 1 && chose[0].profile === 'b' && closed.menu === null && closed.focus === '1' && closed.expanded[1] === 'false'
+          && atEnd.focusText === 'All profiles…' && atHome.focusText === 'Room\'s settings' && roundUp.focusText === 'All profiles…' && tabbed.menu === null && tabbed.expanded[1] === 'false'
           && escaped.menu === null && outside.menu === null && quiet === 0
+          && editFromMenu.settingsOpen && editFromMenu.form?.title === 'Edit Ana Pop' && allFromMenu.settingsOpen && allFromMenu.form === null && profilesInView
           && forMic.settingsOpen && forMic.form?.title === 'New profile for Mic 2' && made.length === 1 && given.length === 1 && given[0].mic === 1 && given[0].profile === 'c',
-        `buttons ${rows.buttons.map((b) => b.text || '(sliders)').join(', ')}; menu ${opened.menu?.role}: ${opened.menu?.items.join(' | ')} (focus ${opened.focusText}); ↓ ${moved.focusText}; Enter sent ${JSON.stringify(chose)}, menu ${closed.menu ? 'open' : 'closed'}, focus ${closed.focus}; Esc ${escaped.menu ? 'open' : 'closed'}, outside ${outside.menu ? 'open' : 'closed'}, ${quiet} sent; for Mic 2: "${forMic.form?.title}", then ${JSON.stringify(given)}`);
+        `buttons ${rows.buttons.map((b) => b.text || '(sliders)').join(', ')}; menu ${opened.menu?.role}: ${opened.menu?.items.join(' | ')} (${opened.menu?.itemRoles.join(' ')}; focus ${opened.focusText}); ↓ ${moved.focusText}; Enter sent ${JSON.stringify(chose)}, menu ${closed.menu ? 'open' : 'closed'}, focus ${closed.focus}; End ${atEnd.focusText}, Home ${atHome.focusText}, ↑ ${roundUp.focusText}; Tab ${tabbed.menu ? 'open' : 'closed'}, Esc ${escaped.menu ? 'open' : 'closed'}, outside ${outside.menu ? 'open' : 'closed'}, ${quiet} sent; Edit…: "${editFromMenu.form?.title}"; All profiles…: Settings ${allFromMenu.settingsOpen ? 'open' : 'closed'}, form ${allFromMenu.form ? 'open' : 'none'}, Profiles ${profilesInView ? 'in view' : 'not in view'}; for Mic 2: "${forMic.form?.title}", then ${JSON.stringify(given)}`);
 
       // Each mic's line: its profile, its model and the model's state; the memory warning; a mic on the cloud model alone.
       await p(`document.getElementById('settingsClose').click()`);
@@ -1058,17 +1114,187 @@ app.whenReady().then(async () => {
       await p(`document.getElementById('openSettings').click()`);
       await sleep(200);
       const inSettings = await view();
+      await sleep(400); // capturePage gives the last frame painted, which can be from before the last steps
       await shot('profiles-settings', pw);
       await p(`document.getElementById('settingsClose').click()`);
       desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, 'b', null, null], profiles: [profile('a', 'Ana Pop', { silenceMs: 1500 }, 'fake-2'), profile('b', 'Bogdan', {}, 'cloudy')] });
       desk.send(micModels([ready('fake'), ready('cloudy'), ready('fake'), ready('fake')]));
       await sleep(250);
       const onCloud = await view();
-      t.check('UI-PROF-06', 'each mic\'s line says its profile and model, and the model\'s state while it is not ready (Mic 2: Ana Pop · Second model · loading…, Mic 1: Room\'s settings · Fake model), in the main window and in Settings › Microphones; the memory warning shows under the mics and in Settings; a mic whose profile uses the cloud model: its line marked, and the footer says that Mic 2 alone sends its speech to the internet',
+      // The other states of a mic's model: not downloaded, its download's progress (written into the same line), could not start.
+      const failed = (id, message) => ({ state: 'error', message, model: id, device: null, fallback: null });
+      const lineState = () => p(`(() => { const l = document.querySelectorAll('#mics .mic-profile')[1]; const s = document.querySelectorAll('#micAssign .assign-line')[1]; const was = l.__same === true; l.__same = true; return { text: l.textContent, pending: l.classList.contains('pending'), same: was, settings: s?.textContent ?? '' }; })()`);
+      desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, 'a', null, null], profiles: [profile('a', 'Ana Pop', { silenceMs: 1500 }, 'fake-2'), profile('b', 'Bogdan', {}, 'cloudy')] });
+      desk.send(micModels([ready('fake'), failed('fake-2', 'Second model is not downloaded yet'), ready('fake'), ready('fake')]));
+      await sleep(250);
+      const notDownloaded = await lineState();
+      desk.send({ type: 'progress', id: 'fake-2', progress: 0.42 });
+      await sleep(150);
+      const downloading = await lineState();
+      desk.send({ type: 'progress', id: 'fake-2', progress: 0.875 });
+      await sleep(150);
+      const further = await lineState();
+      desk.send(modelsMsg); // the download stopped: no progress
+      desk.send(micModels([ready('fake'), failed('fake-2', 'Second model could not start: not enough memory'), ready('fake'), ready('fake')]));
+      await sleep(250);
+      const couldNot = await lineState();
+      t.check('UI-PROF-06', 'each mic\'s line says its profile and model, and the model\'s state while it is not ready (Mic 2: Ana Pop · Second model · loading…, Mic 1: Room\'s settings · Fake model), in the main window and in Settings › Microphones: not downloaded, downloading 42% then 87% (the progress written into the same line), could not start; the memory warning shows under the mics and in Settings; a mic whose profile uses the cloud model: its line marked, and the footer says that Mic 2 alone sends its speech to the internet',
         loading.lines.map((l) => l.text).join('|') === 'Room\'s settings · Fake model|Ana Pop · Second model · loading…' && loading.micWarning === warning
           && inSettings.assign.map((a) => a.line).join('|') === 'Room\'s settings · Fake model|Ana Pop · Second model · loading…' && inSettings.assign[1].value === 'a' && inSettings.modelWarning === warning
-          && onCloud.lines[1]?.cloud && !onCloud.lines[0]?.cloud && onCloud.micWarning === '' && onCloud.privacyCloud && /^Mic 2 sends its speech to the internet \(Cloud model\)/.test(onCloud.privacy),
-        `lines ${loading.lines.map((l) => l.text).join(' | ')}; warning ${loading.micWarning ? 'shown' : 'none'}; Settings ${inSettings.assign.map((a) => a.line).join(' | ')}, warning ${inSettings.modelWarning ? 'shown' : 'none'}; on the cloud: ${onCloud.lines.map((l) => `${l.text}${l.cloud ? ' (cloud)' : ''}`).join(' | ')}; footer "${onCloud.privacy}"`);
+          && onCloud.lines[1]?.cloud && !onCloud.lines[0]?.cloud && onCloud.micWarning === '' && onCloud.privacyCloud && /^Mic 2 sends its speech to the internet \(Cloud model\)/.test(onCloud.privacy)
+          && notDownloaded.text === 'Ana Pop · Second model · not downloaded' && notDownloaded.pending && notDownloaded.settings === notDownloaded.text
+          && downloading.text === 'Ana Pop · Second model · downloading 42%' && downloading.same && downloading.settings === downloading.text && further.text === 'Ana Pop · Second model · downloading 87%' && further.same
+          && couldNot.text === 'Ana Pop · Second model · could not start' && couldNot.pending,
+        `lines ${loading.lines.map((l) => l.text).join(' | ')}; warning ${loading.micWarning ? 'shown' : 'none'}; Settings ${inSettings.assign.map((a) => a.line).join(' | ')}, warning ${inSettings.modelWarning ? 'shown' : 'none'}; on the cloud: ${onCloud.lines.map((l) => `${l.text}${l.cloud ? ' (cloud)' : ''}`).join(' | ')}; footer "${onCloud.privacy}"; then "${notDownloaded.text}", "${downloading.text}" (${downloading.same ? 'same line' : 'a new line'}; Settings "${downloading.settings}"), "${further.text}", "${couldNot.text}"`);
+
+      // ---- what has the focus keeps it while the server speaks ----
+      const anaPop = profile('a', 'Ana Pop', { silenceMs: 1500 }, 'fake-2');
+      const settingsWith = (bName, assign: (string | null)[] = [null, 'a', null, null], mode = 'perMic') => ({ type: 'micSettings', mode, assign, profiles: [anaPop, profile('b', bName, {}, 'cloudy')] });
+      const focusMark = () => p(`(() => { document.activeElement.__kept = true; return true; })()`);
+      const focusKept = () => p(`(() => { const a = document.activeElement; return { kept: a?.__kept === true, tag: a?.tagName ?? '', value: a?.value ?? '', caret: a?.selectionStart ?? null, text: a?.textContent ?? '' }; })()`);
+      const focusRow = () => p(`(() => { const a = document.activeElement; const f = a?.closest('#mics .field'); return { tag: a?.tagName ?? '', row: f ? [...f.parentElement.children].indexOf(f) : -1 }; })()`);
+      // A model loads, the models list comes again, another window renames Bogdan (and gives Mic 2 a profile).
+      const chatter = (bName, assign?: (string | null)[]) => {
+        desk.send(micModels([ready('fake'), ready('fake-2'), ready('fake'), ready('fake')]));
+        desk.send(modelsMsg);
+        desk.send(settingsWith(bName, assign));
+      };
+      await p(`document.getElementById('openSettings').click()`);
+      await sleep(200);
+      await clickSel('#newProfile');
+      await sleep(200);
+      await typeName('Dana');
+      await p(`(() => { const i = document.querySelector('.pf-name input'); i.focus(); i.setSelectionRange(2, 2); })()`);
+      await focusMark();
+      chatter('Bogdan B');
+      await sleep(300);
+      const inName = await focusKept();
+      const cardsMeanwhile = (await view()).cards.map((c) => c.name).join();
+      await p(`(() => { const s = document.querySelector('.profile-form select[name="model"]'); s.focus(); s.value = 'fake-2'; s.dispatchEvent(new Event('change')); })()`);
+      await focusMark();
+      desk.send({ type: 'progress', id: 'fake-2', progress: 0.5 });
+      await sleep(200);
+      const inModel = await focusKept();
+      const modelOption = await p(`document.querySelector('.profile-form select[name="model"]').selectedOptions[0]?.text ?? ''`);
+      desk.send(modelsMsg); // the download stopped: no progress
+      await clickSel('.profile-form [data-act="cancel"]');
+      await p(`document.querySelector('#micAssign .assign-row:nth-child(2) select').focus()`);
+      await focusMark();
+      chatter('Bogdan C');
+      await sleep(300);
+      const inAssign = await focusKept();
+      const assignChoices = (await view()).assign[1]?.options.join('|');
+      await p(`document.getElementById('settingsClose').click()`);
+      await sleep(150);
+      await p(`document.querySelector('.mic-prof[data-for-mic="1"]').focus()`);
+      await focusMark();
+      chatter('Bogdan D', [null, 'b', null, null]);
+      await sleep(300);
+      const onButton = await focusKept();
+      await clickSel('.mic-prof[data-for-mic="1"]'); // the focus on the ticked item, Bogdan D
+      await sleep(100);
+      chatter('Bogdan E', [null, 'b', null, null]);
+      await sleep(300);
+      const inMenu = { ...(await focusKept()), items: (await view()).menu?.items.join('|') ?? '' };
+      await keyFocused('Escape');
+      await sleep(100);
+      // Drawn again: the same settings for all mics (no buttons), then each its own again; the focus stays on Mic 2's row.
+      await p(`document.querySelector('.mic-prof[data-for-mic="1"]').focus()`);
+      desk.send(settingsWith('Bogdan E', [null, 'b', null, null], 'shared'));
+      await sleep(250);
+      const redrawn = await focusRow();
+      desk.send(settingsWith('Bogdan E', [null, 'b', null, null]));
+      await sleep(250);
+      const redrawnBack = await focusRow();
+      t.check('UI-PROF-09', 'what has the focus keeps it while the server speaks (a model loads, the models list comes again, another window renames Bogdan or gives Mic 2 a profile): the open form\'s name with its text and caret (the cards meanwhile renamed), its model menu while a download\'s progress comes in (its words updated), Mic 2\'s menu in Settings › Microphones (its choices renamed), Mic 2\'s button in the main window (its initials updated), the item of an open mic menu (renamed, the menu still open); the mic rows drawn again for the mode, the focus stays on Mic 2\'s row',
+        inName.kept && inName.value === 'Dana' && inName.caret === 2 && cardsMeanwhile === 'Ana Pop,Bogdan B'
+          && inModel.kept && modelOption === 'Second model (downloading 50%)'
+          && inAssign.kept && assignChoices === 'Room\'s settings|Ana Pop|Bogdan C'
+          && onButton.kept && onButton.text === 'BD'
+          && inMenu.text === 'Bogdan E' && inMenu.items === 'Room\'s settings|Ana Pop|*Bogdan E|Calibrate Mic 2…|New profile for Mic 2…|Edit Bogdan E…|All profiles…'
+          && redrawn.tag === 'SELECT' && redrawn.row === 1 && redrawnBack.tag === 'SELECT' && redrawnBack.row === 1,
+        `name: ${inName.kept ? 'kept' : `lost (on ${inName.tag})`}, "${inName.value}" caret ${inName.caret}, cards ${cardsMeanwhile}; model menu ${inModel.kept ? 'kept' : `lost (on ${inModel.tag})`}, "${modelOption}"; Settings menu ${inAssign.kept ? 'kept' : `lost (on ${inAssign.tag})`}, ${assignChoices}; button ${onButton.kept ? 'kept' : `lost (on ${onButton.tag})`}, "${onButton.text}"; menu item "${inMenu.text}", menu ${inMenu.items || 'closed'}; drawn again: ${redrawn.tag} on row ${redrawn.row}, back: ${redrawnBack.tag} on row ${redrawnBack.row}`);
+
+      // ---- Settings › Microphones gives a mic a profile; renames; a new profile with a model not downloaded ----
+      desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, null, null, null], profiles: [profile('a', 'Ana', {}), profile('b', 'Bogdan', {}, 'cloudy')] });
+      desk.send(micModels([ready('fake'), ready('fake'), ready('fake'), ready('fake')]));
+      await p(`document.getElementById('openSettings').click()`);
+      await sleep(250);
+      const pick = (value) => p(`(() => { const s = document.querySelector('#micAssign .assign-row:nth-child(2) select'); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); })()`);
+      from = mark();
+      await pick('b');
+      await pick('');
+      await sleep(100);
+      const assigned = sent('assign', from);
+      await clickSel('.profile[data-id="a"] [data-act="edit"]');
+      await sleep(200);
+      await typeName('ANA');
+      from = mark();
+      await submit();
+      await sleep(150);
+      const renamed = sent('updateProfile', from);
+      const renaming = await view();
+      desk.send({ type: 'profileRefused', code: 'not-saved', message: 'The profiles could not be saved: the disk is full', ref: renamed[0]?.ref });
+      await sleep(150);
+      const renameRefused = await view();
+      const nameFocusedAgain = await p(`document.activeElement === document.querySelector('.pf-name input')`);
+      await typeName('bogdan');
+      from = mark();
+      await submit();
+      await sleep(150);
+      const takenRename = await view();
+      const takenSent = sent('updateProfile', from).length;
+      await clickSel('.profile-form [data-act="cancel"]');
+      await clickSel('#newProfile');
+      await sleep(200);
+      await typeName('Dana');
+      await p(`(() => { const s = document.querySelector('.profile-form select[name="model"]'); s.value = 'fake-2'; s.dispatchEvent(new Event('change')); })()`);
+      await sleep(100);
+      const newWithModel = await view();
+      from = mark();
+      await submit();
+      await sleep(150);
+      const createdDana = sent('createProfile', from);
+      const installBefore = sent('install', from).length;
+      desk.send({ type: 'profileDone', action: 'create', id: 'd', ref: createdDana[0]?.ref });
+      await sleep(200);
+      const installAfter = sent('install', from);
+      const assignAfter = sent('assign', from).length;
+      const afterDana = await view();
+      t.check('UI-PROF-10', 'Settings › Microphones: Mic 2\'s menu sends assign (Bogdan, then the room\'s settings: null); Ana renamed ANA (the same name in other letters, her own) is sent; refused (not saved), the message stays on her form with Save usable again and the name focused; renamed to another\'s name in other letters (bogdan), caught before sending; a new profile Dana with a model not downloaded says saving starts the download, sends createProfile with that model, and the download (install, select false) only once saved, no mic given',
+        assigned.map((m) => `${m.mic}:${m.profile}`).join() === '1:b,1:null'
+          && renamed.length === 1 && renamed[0].id === 'a' && renamed[0].name === 'ANA' && renaming.form?.error === '' && renaming.form?.saveDisabled
+          && renameRefused.form?.title === 'Edit Ana' && renameRefused.form?.error === 'The profiles could not be saved: the disk is full' && !renameRefused.form?.saveDisabled && nameFocusedAgain
+          && /already saved/.test(takenRename.form?.error ?? '') && takenSent === 0
+          && /saving the profile starts the download \(1 GB\)/.test(newWithModel.form?.modelNote ?? '') && createdDana.length === 1 && createdDana[0].name === 'Dana' && createdDana[0].model === 'fake-2'
+          && installBefore === 0 && installAfter.length === 1 && installAfter[0].id === 'fake-2' && installAfter[0].select === false && assignAfter === 0 && afterDana.form === null,
+        `Settings menu sent ${assigned.map((m) => `${m.mic}:${m.profile}`).join(', ')}; ANA sent ${JSON.stringify(renamed.map((m) => ({ id: m.id, name: m.name })))}, error "${renaming.form?.error}"; refused: "${renameRefused.form?.error}", Save ${renameRefused.form?.saveDisabled ? 'disabled' : 'usable'}, name ${nameFocusedAgain ? 'focused' : 'not focused'}; bogdan: "${takenRename.form?.error}" (${takenSent} sent); Dana: note "${newWithModel.form?.modelNote}", sent ${JSON.stringify(createdDana.map((m) => ({ name: m.name, model: m.model })))}, install before ${installBefore}, after ${JSON.stringify(installAfter)}, assign ${assignAfter}`);
+
+      // ---- the footer with each mic its own ----
+      await p(`document.getElementById('settingsClose').click()`);
+      const footer = async (assign: (string | null)[], mics, active = 'fake') => {
+        desk.send({ ...modelsMsg, active });
+        desk.send({ type: 'micSettings', mode: 'perMic', assign, profiles: [profile('a', 'Ana', {}), profile('b', 'Bogdan', {}, 'cloudy')] });
+        desk.send(micModels(mics));
+        await sleep(250);
+        const v = await view();
+        return { text: v.privacy, cloud: v.privacyCloud };
+      };
+      const allLocal = await footer([null, null, null, null], [ready('fake'), ready('fake'), ready('fake'), ready('fake')]);
+      const everyMic = await footer(['b', 'b', null, null], [ready('cloudy'), ready('cloudy'), ready('fake'), ready('fake')]);
+      const roomCloud = await footer([null, null, null, null], [ready('cloudy'), ready('cloudy'), ready('cloudy'), ready('cloudy')], 'cloudy');
+      const oneLocal = await footer(['a', null, null, null], [ready('fake'), ready('cloudy'), ready('cloudy'), ready('cloudy')], 'cloudy');
+      t.check('UI-PROF-11', 'the footer with each mic its own: every mic on a local model, the local note; both mics on a profile with the cloud model while the room\'s is local, "Every mic sends its speech to the internet (Cloud model) for transcription." with no word of other mics; the room\'s model the cloud one, the room\'s wording; Mic 1 on a local profile under a cloud room, Mic 2 alone sends, the other mics stay',
+        /No audio leaves/.test(allLocal.text) && !allLocal.cloud
+          && everyMic.text === 'Every mic sends its speech to the internet (Cloud model) for transcription.' && everyMic.cloud
+          && roomCloud.text === 'Cloud model sends the speech to the internet for transcription. The other models run on this computer.' && roomCloud.cloud
+          && oneLocal.text === 'Mic 2 sends its speech to the internet (Cloud model) for transcription. The other mics stay on this computer.' && oneLocal.cloud,
+        `all local: "${allLocal.text}"; every mic on Bogdan: "${everyMic.text}"; the room's cloud: "${roomCloud.text}"; Mic 1 on Ana: "${oneLocal.text}"`);
+      // Back to how UI-PROF-06 left it, for the layout below.
+      desk.send(modelsMsg);
+      desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, 'b', null, null], profiles: [profile('a', 'Ana Pop', { silenceMs: 1500 }, 'fake-2'), profile('b', 'Bogdan', {}, 'cloudy')] });
+      desk.send(micModels([ready('fake'), ready('cloudy'), ready('fake'), ready('fake')]));
+      await sleep(250);
 
       // The button takes the 40 px the design left after the menu: nothing else moves, also at phone width.
       const layoutOwn = { start: await box('#toggle'), settings: await box('#openSettings'), select: await box('#mics .field select'), free: await box('#mics .field.free select'), button: await box('.mic-prof[data-for-mic="0"]') };
@@ -1106,7 +1332,7 @@ app.whenReady().then(async () => {
       const calCards = await p(`[...document.querySelectorAll('#profileList .profile')].map((c) => c.querySelector('.profile-cal')?.textContent ?? '')`);
       const day = await p(`new Date('2026-12-20T10:00:00.000Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })`);
       const openedUrls = await p('window.__opened');
-      t.check('UI-PROF-09', 'calibrating from the main page: Mic 2\'s menu has Calibrate Mic 2… after the profiles, which closes the menu and opens /?calibrate&mic=2 in the calibration window; Settings › Profiles has Calibrate a person…, which brings that window to the front while it is open (a calibration there is not lost) and once it is closed opens /?calibrate; a profile saved by a calibration says on its card when, and on which mic ("Calibrated <date> on Mic 2"), with ", edited since" once changed by hand; one made by hand says nothing of it',
+      t.check('UI-PROF-12', 'calibrating from the main page: Mic 2\'s menu has Calibrate Mic 2… after the profiles, which closes the menu and opens /?calibrate&mic=2 in the calibration window; Settings › Profiles has Calibrate a person…, which brings that window to the front while it is open (a calibration there is not lost) and once it is closed opens /?calibrate; a profile saved by a calibration says on its card when, and on which mic ("Calibrated <date> on Mic 2"), with ", edited since" once changed by hand; one made by hand says nothing of it',
         calMenu.menu?.items.join('|') === 'Room\'s settings|Ana Pop|*Bogdan|Calibrate Mic 2…|New profile for Mic 2…|Edit Bogdan…|All profiles…' && afterItem.menu === null
           && JSON.stringify(openedUrls) === JSON.stringify([['/?calibrate&mic=2', 'calibrate', 'popup,width=1100,height=820'], ['/?calibrate', 'calibrate', 'popup,width=1100,height=820']])
           && whileOpen.opened === 1 && whileOpen.focused === 1 && personButton === 'Calibrate a person…' && calCards.join('|') === `Calibrated ${day} on Mic 2|Calibrated ${day}, edited since|`,
@@ -1142,6 +1368,8 @@ app.whenReady().then(async () => {
       await r(`document.querySelector('.mic-prof[data-for-mic="0"]').click()`);
       await r(`[...document.querySelectorAll('.mic-menu .menu-item')].find((i) => i.textContent === 'Ana').click()`);
       await until(async () => (await rowsNow())[0]?.startsWith('AN|'), 3000);
+      await sleep(300); // the models' state comes after the settings
+      const focusAfterChoice = await r(`document.activeElement?.dataset?.forMic ?? document.activeElement?.tagName ?? ''`);
       const settings1 = readJson(real.settingsFile);
       await rw.reload();
       await until(async () => (await rowsNow())[0]?.startsWith('AN|'), 8000);
@@ -1155,11 +1383,11 @@ app.whenReady().then(async () => {
       const settings2 = readJson(real.settingsFile);
       rw.destroy();
       const ana = file1?.profiles?.[0];
-      t.check('UI-PROF-08', 'the profiles end to end on a real server: Each mic its own, a new profile Ana with a 1.8 s pause from Settings, given to Mic 1 from its menu; profiles.json in the server\'s own folder has Ana (1800 ms, the room\'s model) and the settings file the mode and Mic 1\'s profile; after a reload Mic 1 still shows Ana; deleted, Mic 1 is back on the room\'s settings, in profiles.json and the settings file too',
+      t.check('UI-PROF-08', 'the profiles end to end on a real server: Each mic its own, a new profile Ana with a 1.8 s pause from Settings, given to Mic 1 from its menu (the focus back on Mic 1\'s button, and still there once the server answered); profiles.json in the server\'s own folder has Ana (1800 ms, the room\'s model) and the settings file the mode and Mic 1\'s profile; after a reload Mic 1 still shows Ana; deleted, Mic 1 is back on the room\'s settings, in profiles.json and the settings file too',
         file1?.version === 1 && file1.profiles.length === 1 && ana?.name === 'Ana' && ana?.tuning.silenceMs === 1800 && ana?.model === null
-          && settings1?.micMode === 'perMic' && settings1?.micProfiles?.[0] === ana?.id && /^AN\|Ana · /.test(afterReload[0] ?? '')
+          && settings1?.micMode === 'perMic' && settings1?.micProfiles?.[0] === ana?.id && focusAfterChoice === '0' && /^AN\|Ana · /.test(afterReload[0] ?? '')
           && /\|Room's settings · /.test(afterDelete[0] ?? '') && file2?.profiles?.length === 0 && settings2?.micProfiles?.[0] === null,
-        `profiles.json ${JSON.stringify(file1?.profiles?.map((x) => ({ name: x.name, pause: x.tuning.silenceMs, model: x.model })))}; settings ${JSON.stringify({ mode: settings1?.micMode, mic1: settings1?.micProfiles?.[0] === ana?.id ? 'Ana' : settings1?.micProfiles?.[0] })}; after the reload ${afterReload.join(' / ')}; after the delete ${afterDelete.join(' / ')}, ${file2?.profiles?.length} saved, Mic 1 ${settings2?.micProfiles?.[0]}`);
+        `profiles.json ${JSON.stringify(file1?.profiles?.map((x) => ({ name: x.name, pause: x.tuning.silenceMs, model: x.model })))}; settings ${JSON.stringify({ mode: settings1?.micMode, mic1: settings1?.micProfiles?.[0] === ana?.id ? 'Ana' : settings1?.micProfiles?.[0] })}; focus after the choice ${focusAfterChoice || 'none'}; after the reload ${afterReload.join(' / ')}; after the delete ${afterDelete.join(' / ')}, ${file2?.profiles?.length} saved, Mic 1 ${settings2?.micProfiles?.[0]}`);
     }
 
     {

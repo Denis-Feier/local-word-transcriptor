@@ -238,6 +238,7 @@ function handle(msg: ServerMessage) {
     case 'progress': {
       const m = models.find((x) => x.id === msg.id);
       if (m) m.progress = msg.progress;
+      profiles.progressed(); // a mic's line: "downloading 40%"
       render();
       break;
     }
@@ -346,6 +347,10 @@ async function refreshDevices() {
  * style.css's .mic-list puts them there.
  */
 function renderMicFields() {
+  // Drawn again (a mic plugged in or taken out, each mic its own settings or not): the focus stays on the same row's
+  // menu, or its profile button.
+  const focused = els.mics.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+  const hadFocus = focused && { row: [...els.mics.children].findIndex((f) => f.contains(focused)), button: focused.classList.contains('mic-prof') };
   const count = Math.min(maxMics, picks.length + 1);
   els.mics.replaceChildren();
   for (let mic = 0; mic < count; mic++) {
@@ -396,6 +401,10 @@ function renderMicFields() {
     els.mics.append(field);
   }
   profiles.rowsDrawn();
+  if (hadFocus) {
+    const field = els.mics.children[Math.min(hadFocus.row, els.mics.children.length - 1)];
+    ((hadFocus.button && field?.querySelector<HTMLElement>('.mic-prof')) || field?.querySelector<HTMLElement>('select'))?.focus();
+  }
 }
 
 function chooseMic(mic: number, id: string) {
@@ -1013,10 +1022,13 @@ function render() {
   const micModel = (mic: number) => models.find((m) => m.id === (profiles.modelOf(mic) ?? engine.model));
   const cloudMics = used().map((_, mic) => mic).filter((mic) => micModel(mic)?.cloud);
   const away = [...new Set(cloudMics.map((mic) => (micModel(mic) as ModelInfo).label))].join(' and ');
+  const every = cloudMics.length === used().length;
   els.privacy.textContent = !cloudMics.length ? LOCAL_NOTE
-    : cloudMics.length === used().length && (!multiMic() || active?.cloud)
+    : every && (!multiMic() || active?.cloud)
       ? `${away} sends the speech to the internet for transcription. The other models run on this computer.`
-      : `${listMics(cloudMics)} ${cloudMics.length > 1 ? 'send their' : 'sends its'} speech to the internet (${away}) for transcription. The other mics stay on this computer.`;
+      : every
+        ? `Every mic sends its speech to the internet (${away}) for transcription.`
+        : `${listMics(cloudMics)} ${cloudMics.length > 1 ? 'send their' : 'sends its'} speech to the internet (${away}) for transcription. The other mics stay on this computer.`;
   els.privacy.classList.toggle('cloud', cloudMics.length > 0);
 
   const usable = engine.state === 'ready' || engine.state === 'loading';
@@ -1073,8 +1085,8 @@ function initMain() {
       if ($('settings').hidden) settings.open();
       section.scrollIntoView({ block: 'start' });
     },
-    onChange: () => {
-      renderMicFields();
+    onChange: (rows) => {
+      if (rows) renderMicFields();
       render();
     },
     // The calibration in a window of its own, so this page and a meeting in it go on (the desktop app opens its own).

@@ -187,12 +187,14 @@ settings (Settings → **Speech detection**) and the model chosen in **Options**
   and its mics go back to the room's settings.
 - **Giving a mic a profile:** with *each mic its own*, every mic has a square button after its device menu. It opens
   the mic's menu: the room's settings, every profile, *Calibrate Mic N…* (below), and *New profile for Mic N…*, which
-  gives the new profile to that mic once it is saved. The line under the mic says which profile and model it uses, and *loading…* while that model
-  loads. Settings → Microphones has the same choice as a menu per mic.
+  gives the new profile to that mic once it is saved. The line under the mic says which profile and model it uses, and
+  *loading…* or *downloading 40%* while that model is not ready. Settings → Microphones has the same choice as a menu
+  per mic.
 - **A model per mic:** each model a profile names is loaded once, shared by the mics that use it, and unloaded when no
   mic uses it any more. With more than one model loaded the page warns that they share the computer (or may not fit
   in its memory). A profile can name a model that is not downloaded yet: saving it starts the download. If a mic's
-  profile uses ElevenLabs, the footer says that this mic's speech goes to the internet; the other mics stay local.
+  profile uses ElevenLabs, the footer says which mics send their speech to the internet (or that every mic does); the
+  other mics stay local.
 - **A profile from a calibration:** *Calibrate Mic N…* in a mic's menu, or **Calibrate a person…** in Settings →
   Profiles, opens the calibration (next section): the person reads for about 3 minutes, the app works out which
   settings hear them best, and the result is saved as a profile under a name of your choice, given to that mic at
