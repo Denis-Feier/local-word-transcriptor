@@ -59,6 +59,8 @@
           <div class="mics" id="mics"></div>
           <div class="levels" id="levels"></div>
         </div>
+        <!-- With each mic its own model: a warning when the models may not fit or keep up together (micModels). -->
+        <p class="behind mic-warning" id="micWarning" hidden></p>
       </section>
 
       <section class="panel" aria-labelledby="optionsTitle">
@@ -189,9 +191,32 @@
       </p>
     </section>
 
+    <!-- Per-mic settings (web/profiles.ts): the same settings for every mic, or each mic its own profile. -->
+    <section class="drawer-section sec-mics" aria-labelledby="secMicsTitle">
+      <h3 id="secMicsTitle">Microphones</h3>
+      <div class="mode-tiles" role="radiogroup" aria-labelledby="secMicsTitle">
+        <button type="button" class="tile" role="radio" data-mic-mode="shared" aria-checked="true">
+          <span class="tile-name">Same settings for all mics</span>
+          <span class="tile-hint">Every mic uses the room's speech settings and the model chosen in Options.</span>
+        </button>
+        <button type="button" class="tile" role="radio" data-mic-mode="perMic" aria-checked="false" tabindex="-1">
+          <span class="tile-name">Each mic its own</span>
+          <span class="tile-hint">Each mic uses the profile you give it: its own speech settings and model.</span>
+        </button>
+      </div>
+      <div class="assign" id="micAssign" hidden></div>
+      <p class="behind" id="modelWarning" hidden></p>
+    </section>
+
+    <section class="drawer-section sec-profiles" aria-labelledby="secProfilesTitle">
+      <h3 id="secProfilesTitle">Profiles</h3>
+      <div class="profile-list" id="profileList"></div>
+      <button class="ghost" id="newProfile" type="button">New profile</button>
+    </section>
+
     <section class="drawer-section sec-speech">
       <h3>Speech detection</h3>
-      <p class="drawer-note">Changes apply immediately and are remembered. Adjust them while the person is speaking.</p>
+      <p class="drawer-note" id="speechNote">Changes apply immediately and are remembered. Adjust them while the person is speaking.</p>
       <div class="live levels" id="settingsLevels"></div>
       <div id="tuningFields"></div>
       <button class="ghost" id="tuningReset">Reset to defaults</button>

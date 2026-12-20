@@ -1,7 +1,8 @@
 // Settings panel: the theme (theme.ts wires its tiles), speech detection (applied live on the server, shared by all
 // windows) and projector display (stored in this browser).
 import { SIZE, loadPrefs } from './stage.js';
-const FIELDS = [
+/** The sliders, in the order shown; a profile's form (profiles.ts) shows the four that are a mic's own. */
+export const FIELDS = [
     {
         key: 'vadThreshold',
         label: 'Speech detection threshold',

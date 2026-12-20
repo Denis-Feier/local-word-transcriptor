@@ -539,6 +539,70 @@ button.primary.recording .rec { border-radius: 0; animation: pulse 1.2s ease-in-
 }
 .field.free .mic-tile { background: none; border: 1.5px dashed var(--faint); color: var(--muted); font-size: 21px; }
 .field.free select { border-style: dashed; border-color: var(--faint); color: var(--muted); }
+/* Each mic its own settings (profiles.ts): the 40 px square after the menu opens the mic's profile menu, and a line
+   under them says which profile and model the mic uses. With the room's settings the square shows a sliders mark; with
+   a profile, its initials on the mic's colour. Nothing of it with the same settings for all mics. */
+.mic-list .field.own-settings { flex-wrap: wrap; row-gap: 6px; }
+.mic-prof { flex: none; display: flex; align-items: center; justify-content: center; width: 40px; min-height: 40px; height: 40px; padding: 0; font-size: 14px; letter-spacing: 0.04em; }
+.mic-prof.own { border-color: var(--mic, var(--control-border)); }
+.mic-prof[aria-expanded="true"] { background: var(--hover-bg); border-color: var(--hover-bg); color: var(--hover-fg); }
+.mic-list .field > .mic-profile {
+  flex: 1 0 100%;
+  min-width: 0;
+  padding-left: 50px; /* under the menu: past the tile and the gap */
+  font: 400 14px/1.3 var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mic-list .field:not(.tiled) > .mic-profile { padding-left: 0; }
+.mic-profile.cloud,
+.assign-line.cloud,
+.profile-model.cloud { color: var(--warn); }
+.mic-profile.pending { color: var(--text); }
+.behind.mic-warning { margin: 16px 0 0; font-size: 14px; }
+
+/* A mic's profile menu: under its button, over everything else, closed by Esc or a press outside it. */
+.mic-menu {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  max-height: min(420px, calc(100vh - 16px));
+  overflow-y: auto;
+  padding: 6px 0;
+  background: var(--surface);
+  color: var(--text);
+  border: 1.5px solid var(--control-border);
+  box-shadow: var(--shadow);
+}
+.menu-head { margin: 0; padding: 6px 14px 8px; font: 500 11px/1.3 var(--font-mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+.mic-menu .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 14px;
+  font: 500 15px/1.2 var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mic-menu .menu-item[role="menuitemradio"]::before { content: ""; flex: none; width: 12px; height: 12px; border: 1.5px solid var(--muted); }
+.mic-menu .menu-item[aria-checked="true"]::before { border-color: var(--mic, var(--accent)); background: var(--mic, var(--accent)); }
+.mic-menu .menu-item:hover,
+.mic-menu .menu-item:focus-visible { background: var(--hover-bg); color: var(--hover-fg); outline: none; }
+.menu-sep { height: 1px; margin: 6px 0; background: var(--border); }
 
 /* ---------- options ---------- */
 
@@ -747,6 +811,8 @@ input[type="range"]:disabled { opacity: 0.45; }
   .level .mute, .actions button, .mic-list .level { min-height: 44px; }
   .mic-list .field { min-height: 44px; }
   .mic-tile { width: 44px; height: 44px; }
+  .mic-prof { width: 44px; height: 44px; }
+  .mic-list .field > .mic-profile { padding-left: 54px; }
   .transcript { padding-top: 22px; font-size: 19px; }
   .line { gap: 14px; margin-bottom: 18px; }
   .line .meta { width: 48px; }
@@ -1063,6 +1129,17 @@ html[data-theme="sens-light"] .drawer-section h3::before { box-shadow: inset 0 0
   .live .level .meter { min-width: 24px; }
 }
 
+/* In a narrow column (Speech detection beside the mics and the profiles, from 1320 px) the meters' row is tightened so
+   Mute stays in. */
+.sec-speech { container: speech / inline-size; }
+@container speech (max-width: 340px) {
+  .live { padding: 12px 10px; }
+  .live .level { gap: 8px; }
+  .live .level .meter { min-width: 24px; }
+  .live .level .speaking { width: 86px; letter-spacing: 0.08em; }
+  .live .level .mute { width: 64px; }
+}
+
 #tuningFields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 36px; }
 .setting { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .setting label {
@@ -1125,6 +1202,63 @@ html[data-theme="sens-light"] .drawer-section h3::before { box-shadow: inset 0 0
 .tile[data-set-theme="sens-light"] .tile-prev { background: #FAF7F0; }
 .tile[data-set-theme="sens-light"] .tp-line { background: #0A1F10; }
 
+/* Settings › Microphones: the mode as two tiles, then (each mic its own) a row per mic with its profile. */
+.mode-tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.mode-tiles .tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-height: 0;
+  padding: 12px 14px;
+  text-align: left;
+  font: 600 15px/1.2 var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+  background: transparent;
+  border: var(--control-line) solid var(--border);
+  border-radius: var(--radius);
+}
+.mode-tiles .tile:hover { border-color: var(--muted); }
+.mode-tiles .tile[aria-checked="true"] { border-color: var(--accent); }
+.mode-tiles .tile-hint { font-weight: 400; font-size: 13.5px; line-height: 1.35; color: var(--muted); }
+.assign { display: flex; flex-direction: column; gap: 12px; }
+.assign[hidden] { display: none; }
+.assign-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px 10px; }
+.assign-row select { max-width: none; width: 100%; }
+.assign-row .mic-tile { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: var(--mic); color: var(--on-mic); font: var(--display-weight) 19px/1 var(--font-display); }
+.assign-line { grid-column: 2; margin: 0; font-size: 13.5px; line-height: 1.3; color: var(--muted); }
+.drawer-section > .behind { margin: 0; font-size: 14px; }
+
+/* Settings › Profiles: a card per profile (its name, the mics that use it, its settings and model), and the form that
+   makes or edits one in place. A delete asks on the card itself. */
+.profile-list { display: flex; flex-direction: column; gap: 10px; }
+.profile { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: var(--control-line) solid var(--border); border-radius: var(--radius); }
+.profile.asking { border-color: var(--bad); }
+.profile-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.profile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--display-weight) 17px/1.2 var(--font-display); letter-spacing: 0.06em; text-transform: var(--display-case); }
+.profile-used { flex: none; display: flex; gap: 4px; }
+.chip { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: var(--mic); color: var(--on-mic); font: var(--display-weight) 12px/1 var(--font-display); }
+.profile-sum,
+.profile-model { margin: 0; font-size: 13.5px; line-height: 1.35; color: var(--muted); }
+.profile-ask { margin: 2px 0 0; font-size: 14px; line-height: 1.35; color: var(--text); }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.profile-actions button { min-height: 32px; padding: 0 14px; font-size: 12px; }
+.profile-actions button.primary { min-height: 36px; padding: 0 18px; font-size: 13px; }
+button.danger { background: var(--bad); border-color: var(--bad); color: var(--bg); }
+.drawer-section > #newProfile[hidden] { display: none; }
+.profile-form { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 16px; border: var(--control-line) solid var(--accent); border-radius: var(--radius); }
+.profile-form-title { margin: 0; font: var(--display-weight) 17px/1.2 var(--font-display); letter-spacing: 0.06em; text-transform: var(--display-case); }
+.pf-name { display: flex; flex-direction: column; gap: 6px; }
+.pf-name > span,
+.pf-model > span { font: 500 11px/1.3 var(--font-mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+.profile-form input[type="text"] { min-height: 40px; padding: 0 12px; font: inherit; font-size: 16px; color: var(--text); background: transparent; border: var(--control-line) solid var(--control-border); border-radius: var(--radius-field); }
+.profile-form input[aria-invalid="true"] { border-color: var(--bad); }
+.pf-error { margin: -6px 0 0; font-size: 14px; line-height: 1.35; color: var(--bad); }
+.pf-error[hidden] { display: none; }
+.pf-model select { flex: 1; min-width: 0; max-width: none; }
+
 /* The sheet over the transcript: from the main window, when the window has the two columns. It takes the transcript's
    column of the page's grid, so it is as high as the transcript and scrolls by itself. Wider windows give it two
    columns, then three: Theme and Projector display in the first, Speech detection beside them. */
@@ -1139,15 +1273,20 @@ html[data-theme="sens-light"] .drawer-section h3::before { box-shadow: inset 0 0
   }
 }
 @media (min-width: 1180px) {
-  body:not(:has(.stage:not([hidden]))) > .drawer { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto 1fr; }
+  /* Two columns: Theme and Projector display, then the mics, their profiles and Speech detection. */
+  body:not(:has(.stage:not([hidden]))) > .drawer { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto auto 1fr; }
   body:not(:has(.stage:not([hidden]))) > .drawer .sec-theme { grid-area: 2 / 1; }
-  body:not(:has(.stage:not([hidden]))) > .drawer .sec-display { grid-area: 3 / 1; }
-  body:not(:has(.stage:not([hidden]))) > .drawer .sec-speech { grid-area: 2 / 2 / 4 / 3; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-display { grid-area: 3 / 1 / 5 / 2; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-mics { grid-area: 2 / 2; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-profiles { grid-area: 3 / 2; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-speech { grid-area: 4 / 2; }
 }
 @media (min-width: 1320px) {
-  body:not(:has(.stage:not([hidden]))) > .drawer { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  body:not(:has(.stage:not([hidden]))) > .drawer .sec-speech { grid-area: 2 / 2 / 4 / 4; }
-  body:not(:has(.stage:not([hidden]))) > .drawer #tuningFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Three: Theme and Projector display; the mics and their profiles; Speech detection. */
+  body:not(:has(.stage:not([hidden]))) > .drawer { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto auto 1fr; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-display { grid-area: 3 / 1; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-profiles { grid-area: 3 / 2; }
+  body:not(:has(.stage:not([hidden]))) > .drawer .sec-speech { grid-area: 2 / 3 / 4 / 4; }
 }
 
 /* ---------- a speaker's calibration (/?calibrate, #83): the reading screens ----------
