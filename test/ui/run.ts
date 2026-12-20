@@ -7,6 +7,7 @@ import { app, BrowserWindow, session, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, SR, FIXTURE, startServer, speakers, loadWav, saveWav, scratch, sleep, suite, fakeElevenLabs, fakeServer } from '../helpers.ts';
+import { FOUR_MIC_ROOM, Room, fourMicRoom } from '../meeting.ts';
 import type { FakeElevenLabs, FakeServer, StartServerOptions, TestServer } from '../../types/test.ts';
 
 const OUT = process.env.UI_OUT ?? scratch('ui');
@@ -32,14 +33,14 @@ app.whenReady().then(async () => {
   const scratchDirs: string[] = [];
   const fakes: (FakeElevenLabs | FakeServer)[] = [];
   const pageErrors: string[] = [];
-  const newWindow = (width = 1100, height = 900) => {
+  const newWindow = (width = 1100, height = 900, voices = SPEAKERS) => {
     const w = new BrowserWindow({
       width,
       height,
       show: false,
       // contextIsolation off so the preload can replace the page's microphone APIs. The desktop app runs the same
       // page isolated and sandboxed; the page itself needs neither Node nor the preload.
-      webPreferences: { preload: path.join(ROOT, 'test', 'ui', 'preload.cjs'), contextIsolation: false, sandbox: false, additionalArguments: [`--ui-speakers=${SPEAKERS}`] },
+      webPreferences: { preload: path.join(ROOT, 'test', 'ui', 'preload.cjs'), contextIsolation: false, sandbox: false, additionalArguments: [`--ui-speakers=${voices}`] },
     });
     w.webContents.on('console-message', (e) => e.level === 'error' && pageErrors.push(e.message));
     return w;
@@ -535,6 +536,97 @@ app.whenReady().then(async () => {
     nativeTheme.themeSource = 'system';
 
     {
+      // ---------- the recording's clock after hours ----------
+      // A meeting can run for a day. The page's clock is moved ahead (performance.now, which showClock() reads), in a
+      // window of its own so nothing else sees the jump: the clock then reads h:mm:ss, which is wider than mm:ss.
+      const hw = newWindow(1100, 800);
+      await openShelf(hw);
+      const clockBox = () => js(`(() => {
+        const b = document.getElementById('toggle'), r = b.getBoundingClientRect(), after = getComputedStyle(b, '::after');
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById('toggleText'));
+        const word = range.getBoundingClientRect();
+        const right = r.right - parseFloat(getComputedStyle(b).borderRightWidth) - parseFloat(after.right);
+        return { clock: b.dataset.clock ?? null, drawn: after.content, clockLeft: right - parseFloat(after.width), clockRight: right, wordLeft: word.left, wordRight: word.right,
+          button: [r.left, r.top, r.width, r.height].map(Math.round).join(), inside: [r.left, r.right], page: [document.documentElement.scrollWidth, innerWidth] };
+      })()`, hw);
+      const ahead = async (hours: number) => {
+        await js(`(() => { window.__now ??= performance.now.bind(performance); performance.now = () => window.__now() + ${hours} * 3600e3; })()`, hw);
+        await sleep(1300); // the clock is redrawn every second
+        return clockBox();
+      };
+      await js(`document.getElementById('toggle').click()`, hw);
+      await until(async () => (await clockBox()).clock !== null, 5000);
+      const minutes = await clockBox();
+      const after3 = await ahead(3);
+      const after12 = await ahead(12);
+      hw.setContentSize(390, 844);
+      await sleep(500);
+      const phoneMinutes = await ahead(0);
+      const phone12 = await ahead(12);
+      await js(`document.getElementById('toggle').click()`, hw);
+      hw.destroy();
+      // Clear of the word by 6 px or more, and inside the button.
+      const clear = (x) => x.clockLeft >= x.wordRight + 6 && x.clockRight <= x.inside[1] && x.clockLeft >= x.inside[0] && x.page[0] <= x.page[1];
+      const words = (x) => `${x.clock} (word to ${Math.round(x.wordRight)} px, clock from ${Math.round(x.clockLeft)} px)`;
+      t.check('UI-LOOK-09', 'the clock after hours reads h:mm:ss (3 hours, 12 hours), drawn in the Stop button clear of its word, at 1100 px and at phone width; the button and its word stay where they were with mm:ss',
+        /^00:0\d$/.test(minutes.clock ?? '') && /^3:00:0\d$/.test(after3.clock ?? '') && /^12:00:0\d$/.test(after12.clock ?? '') && /^12:00:0\d$/.test(phone12.clock ?? '')
+          && [minutes, after3, after12, phoneMinutes, phone12].every(clear) && [after3, after12].every((x) => x.button === minutes.button && Math.abs(x.wordLeft - minutes.wordLeft) < 1)
+          && phone12.button === phoneMinutes.button && Math.abs(phone12.wordLeft - phoneMinutes.wordLeft) < 1 && after12.drawn.includes(after12.clock),
+        `1100 px: ${[minutes, after3, after12].map(words).join(', ')}; button ${minutes.button} → ${after12.button}; phone: ${[phoneMinutes, phone12].map(words).join(', ')}; button ${phoneMinutes.button} → ${phone12.button}`);
+    }
+
+    {
+      // ---------- four mics through the page, the most the app takes ----------
+      // A real server (MAX_MICS unset: four) with the ElevenLabs stand-in as its model, so this needs no speech model:
+      // which mic a line is on is the page's and the server's work, whatever writes the words (SCN-10 asks the same of
+      // the real model). Each fake mic plays its channel of the four-mic room of the other suites (meeting.ts), in
+      // real time: four people in turn, then the people on mics 3 and 4 at once, then mic 1 again.
+      const room = fourMicRoom();
+      const voices4 = scratch('ui-four-mics');
+      scratchDirs.push(voices4);
+      Room.render(room).forEach((x, i) => saveWav(path.join(voices4, `${'abcd'[i]}.wav`), x));
+      const cloud = await fakeElevenLabs({ text: (c) => `rostirea${c.index} cuvântul${c.index} fraza${c.index}` });
+      fakes.push(cloud);
+      const fourServer = await serve({ model: 'elevenlabs-scribe-v2', env: { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: cloud.url } });
+      const fw = newWindow(1100, 900, voices4);
+      await open(fourServer, fw);
+      await js(`(() => { const f = window.__fake; f.devices.push({ deviceId: 'mic-d', label: 'Desk Microphone', groupId: 'g-d', audio: 'd' }); f.present.push('mic-d'); navigator.mediaDevices.dispatchEvent(new Event('devicechange')); })()`, fw);
+      await sleep(400);
+      for (const [slot, id] of [[1, 'mic-b'], [2, 'mic-c'], [3, 'mic-d']] as const) {
+        await js(`(() => { const s = document.querySelectorAll('#mics select')[${slot}]; s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`, fw);
+        await sleep(300);
+      }
+      await js(`(() => { const c = document.getElementById('saveAudio'); c.checked = true; c.dispatchEvent(new Event('change')); })()`, fw);
+      const chosen = await state(fw);
+      await js(`document.getElementById('toggle').click()`, fw);
+      const recordedFrom = Date.now();
+      let fs4 = await waitFor((x) => finals(x).length >= FOUR_MIC_ROOM.lines, (room.length + 20) * 1000, fw);
+      while (Date.now() - recordedFrom < (room.length + 1) * 1000) await sleep(200); // the room's last second of quiet
+      const during = await state(fw);
+      await js(`document.getElementById('toggle').click()`, fw);
+      await sleep(1500);
+      fs4 = await state(fw);
+      await shot('four-mics-recorded', fw);
+      const colours = await js(`[...document.querySelectorAll('#transcript .line:not(.partial)')].map((l) => getComputedStyle(l.querySelector('.who')).color)`, fw);
+      const tileColours = await js(`[...document.querySelectorAll('#mics .mic-tile')].map((x) => getComputedStyle(x).backgroundColor)`, fw);
+      fw.destroy();
+      const said = finals(fs4);
+      const order = said.map((l) => l.who.replace('Mic ', '')).join('');
+      const files4 = fs.readdirSync(fourServer.transcripts).sort();
+      const wavs4 = files4.filter((f) => f.endsWith('.wav'));
+      const wavSec4 = wavs4.map((f) => (fs.statSync(path.join(fourServer.transcripts, f)).size - 44) / (2 * SR));
+      const txt4 = files4.filter((f) => f.endsWith('.txt')).flatMap((f) => fs.readFileSync(path.join(fourServer.transcripts, f), 'utf8').split('\n').filter(Boolean));
+      const txtOrder = txt4.map((l) => l.match(/^\[\d\d:\d\d\] Mic (\d): \S/)?.[1] ?? '?').join('');
+      t.check('UI-MIC-05', 'four mics chosen and recorded through the page: four people in turn, then mics 3 and 4 at once, then mic 1: seven lines, each labelled with its speaker\'s mic and in that mic\'s colour; four labelled meters; the server\'s .txt names the same mics and it writes a WAV per mic',
+        chosen.fields.length === 4 && chosen.fields.every((f, i) => f.name === `Mic ${i + 1}` && f.value !== 'none') && during.levels.length === 4 && during.levels.every((l, i) => l.who === `Mic ${i + 1}`)
+          && said.length === FOUR_MIC_ROOM.lines && /^1234(34|43)1$/.test(order) && said.every((l, i) => l.mic === l.who.replace('Mic ', '') && colours[i] === tileColours[Number(l.mic) - 1])
+          && new Set(tileColours).size === 4 && txtOrder === order && wavs4.length === 4 && wavs4.every((f, i) => f.endsWith(`-mic${i + 1}.wav`)) && Math.max(...wavSec4) - Math.min(...wavSec4) < 0.5 && wavSec4[0] >= room.length,
+        `menus ${chosen.fields.map((f) => `${f.name}=${f.text}`).join(', ')}; meters ${during.levels.map((l) => l.who).join(', ')}; lines on mics ${order || 'none'} (${said.map((l) => l.text).join(' | ')}); `
+          + `colours ${colours.every((c, i) => c === tileColours[Number(said[i]?.mic) - 1]) ? 'as the tiles' : colours.join(' ')}; .txt mics ${txtOrder}; WAVs ${wavs4.map((f, i) => `${f.replace(/^.*-(mic\d)\.wav$/, '$1')} ${wavSec4[i].toFixed(1)} s`).join(', ')}`);
+    }
+
+    {
       // ---------- a speaker's calibration: the reading screens (#83, phase 2a), on a stand-in server ----------
       // A cue mic speaks when the test says so (window.__say: a tone the page hears as speech); the stand-in records what
       // the page saves. The page finds each sentence by the level, so the timings below are real seconds.
@@ -922,8 +1014,8 @@ app.whenReady().then(async () => {
     // ---------- one mic: the page as before ----------
     let s = await open();
     t.check('UI-LOAD-01', 'the page loads ready, with the model menu filled', s.status === 'ready' && s.models.length >= 1, `${s.models.length} models`);
-    t.check('UI-MIC-01', 'Mic 1 and Mic 2 menus; Mic 2 starts as None; one unlabeled meter',
-      s.fields.length === 2 && s.fields[0].name === 'Mic 1' && s.fields[1].value === 'none' && s.levels.length === 1 && !s.levels[0].who, s.fields.map((f) => `${f.name}=${f.text}`).join(', '));
+    t.check('UI-MIC-01', 'at first: Mic 1\'s menu and one free slot after it that offers "Add a microphone" (not chosen: none); one unlabeled meter',
+      s.fields.length === 2 && s.fields[0].name === 'Mic 1' && s.fields[1].value === 'none' && s.fields[1].text === 'Add a microphone' && s.levels.length === 1 && !s.levels[0].who, s.fields.map((f) => `${f.name}=${f.text}`).join(', '));
     t.check('UI-MIC-02', 'the mic behind "System default" (Mic 1) is greyed out in Mic 2', s.fields[1].options.includes('mic-a:off') && s.fields[1].options.includes('mic-b'), s.fields[1].options.join(' '));
     await click('toggle');
     s = await waitFor((x) => finals(x).length >= 1);

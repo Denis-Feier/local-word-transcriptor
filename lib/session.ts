@@ -336,7 +336,7 @@ export class Session {
     this.closed = true;
     this.send = () => {};
     this.flush(); // still transcribe and save the last utterance (and try once more the lines waiting for room)
-    const floors = this.gate?.floors ?? this.floors;
+    const floors = this.#allFloors();
     if (this.stamp && floors.some((floor) => floor.learned)) keepFloors(path.join(this.config.transcriptsDir, this.stamp), floors);
     this.#releaseDetectors();
     for (const audio of this.audioFiles) audio?.writer.close();
@@ -354,8 +354,17 @@ export class Session {
     this.#releaseDetectors(); // first, so the new mics get them back
     this.mics = Array.from({ length: count }, (_, mic) => this.#channel(mic, startFrame, leftovers[mic] ?? new Float32Array(unframed)));
     // The mics' noise levels carry over: learning them again needs a long pause, which a lively meeting may not have.
-    this.floors = this.gate?.floors ?? this.floors;
+    this.floors = this.#allFloors();
     this.gate = count > 1 ? new CrosstalkGate(count, this.config.crosstalkDb, this.floors) : null;
+  }
+
+  /**
+   * Every mic's noise level as last learned: the gate's, and after them those of the mics that are not chosen now.
+   * With three or four mics, the last one taken out and chosen again used to start without its level (the gate of the
+   * mics that stayed had no place for it), and until the next long pause it took the others' speech for its own.
+   */
+  #allFloors() {
+    return this.gate ? [...this.gate.floors, ...this.floors.slice(this.gate.floors.length)] : this.floors;
   }
 
   /** Give the mics' voice detectors back for reuse (#4): a dropped one keeps ~3 MB until V8 happens to collect it. */

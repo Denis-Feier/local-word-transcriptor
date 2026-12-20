@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import WebSocket from 'ws';
 import { decodeWav } from '../lib/wav.ts';
 import { sharedWords, wordErrorRate, words } from '../lib/wer.ts';
 import { HEAVY, ROOT, SR, FIXTURE, THERMAL_LEVELS, loadWav, room } from './helpers.ts';
@@ -15,21 +16,31 @@ export const CHUNK = 1600; // 100 ms, as the page sends it
 const STEP = CHUNK / SR;
 const BANK = path.join(ROOT, 'test', 'fixtures', 'meeting-ro.txt');
 const CACHE = path.join(os.tmpdir(), 'transcriber-meeting-voices');
-const RATES = [180, 205, 160]; // words per minute: each person speaks at their own pace
+const RATES = [180, 205, 160, 192]; // words per minute: each person speaks at their own pace
 const FIXTURE_SENTENCES: [start: number, end: number, text: string][] = [
   [0, 6.8, 'Bună ziua, mă numesc Ioana și astăzi vreau să vă povestesc despre o călătorie în munții Carpați.'],
   [7.3, 13.0, 'A fost o experiență frumoasă, deși ploaia ne-a ținut în cabană două zile.'],
   [13.4, 15.9, 'Ce părere aveți, mergem și la anul?'],
 ];
 
-/** The mics: a wired one, a Bluetooth one (late, louder) and a USB one. */
+/**
+ * The mics, as many as the app takes (MAX_MICS, four): a wired one, a Bluetooth one (late, louder), a USB one and a
+ * second wireless one (a little late, a little louder). A mic's noise has its own seed (Room), and no lag here is
+ * above mic 2's, so a meeting on fewer mics sounds the same whatever comes after them in this list.
+ */
 export const MICS = [
   { lag: 0, gainDb: 0, noiseDb: -58 },
   { lag: 0.15, gainDb: 4, noiseDb: -58 },
   { lag: 0.02, gainDb: -3, noiseDb: -55 },
+  { lag: 0.08, gainDb: 2, noiseDb: -56 },
 ];
 // How loud each person is on each mic (dB). With two mics, the third person shares mic 1, farther than its owner.
-const PLACES = { 1: [[0], [0], [0]], 2: [[0, -12], [-12, 0], [-6, -16]], 3: [[0, -12, -12], [-12, 0, -12], [-12, -12, 0]] };
+const PLACES = {
+  1: [[0], [0], [0]],
+  2: [[0, -12], [-12, 0], [-6, -16]],
+  3: [[0, -12, -12], [-12, 0, -12], [-12, -12, 0]],
+  4: [[0, -12, -12, -12], [-12, 0, -12, -12], [-12, -12, 0, -12], [-12, -12, -12, 0]],
+};
 const SPEAKER_DB = -18; // the speaker in the room, as each mic hears it
 const SPEAKER_LAG = 0.02;
 const GAP = 0.3; // the page reopens its capture when the mics change: no audio for this long
@@ -39,6 +50,9 @@ export const SCRIPTS: Record<string, Record<string, number>> = {
   full: { R: 15, shared: 60, presentation: 20, debate: 20, break: 15, hvac: 40, flaky: 30, changes: 20, R2: 15 },
   short: { R: 4, shared: 5, presentation: 3, debate: 3, break: 2, hvac: 4, flaky: 4, changes: 5, R2: 4 },
   mic3: { R: 20, debate: 20, hvac: 40, flaky: 25, R2: 15 },
+  // Four mics, the most the app takes: an hour, with mics leaving and joining (changes); in --short, 20 minutes.
+  mic4: { R: 10, debate: 12, hvac: 10, flaky: 10, changes: 8, R2: 10 },
+  mic4short: { R: 4, debate: 4, flaky: 3, changes: 5, R2: 4 },
   soak: { R: 8, debate: 8, break: 4 },
 };
 const ORDER = ['R', 'shared', 'presentation', 'debate', 'break', 'hvac', 'flaky', 'changes', 'R2'];
@@ -72,6 +86,12 @@ function trim(x) {
 }
 
 const clip = (text, samples) => ({ text, samples, roomed: room(samples), short: text !== null && contentWords(text) < 3 });
+
+/** The fixture's three sentences as clips: the same voice on every computer (voices() speaks with what it has). */
+export function fixtureClips() {
+  const all = loadWav(FIXTURE);
+  return FIXTURE_SENTENCES.map(([a, b, text]) => clip(text, all.slice(Math.round(a * SR), Math.round(b * SR))));
+}
 
 function hasIoana() {
   try {
@@ -194,8 +214,7 @@ export async function voices({ people = 3, recordings = null, keep = () => true 
   }
   if (!hasIoana() && fleursReady()) return fleursVoices(people, keep);
   if (!hasIoana()) {
-    const all = loadWav(FIXTURE);
-    const clips = FIXTURE_SENTENCES.map(([a, b, text]) => clip(text, all.slice(Math.round(a * SR), Math.round(b * SR))));
+    const clips = fixtureClips();
     return { source: 'fixture (no Ioana voice)', people: Array.from({ length: people }, () => clips) };
   }
   fs.mkdirSync(CACHE, { recursive: true });
@@ -232,7 +251,8 @@ function transient(rng, kind) {
 }
 
 /**
- * The meeting for `voice` (from voices()): blocks of minutes in a fixed order (SCRIPTS), on 2 or 3 mics.
+ * The meeting for `voice` (from voices()): blocks of minutes in a fixed order (SCRIPTS), on 2 to 4 mics, a person
+ * at each (voice.people must hold as many; on two mics a third person shares mic 1).
  * Times are meeting seconds. Returns the utterances (ground truth), events, blocks and what the room does when.
  */
 export function meeting(voice: Awaited<ReturnType<typeof voices>>, { minutes = SCRIPTS.full, mics = 2, seed = 1 }: { minutes?: Record<string, number>, mics?: number, seed?: number } = {}) {
@@ -292,7 +312,7 @@ export function meeting(voice: Awaited<ReturnType<typeof voices>>, { minutes = S
     const rng = random(hash(name === 'R2' ? 'R' : name) + seed);
     const at = t;
     const two = [0, 1];
-    const all = mics === 3 ? [0, 1, 2] : two;
+    const all = mics >= 3 ? Array.from({ length: mics }, (_, p) => p) : two;
     if (name === 'R' || name === 'R2' || name === 'hvac' || name === 'flaky' || name === 'changes') discussion(rng, name, at, len, all);
     if (name === 'shared') discussion(rng, name, at, len, [0, 1, 2]);
     if (name === 'debate') discussion(rng, name, at, len, all, { overlap: 0.5, most: 3.5, replies: 0.4 });
@@ -347,12 +367,39 @@ export function meeting(voice: Awaited<ReturnType<typeof voices>>, { minutes = S
   return finishMeeting({ mics, length: t + 2, utterances, events, dropouts, transients, ramps, speaker, blocks, voice: voice.source });
 }
 
-/** A meeting from given utterances ({ person, start, clip }): for short checks that need exact control. */
-export function meetingFrom(utterances: any[], { mics = 2, length }: { mics?: number, length?: number } = {}) {
+/**
+ * A meeting from given utterances ({ person, start, clip }): for short checks that need exact control. events: the
+ * mics that leave and come back ({ t, type: 'layout', count }), as meeting()'s changes block has them.
+ */
+export function meetingFrom(utterances: any[], { mics = 2, length, events = [], bleedDb = null }: { mics?: number, length?: number, events?: any[], bleedDb?: number | null } = {}) {
   const list = utterances.map((u) => ({ home: mics === 2 && u.person === 2 ? 0 : u.person, end: u.start + u.clip.samples.length / SR, text: u.clip.text, block: 'R', kind: 'turn', first: true, ...u }));
   const end = Math.max(...list.map((u) => u.end));
-  return finishMeeting({ mics, length: length ?? end + 2, utterances: list, events: [], dropouts: [], transients: [], ramps: [], speaker: [], blocks: [{ name: 'R', start: 0, end: end + 2 }], voice: 'given' });
+  // bleedDb: how much quieter every mic hears the people who are not its own (PLACES: 12 dB), a person at each mic.
+  const places = bleedDb === null ? undefined : Array.from({ length: mics }, (_, person) => Array.from({ length: mics }, (_, mic) => (mic === person ? 0 : -bleedDb)));
+  return finishMeeting({ mics, length: length ?? end + 2, utterances: list, events: [...events].sort((a, b) => a.t - b.t), dropouts: [], transients: [], ramps: [], speaker: [], blocks: [{ name: 'R', start: 0, end: end + 2 }], voice: 'given', places });
 }
+
+/**
+ * Four people at a table, each with a mic of their own (four: the most the app takes), saying the fixture's three
+ * sentences: one after the other on mics 1, 2, 3 and 4, then the people on mics 3 and 4 at the same time, then the
+ * person on mic 1 again. 7 utterances in 41 s; every mic hears the other three people 12 dB down, through the room.
+ * fourthAway: the fourth mic is taken out in the page after the first turn and chosen again just before its person's
+ * first word (FOUR_MIC_ROOM.away), so the page sends three mics meanwhile and reopens its capture twice.
+ */
+export function fourMicRoom({ fourthAway = false, bleedDb = null }: { fourthAway?: boolean, bleedDb?: number | null } = {}) {
+  const [s1, s2, s3] = fixtureClips();
+  const said: [person: number, start: number, clip: ReturnType<typeof clip>][] = [
+    [0, 1.5, s1], [1, 9.5, s2], [2, 16.5, s3], [3, 20, s1], [2, 28, s2], [3, 28.6, s1], [0, 36.5, s3],
+  ];
+  const at = (t: number) => Math.round(t / STEP) * STEP;
+  const events = fourthAway ? [{ t: at(FOUR_MIC_ROOM.away[0]), type: 'layout', count: 3 }, { t: at(FOUR_MIC_ROOM.away[1]), type: 'layout', count: 4 }] : [];
+  return meetingFrom(said.map(([person, start, c]) => ({ person, start, clip: c })), { mics: 4, events, bleedDb });
+}
+/**
+ * fourMicRoom() in numbers: its lines, how many on each mic, and the time the fourth mic can be away without its
+ * person saying a word (the first turn ends at 8.3 s, the third at 19.0 s, the fourth person starts at 20 s).
+ */
+export const FOUR_MIC_ROOM = { lines: 7, perMic: [2, 1, 2, 2], away: [8.7, 19.3] as [from: number, to: number] };
 
 function finishMeeting(m) {
   const layouts = m.events.filter((e) => e.type === 'layout');
@@ -434,7 +481,7 @@ export class Room {
     const buffer = new ArrayBuffer(4 + count * CHUNK * 4);
     new Uint32Array(buffer, 0, 1)[0] = count;
     const out = new Float32Array(buffer, 4);
-    const places = PLACES[m.mics];
+    const places = m.places ?? PLACES[m.mics];
     const speakerGain = m.speakerOn(t) ? 10 ** (SPEAKER_DB / 20) : 0;
     const speakerLag = Math.round(SPEAKER_LAG * SR);
     for (let mic = 0; mic < count; mic++) {
@@ -486,9 +533,102 @@ export class Room {
   }
 }
 
+/**
+ * Play a meeting to a server as the page does (/ws?mics, a frame every 100 ms, at `speed` × real time), press Stop
+ * and wait for every sentence that started: for a check of a few sentences (the stress tier has its own player, which
+ * also probes the server). url: server.ws('?mics'). Returns the lines with text ({ mic 0…, start, end, text, ms }),
+ * every message, the audio sent to each mic in seconds, and whether a sentence never came back.
+ */
+export async function playMeeting(url: string, m: any, { speed = 4, saveAudio = false, waitMs = 60000 }: { speed?: number, saveAudio?: boolean, waitMs?: number } = {}) {
+  const ws = new WebSocket(url);
+  const msgs: any[] = [];
+  const started = new Set<number>();
+  const done = new Set<number>();
+  ws.on('message', (data) => {
+    const msg = JSON.parse(data.toString());
+    msgs.push(msg);
+    if (msg.type === 'vad' && msg.speaking) started.add(msg.id);
+    if (msg.type === 'final') done.add(msg.id);
+  });
+  await new Promise((resolve, reject) => {
+    ws.once('open', resolve);
+    ws.once('error', reject);
+  });
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (const t0 = Date.now(); !msgs.some((x) => x.type === 'status' && x.state === 'ready');) {
+    if (Date.now() - t0 > 600000) throw new Error('server not ready');
+    await wait(50);
+  }
+  ws.send(JSON.stringify({ type: 'options', saveAudio }));
+  const room = new Room(m);
+  const sentSec = MICS.map(() => 0);
+  const t0 = performance.now();
+  for (let i = 0; i < m.chunks && ws.readyState === WebSocket.OPEN; i++) {
+    const frame = room.frame(i); // none while the page reopens its capture
+    if (frame) {
+      ws.send(frame);
+      const count = new Uint32Array(frame, 0, 1)[0];
+      for (let mic = 0; mic < count; mic++) sentSec[mic] += STEP;
+    }
+    const ahead = t0 + ((i + 1) * 100) / speed - performance.now();
+    if (ahead > 3) await wait(ahead);
+  }
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'flush' })); // Stop
+  const t1 = Date.now();
+  while (ws.readyState === WebSocket.OPEN && Date.now() - t1 < waitMs && [...started].some((id) => !done.has(id))) await wait(50);
+  await wait(300);
+  const timedOut = [...started].some((id) => !done.has(id));
+  await new Promise<void>((resolve) => (ws.readyState === WebSocket.CLOSED ? resolve() : (ws.once('close', () => resolve()), ws.close())));
+  const finals = msgs.filter((x) => x.type === 'final' && x.text).map((x) => ({ ...x, mic: (x.mic ?? 0) as number, start: x.start as number, end: x.end as number, text: x.text as string }));
+  return { finals, msgs, sentSec, timedOut };
+}
+
 // ---------- judging ----------
 
 const overlap = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+
+/**
+ * A short room's lines ({ mic, start, end, text }) against what was said there, for a check that asks "is every line
+ * on its speaker's mic" of a handful of sentences. Stricter than judge(), which is made for hours of meeting:
+ * - judge()'s verdict of each line: a line in the time of another mic's person, or with that person's words, is
+ *   wrong; one in nobody's time, or on a mic the room does not have, is a phantom;
+ * - a line may not carry more than a second of other people's speech while its own mic's person says nothing (a mic
+ *   that takes what it overhears for its own, or glues it to its person's sentence); what someone says while their
+ *   own mic is away may be on any mic, so it is not counted;
+ * - no sentence on two mics;
+ * - every utterance whose own mic was there is covered by that mic's lines for at least half of its time.
+ * By time and mic, so the words may be a stand-in model's; real words are judged as well.
+ */
+export function seats(m: any, lines: { mic: number, start: number, end: number, text: string }[]) {
+  const items = truth(m);
+  const j = judge(items, lines);
+  const unheard = items.filter((u) => {
+    if (u.orphan) return false;
+    const [s, e] = u.at[u.home];
+    return lines.filter((l) => l.mic === u.home).reduce((sum, l) => sum + overlap(l.start, l.end, s, e), 0) < 0.5 * (e - s);
+  });
+  /** Seconds of the line in which someone else talks (their own mic there) and the line's own person does not. */
+  const overheard = (l: { mic: number, start: number, end: number }) => {
+    const talking = (t: number, own: boolean) => items.some((u) => (u.home === l.mic) === own && (own || !u.orphan) && u.at[l.mic] && t >= u.at[l.mic][0] && t < u.at[l.mic][1]);
+    let sec = 0;
+    for (let t = l.start; t < l.end; t += 0.05) if (talking(t, false) && !talking(t, true)) sec += 0.05;
+    return sec;
+  };
+  const verdicts = j.lines.map((l) => ({ ...l, overheard: l.kind === 'ok' ? overheard(l) : 0 })).map((l) => ({ ...l, kind: l.kind === 'ok' && l.overheard > 1 ? 'overheard' : l.kind }));
+  const bad = verdicts.filter((l) => l.kind !== 'ok');
+  const perMic = Array.from({ length: m.mics }, (_, mic) => lines.filter((l) => l.mic === mic).length);
+  const words = [...verdicts].sort((a, b) => a.start - b.start)
+    .map((l) => `mic${l.mic + 1} ${l.start.toFixed(1)}–${l.end.toFixed(1)} s${l.kind === 'ok' ? '' : l.kind === 'overheard' ? ` (${l.overheard.toFixed(1)} s of other people)` : ` (${l.kind})`}`);
+  return {
+    ok: !bad.length && !j.both.length && !unheard.length,
+    perMic,
+    bad: bad.length,
+    both: j.both.length,
+    unheard: unheard.length,
+    detail: `${words.join(' | ') || 'no lines'}${j.both.length ? `; ${j.both.length} sentence(s) on two mics` : ''}`
+      + `${unheard.length ? `; not heard on their own mic: ${unheard.map((u) => `person ${u.person + 1} at ${u.start.toFixed(1)} s`).join(', ')}` : ''}`,
+  };
+}
 const median = (xs) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)] : NaN);
 export const quantile = (xs, p) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(p * (xs.length - 1))] : NaN);
 

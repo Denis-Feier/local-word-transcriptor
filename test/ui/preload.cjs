@@ -20,6 +20,8 @@ const read = (file) => {
   return Float32Array.from(pcm, (s) => s / 32768);
 };
 const AUDIO = { a: read('a.wav'), b: read('b.wav'), c: read('c.wav') };
+// A fourth voice, for a test of four mics: it adds a device with audio 'd' to window.__fake and writes d.wav.
+try { AUDIO.d = read('d.wav'); } catch { /* most tests have three voices */ }
 const LOOP = process.argv.includes('--ui-loop'); // the stress tier's soak: each mic plays its meeting over and over
 const saved = (() => { try { return JSON.parse(sessionStorage.getItem('__fake')); } catch { return null; } })();
 window.__fake = saved ?? {

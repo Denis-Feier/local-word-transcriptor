@@ -250,6 +250,7 @@ async function stressTier() {
     soak: page('soak', 150),
     meet: server('meet', (short ? 20 : (hours * 60) / 8 + 30) + COOL),
     mic3: server('mic3', 40 + COOL),
+    mic4: server('mic4', (short ? 28 : 33) + COOL), // an hour of meeting at 8× (20 minutes of it with --short), with mic3's margin
     page: page('page', 20 + COOL),
     'conn,conc,tune,disk,cal': server('conn,conc,tune,disk,cal', short ? 40 : 100),
     net: page('net', short ? 20 : 100),
@@ -273,7 +274,7 @@ async function stressTier() {
   }
   // Only steady loads share the computer: bursts (several clients, overload, crashes) would slow the model in the
   // middle of the long meeting and make its trend checks fail for the wrong reason (first run, TESTING.md §12).
-  const lanes = short ? [['meet', 'page', 'net', 'dev']] : [['soak', 'dev'], ['meet', 'mic3', 'page', 'net']];
+  const lanes = short ? [['meet', 'mic4', 'page', 'net', 'dev']] : [['soak', 'dev'], ['meet', 'mic3', 'mic4', 'page', 'net']];
   console.log(`  phase A: ${lanes.map((l) => l.join(' → ')).join('  ∥  ')}`);
   await Promise.all(lanes.map(async (lane) => {
     for (const g of lane) await groups[g]();

@@ -2,7 +2,7 @@
 // against real servers. Groups run separately so run-all.ts can put them in parallel lanes.
 //
 //   node test/stress.ts --group meet [--short] [--hours 4] [--speed 8] [--recordings a.wav,b.wav]
-//   node test/stress.ts --group mic3 | load | cap [--models a,b] | eng | conn,conc,tune,disk,cal
+//   node test/stress.ts --group mic3 | mic4 | load | cap [--models a,b] | eng | conn,conc,tune,disk,cal
 // Reports (per block and per 10 minutes) go to STRESS_OUT (run-all.ts: test-results/<run>/stress/).
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,7 +18,7 @@ import { TUNING, sanitizeTuning } from '../lib/tuning.ts';
 import { sharedWords } from '../lib/wer.ts';
 import { SR, THERMAL_LEVELS, capYoungGeneration, coolDown, cooledWords, processMemory, serverMemory, settledMemory, startServer, scratch, sleep, suite, thermalPressure } from './helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, WINDOWS, openFiles, processRows } from './system.ts';
-import { CHUNK, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWords, heavy, hoursScript, judge, keepsUp, meeting, meetingFrom, memoryCheck, memoryWords, quantile, serverMemoryOk, sessionBlocks, table, truth, voices, windows } from './meeting.ts';
+import { CHUNK, MICS, SCRIPTS, Room, contentWords, finishedAfterDrop, heatIn, heatWords, heavy, hoursScript, judge, keepsUp, meeting, meetingFrom, memoryCheck, memoryWords, quantile, serverMemoryOk, sessionBlocks, table, truth, voices, windows } from './meeting.ts';
 
 /** What play() records: every message with the audio sent when it arrived (sentSec), the probes and the memory samples. */
 type Played = {
@@ -92,7 +92,7 @@ const familyRss = (serverPid) => Math.round(family(serverPid).reduce((sum, r) =>
  */
 async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio = true, onChunk, cutAt = Infinity, startAt = 0, probe = true, waitMs = 300000, room = new Room(m), from = 0, resume = null }: PlayOptions = {}): Promise<Played> {
   const ws = new WebSocket(server.ws('?mics'));
-  const r: Played = { finals: [], allFinals: [], partials: [], starts: new Set(), errors: [], files: [], statuses: [], tuning: [], behind: [], unknown: [], sentSec: from * STEP, sentPerMic: [0, 0, 0], probes: [], memory: [], heat: [], backlog: [], closed: false, ws, wallSec: 0, missingFinals: 0 };
+  const r: Played = { finals: [], allFinals: [], partials: [], starts: new Set(), errors: [], files: [], statuses: [], tuning: [], behind: [], unknown: [], sentSec: from * STEP, sentPerMic: MICS.map(() => 0), probes: [], memory: [], heat: [], backlog: [], closed: false, ws, wallSec: 0, missingFinals: 0 };
   const finalIds = new Set();
   ws.on('message', (data) => {
     const msg = JSON.parse(data.toString());
@@ -338,19 +338,26 @@ function devices(statuses: any[]) {
   return { seen, gpu, fallback, detail: `${seen.join(', ') || 'no ready status'}${fallback ? `; fallback: ${String(fallback).split('\n')[0].slice(0, 100)}` : ''}` };
 }
 
-// ---------- MEET and MIC3: hours-long meetings ----------
+// ---------- MEET, MIC3 and MIC4: hours-long meetings ----------
 
-async function longMeeting(three) {
-  const minutes = three ? SCRIPTS.mic3 : short ? SCRIPTS.short : hours === 4 ? SCRIPTS.full : hoursScript(hours);
+/**
+ * A long meeting on `mics` mics. Two: the whole script (the meet group). Three: two hours with MAX_MICS=3, a room
+ * that allows fewer mics than the app can take (the mic3 group). Four: the most the app takes, on the server's own
+ * default, with a mic leaving and coming back, the settings changed and a Clear on the way (the mic4 group).
+ */
+async function longMeeting(mics = 2) {
+  const three = mics === 3;
+  const four = mics === 4;
+  const minutes = four ? (short ? SCRIPTS.mic4short : SCRIPTS.mic4) : three ? SCRIPTS.mic3 : short ? SCRIPTS.short : hours === 4 ? SCRIPTS.full : hoursScript(hours);
   // Its speed is judged, so it starts on a Mac that is not hot from the group before it (§14.5 #24).
   const cooled = await coolDown();
   // V8's young generation capped at 32 MB: at 8× it grew to 128 MB, which the memory checks read as growth (§14.5 #22)
   const server = await startServer({ model: MODEL, env: { ...(three ? { MAX_MICS: '3' } : {}), NODE_OPTIONS: capYoungGeneration() } });
   try {
-    const v = await voicesFor(server);
-    const m = meeting(v, { minutes, mics: three ? 3 : 2 });
+    const v = await voicesFor(server, { people: Math.max(3, mics) });
+    const m = meeting(v, { minutes, mics });
     const length = m.toSession(m.length);
-    console.log(`${three ? 'three mics' : 'meeting'}: ${(length / 3600).toFixed(2)} h, ${m.utterances.length} utterances, ${v.source}, ${speed}× → ~${(length / speed / 60).toFixed(0)} min; `
+    console.log(`${four ? 'four mics' : three ? 'three mics' : 'meeting'}: ${(length / 3600).toFixed(2)} h, ${m.utterances.length} utterances, ${v.source}, ${speed}× → ~${(length / speed / 60).toFixed(0)} min; `
       + `the server's young generation ≤ 32 MB (${capYoungGeneration('')}); ${cooledWords(cooled)}`);
     await warmUp(server, v);
     const filesBefore = await openFiles(server.pid);
@@ -358,8 +365,8 @@ async function longMeeting(three) {
     await close(r.ws);
     await sleep(3000);
     const filesAfter = await openFiles(server.pid);
-    const name = three ? 'mic3' : 'meeting';
-    const j = report(name, three ? 'Three mics, 2 hours' : `Meeting, ${(length / 3600).toFixed(1)} hours`, m, r);
+    const name = four ? 'mic4' : three ? 'mic3' : 'meeting';
+    const j = report(name, four ? `Four mics, ${(length / 3600).toFixed(1)} hours` : three ? 'Three mics, 2 hours' : `Meeting, ${(length / 3600).toFixed(1)} hours`, m, r);
     const B = Object.fromEntries(j.groups.filter((g) => !g.window).map((g) => [g.name, g]));
     const blocks = Object.values(B);
     const easy = blocks.filter((g) => ['R', 'presentation', 'break', 'R2'].includes(g.name));
@@ -376,6 +383,27 @@ async function longMeeting(three) {
     const keepsDetail = `solo lines' delay p95 R ${p(B.R.soloDelayP95)} s → R′ ${p(B.R2.soloDelayP95)} s (all lines ${p(B.R.delayP95)} → ${p(B.R2.delayP95)} s); `
       + `model ${p(B.R.modelMs, 0)} → ${p(B.R2.modelMs, 0)} ms${heatWords(heat)}`;
     const { ok: memOk, detail: memDetail } = serverMemoryCheck(r.memory, Math.min(1800, 0.25 * length));
+    if (four) {
+      // As MEET and MIC3 judge them, with the changes block among the hard ones: a mic that leaves takes its person's
+      // home with it (those lines may go anywhere, as truth() says), and the speaker plays in the room.
+      t.check('STRESS-MIC4-01', 'four mics: every line on the right mic (none in the easy blocks, ≤ 1 % in the hard ones), nothing lost, no phantom lines',
+        attribution && caught && j.all.phantom === 0, `wrong+both/lines: ${attrDetail}; ${caughtDetail}; phantom ${j.all.phantom}`);
+      const perMic = MICS.map((_, mic) => r.finals.filter((f) => f.mic === mic).length);
+      const outside = r.finals.filter((f) => !(f.mic >= 0 && f.mic < mics)).length;
+      t.check('STRESS-MIC4-02', 'four mics: each of the four has its own lines, and no line names a mic that is not there',
+        perMic.every((n) => n > 0) && outside === 0, `lines per mic ${perMic.join(', ')}; ${outside} on another mic number`);
+      const noDrift = drift.every((x) => Math.abs(x.d) <= 0.1);
+      t.check('STRESS-MIC4-03', 'four mics: no clock drift, keeps up, memory flat', noDrift && keptUp && memOk,
+        `drift ${drift.map((x) => `${x.name} ${p(x.d)}`).join(', ')}; ${keepsDetail}; ${memDetail}`, { known: noDrift && memOk && heavy(heat) });
+      const files = checkFiles(server.transcripts, r, m.events.filter((e) => e.type === 'clear').length, length);
+      t.check('STRESS-MIC4-04', 'four mics: every line in the .txt, a WAV per mic and transcript as long as the audio that mic sent (the fourth mic leaves twice)', files.ok, files.detail);
+      const layouts = m.events.filter((e) => e.type === 'layout').map((e) => e.count);
+      t.check('STRESS-MIC4-05', 'four mics: the server answers within 500 ms throughout, no error, open files back to the baseline',
+        probeMax(r) <= 500 && r.errors.length === 0 && r.unknown.length === 0 && filesAfter <= filesBefore + OPEN_FILES_SLACK,
+        `slowest of ${r.probes.length} probes: ${probeMax(r)} ms; ${r.errors.length} errors${r.errors[0] ? ` (${r.errors[0].message})` : ''}; ${r.unknown.length} unknown messages; `
+        + `${OPEN_FILES} ${filesBefore} → ${filesAfter}; mics sent: 4${layouts.map((c) => ` → ${c}`).join('')}`);
+      return;
+    }
     if (three) {
       t.check('STRESS-MIC3-01', 'three mics for 2 hours: lines on the right mic, nothing lost, no phantom lines',
         attribution && caught && j.all.phantom === 0, `wrong+both/lines: ${attrDetail}; ${caughtDetail}; phantom ${j.all.phantom}`);
@@ -409,7 +437,7 @@ async function longMeeting(three) {
     const dev = devices(r.statuses);
     t.check('STRESS-MEET-14', 'the model stays on the GPU for the whole meeting (no move to the CPU)', dev.gpu, dev.detail);
   } finally {
-    keepLog(server, three ? 'mic3' : 'meeting');
+    keepLog(server, four ? 'mic4' : three ? 'mic3' : 'meeting');
     await server.stop();
   }
 }
@@ -974,8 +1002,9 @@ async function calibration() {
 // ---------- run ----------
 
 const GROUPS = {
-  meet: () => longMeeting(false),
-  mic3: () => (short ? t.skip('STRESS-MIC3-01', 'three mics for 2 hours', 'not in --short') : longMeeting(true)),
+  meet: () => longMeeting(2),
+  mic3: () => (short ? t.skip('STRESS-MIC3-01', 'three mics for 2 hours', 'not in --short') : longMeeting(3)),
+  mic4: () => longMeeting(4),
   load: async () => {
     await overload(MODEL, short ? 10 : 60, MODEL);
     if (!short && usable('canary-1b-v2')) await overload('canary-1b-v2', 20, 'canary-1b-v2');

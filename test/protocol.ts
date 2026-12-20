@@ -15,6 +15,7 @@ import { parseMarks } from '../lib/calibrate.ts';
 import { calibrationScript } from '../lib/calibration-script.ts';
 import { MAX_BYTES } from '../lib/calibration-recording.ts';
 import type { TestServer } from '../types/test.ts';
+import { FOUR_MIC_ROOM, Room, fourMicRoom, seats } from './meeting.ts';
 
 const t = suite('protocol');
 const { A, B } = speakers();
@@ -44,6 +45,15 @@ async function connect(server: TestServer, { mono = false }: { mono?: boolean } 
           ws.send(frame.buffer);
         }
         at += n;
+        if (i % 8 === 7) await sleep(100);
+      }
+    },
+    /** Play a room of meeting.ts: its frames as the page sends them (none while it reopens its capture), faster than real time. */
+    async room(m: any) {
+      const r = new Room(m);
+      for (let i = 0; i < m.chunks; i++) {
+        const frame = r.frame(i);
+        if (frame) ws.send(frame);
         if (i % 8 === 7) await sleep(100);
       }
     },
@@ -514,6 +524,102 @@ try {
 } finally {
   await s5.stop();
   await fake.close();
+}
+
+// ---------- four mics, the most the app takes ----------
+// The model is the ElevenLabs stand-in, so these run on a computer without a speech model: which mic a line is on is
+// the server's own work (the frames, voice detection, the gate between mics, the copy check), whatever writes the
+// words. SCN-10 and SCN-11 ask the same of the real model. Every sentence gets words of its own from the stand-in.
+{
+  const cloud = await fakeElevenLabs({ text: (c) => `rostirea${c.index} cuvântul${c.index} fraza${c.index}` });
+  const cloudEnv = { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: cloud.url };
+  const four = await startServer({ model: 'elevenlabs-scribe-v2', env: cloudEnv }); // MAX_MICS unset: four
+  const two = await startServer({ model: 'elevenlabs-scribe-v2', env: { ...cloudEnv, MAX_MICS: '2' } });
+  const lineOf = (f: any) => ({ mic: f.mic as number, start: f.start as number, end: f.end as number, text: f.text as string });
+  /** Play a room with Save audio on, Stop, and read what came back and what is on disk. */
+  const record = async (server: TestServer, m: any, lines: number) => {
+    const c = await connect(server);
+    await sleep(200);
+    c.json({ type: 'options', saveAudio: true });
+    await c.room(m);
+    c.json({ type: 'flush' });
+    await waitFor(() => c.finals().length >= lines && cloud.connections.every((x) => !x.audio.length || x.committed), 15000);
+    await sleep(600);
+    const finals = c.finals();
+    const max = c.last('mics')?.max;
+    const micNumbers = [...new Set(c.msgs.filter((x) => 'mic' in x).map((x) => x.mic as number))].sort();
+    await c.close();
+    const files = fs.readdirSync(server.transcripts).sort();
+    const wavs = files.filter((f) => f.endsWith('.wav'));
+    const wavSec = wavs.map((f) => (fs.statSync(path.join(server.transcripts, f)).size - 44) / (2 * SR));
+    const txt = files.filter((f) => f.endsWith('.txt')).flatMap((f) => fs.readFileSync(path.join(server.transcripts, f), 'utf8').split('\n').filter(Boolean));
+    const txtMics = txt.map((l) => l.match(/^\[\d\d:\d\d\] Mic (\d): \S/)?.[1] ?? '?').join('');
+    fs.rmSync(server.transcripts, { recursive: true, force: true }); // the next recording's files alone
+    return { finals, max, micNumbers, wavs, wavSec, txtMics, seats: seats(m, finals.map(lineOf)) };
+  };
+  const wavWords = (r: Awaited<ReturnType<typeof record>>) => r.wavs.map((f, i) => `${f.replace(/^.*?(-mic\d)?\.wav$/, '$1') || 'one mic'} ${r.wavSec[i].toFixed(1)} s`).join(', ');
+  const ran = new Set<string>(); // which of the four got to their check, so a crash fails the others by name
+  const check: typeof t.check = (id, ...rest) => (ran.add(id), t.check(id, ...rest));
+  try {
+    const m = fourMicRoom();
+    let r = await record(four, m, FOUR_MIC_ROOM.lines);
+    check('PROT-MIC-07', 'four mics in every frame, the default limit: four people in turn, then mics 3 and 4 at once, then mic 1: 7 lines, each with its speaker\'s mic (0…3), none twice; a WAV per mic (-mic1…-mic4) as long as the audio; the .txt names Mic 1…Mic 4',
+      r.max === 4 && r.seats.ok && r.finals.length === FOUR_MIC_ROOM.lines && r.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join()
+        && r.wavs.length === 4 && r.wavs.every((f, i) => f.endsWith(`-mic${i + 1}.wav`)) && r.wavSec.every((x) => Math.abs(x - m.length) < 0.2) && /^1234(34|43)1$/.test(r.txtMics),
+      `limit ${r.max}; ${r.seats.detail}; WAVs: ${wavWords(r)} (${m.length.toFixed(1)} s sent); .txt mics ${r.txtMics}`);
+
+    // The fourth mic is taken out in the page after the first turn and chosen again before its person talks: frames of
+    // three mics meanwhile, and no audio for 0.3 s each time the page reopens its capture.
+    const away = fourMicRoom({ fourthAway: true });
+    const awaySec = FOUR_MIC_ROOM.away[1] - FOUR_MIC_ROOM.away[0];
+    r = await record(four, away, FOUR_MIC_ROOM.lines);
+    check('PROT-MIC-08', 'the fourth of four mics taken out for 10 s between two turns and chosen again: the same 7 lines on the same mics; still one WAV per mic, mic 4\'s shorter by the time it was away',
+      r.seats.ok && r.finals.length === FOUR_MIC_ROOM.lines && r.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && r.wavs.length === 4
+        && [0, 1, 2].every((i) => Math.abs(r.wavSec[i] - (away.length - 0.6)) < 0.2) && Math.abs(r.wavSec[3] - (away.length - awaySec - 0.3)) < 0.2,
+      `${r.seats.detail}; WAVs: ${wavWords(r)} (${(away.length - 0.6).toFixed(1)} s sent, mic 4 ${(away.length - awaySec - 0.3).toFixed(1)} s)`);
+
+    // A frame of five mics (a page that ignores the limit): the first four are used. A fifth person, alone on the fifth
+    // mic, is not heard at all; then the person on mic 4 talks, in the same five-mic frames.
+    const c = await connect(four);
+    await sleep(200);
+    c.json({ type: 'options', saveAudio: true });
+    const quiet = new Float32Array(A.length + B.length + 4 * SR);
+    const fifth = quiet.slice();
+    fifth.set(A, 1.5 * SR);
+    const fourth = quiet.slice();
+    fourth.set(B, Math.round(1.5 * SR) + A.length + SR);
+    await c.audio([null, null, null, fourth, fifth], quiet.length / SR);
+    c.json({ type: 'flush' });
+    await waitFor(() => c.finals().length >= 1 && cloud.connections.every((x) => !x.audio.length || x.committed), 15000);
+    await sleep(600);
+    const fiveMics = [...new Set(c.msgs.filter((x) => 'mic' in x).map((x) => x.mic as number))].sort();
+    const fiveFinals = c.finals();
+    const open = c.ws.readyState === WebSocket.OPEN;
+    await c.close();
+    const fiveWavs = fs.readdirSync(four.transcripts).filter((f) => f.endsWith('.wav')).sort();
+    const bStart = 1.5 + A.length / SR + 1;
+    check('PROT-MIC-09', 'frames of five mics: the first four are used: the person alone on a fifth mic gets no line and no message names a fifth mic; the person on mic 4 gets theirs; four WAVs; the connection stays open',
+      open && fiveFinals.length >= 1 && fiveFinals.every((f) => f.mic === 3 && f.start > bStart - 0.5) && fiveMics.every((x) => x >= 0 && x <= 3)
+        && fiveWavs.length === 4 && fiveWavs.every((f, i) => f.endsWith(`-mic${i + 1}.wav`)),
+      `lines ${fiveFinals.map((f) => `mic${f.mic + 1} ${f.start.toFixed(1)}–${f.end.toFixed(1)} s`).join(' | ') || 'none'} (the fifth mic's person talks 1.5–${(1.5 + A.length / SR).toFixed(1)} s, mic 4's from ${bStart.toFixed(1)} s); `
+        + `mics named in messages: ${fiveMics.map((x) => x + 1).join(', ') || 'none'}; ${fiveWavs.length} WAVs; connection ${open ? 'open' : 'closed'}`);
+
+    // A room that allows two mics (MAX_MICS=2) and a page that sends four: the first two are used. The people on mics
+    // 1 and 2 keep their lines; what the people on mics 3 and 4 say may be heard on either (their own mics are not
+    // there), so those lines are not judged, only that none names a third or fourth mic.
+    r = await record(two, m, 3);
+    const own = r.finals.map(lineOf).filter((l) => m.utterances.some((u: any) => u.person < 2 && l.mic === u.person && Math.min(l.end, u.end + 0.5) - Math.max(l.start, u.start) > 0.5 * (u.end - u.start)));
+    check('PROT-MIC-10', 'MAX_MICS=2 and a page that sends four mics: the limit is told as 2, only mics 1 and 2 are named in lines and messages, their people\'s three sentences are theirs, and two WAVs are written',
+      r.max === 2 && r.finals.every((f) => f.mic === 0 || f.mic === 1) && r.micNumbers.every((x) => x === 0 || x === 1) && own.length >= 3
+        && r.wavs.length === 2 && r.wavs.every((f, i) => f.endsWith(`-mic${i + 1}.wav`)) && r.wavSec.every((x) => Math.abs(x - m.length) < 0.2),
+      `limit ${r.max}; lines ${r.finals.map((f) => `mic${f.mic + 1} ${f.start.toFixed(1)}–${f.end.toFixed(1)} s`).join(' | ')}; ${own.length} of the 3 sentences of mics 1 and 2 on their mic; WAVs: ${wavWords(r)}`);
+  } catch (err: any) {
+    for (const id of ['PROT-MIC-07', 'PROT-MIC-08', 'PROT-MIC-09', 'PROT-MIC-10'].filter((id) => !ran.has(id))) t.check(id, 'the four-mic checks ran', false, err.stack);
+  } finally {
+    await four.stop();
+    await two.stop();
+    await cloud.close();
+  }
 }
 
 /** A server's child processes (its model's process): pid and name, from pgrep. */

@@ -11,6 +11,7 @@ const MIN_CLARITY = 10; // dB above a mic's noise; the detector stays on briefly
 const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, for deficit() and louder()
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
 const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech theirsFrom() cuts off, and of one's own it keeps
+const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
 
 const db = (level: number) => 20 * Math.log10(Math.max(level, 1e-9));
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
@@ -24,8 +25,8 @@ type Entry = { frames: Frame[]; speech: boolean[]; clarity: number[] };
  * QUIET_FRAMES frames in which no mic heard speech (CrosstalkGate.#learn). Not an average: the detector can take most
  * of a second to notice someone starting softly ("Era…"), and those frames, learned as noise, made a mic look 10–20 dB
  * noisier until the next long pause, so the other mic's bleed won (issue #3). Being louder than the room, they rarely
- * reach the quietest fifth, and neither do a door or a chair. Until the first quiet frame every mic counts as equally
- * noisy.
+ * reach the quietest fifth, and neither do a door or a chair. Until its first quiet frame a mic counts as noisy as the
+ * others (CrosstalkGate.floorDb).
  */
 class NoiseFloor {
   db = db(MIN_FLOOR);
@@ -80,6 +81,7 @@ export class CrosstalkGate {
   past: Entry[];
   ahead: Entry[];
   counts: { speech: number; kept: number }[];
+  settling: number;
 
   /** floors: each mic's noise as learned before the mics changed (the same devices, most likely), kept if given. */
   constructor(count: number, marginDb: number, floors: Floor[] = []) {
@@ -92,6 +94,7 @@ export class CrosstalkGate {
     this.past = []; // decided entries, kept as look-back
     this.ahead = []; // entries waiting for look-ahead
     this.counts = frames0(count); // speech frames per mic, and how many were kept, for report()
+    this.settling = floors.some((floor) => floor?.learned) ? SETTLE : 0; // the mics changed while the meeting goes on
   }
 
   setMargin(marginDb: number) {
@@ -102,7 +105,7 @@ export class CrosstalkGate {
   push(frames: Frame[]): Frame[] | null {
     const speech = frames.map((f) => f.loud);
     const clarity = frames.map((f, mic) => {
-      const value = db(f.level) - this.floors[mic].db;
+      const value = db(f.level) - this.floorDb(mic);
       this.history[mic][f.index % HISTORY] = value;
       this.heard[mic][f.index % HISTORY] = f.loud ? 1 : 0;
       return value;
@@ -111,6 +114,20 @@ export class CrosstalkGate {
     this.#learn(frames, speech);
     this.ahead.push({ frames, speech, clarity });
     return this.ahead.length > HOLD ? this.#decide() : null;
+  }
+
+  /**
+   * A mic's noise level for its clarity: as learned, or, until its first quiet frame, the level of the mics that have
+   * one (their median). A mic chosen in the middle of a lively meeting, or one that connects late, may hear nobody
+   * pause for a long time; counted as almost silent (MIN_FLOOR) beside mics measured at their real, higher noise, it
+   * looked some 10 dB clearer than it was, and what it overheard of the others passed as its own speech. With no mic
+   * measured yet they all count the same.
+   */
+  floorDb(mic: number) {
+    const floor = this.floors[mic];
+    if (floor.learned) return floor.db;
+    const known = this.floors.filter((f) => f.learned).map((f) => f.db);
+    return known.length ? median(known) : floor.db;
   }
 
   /** Decide the frames still waiting for look-ahead (Stop pressed). */
@@ -233,10 +250,17 @@ export class CrosstalkGate {
   /**
    * Each mic's background noise, from frames in which no mic hears speech, now or in the next HOLD frames: the detector
    * often notices speech a little after it starts (and after speech it stays on a little longer by itself).
+   * Not from the first SETTLE frames after the mics changed in mid-meeting: every detector starts again then, in the
+   * middle of whatever is being said, and takes longer than HOLD frames to notice it. One such frame, of speech, was
+   * all a newly chosen mic had as its noise level (-22 dBFS, say): it then heard its own person as barely above its
+   * noise, their words went to the other mics, and that lasted until the next pause. The mics that were there keep
+   * their levels meanwhile, and a new one counts as noisy as they are (floorDb).
    */
   #learn(frames: Frame[], speech: boolean[]) {
+    const settling = this.settling > 0;
+    if (settling) this.settling--;
     if (speech.some(Boolean)) this.floors.forEach((floor) => floor.forget(this.latest - HOLD));
-    else frames.forEach((f, mic) => this.floors[mic].push(f.level, f.index));
+    else if (!settling) frames.forEach((f, mic) => this.floors[mic].push(f.level, f.index));
   }
 
   #decide() {
