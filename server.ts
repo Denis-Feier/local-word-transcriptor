@@ -10,11 +10,14 @@ import { Session } from './lib/session.ts';
 import { TUNING, tuningFrom, sanitizeTuning, applyTuning, micTuningFrom, vadWith } from './lib/tuning.ts';
 import { ProfileRefusal, ProfileStore } from './lib/profiles.ts';
 import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from './lib/calibration-script.ts';
-import { MAX_BYTES, Refusal, checkMarks, samplesOf, saveRecording } from './lib/calibration-recording.ts';
+import { MAX_BYTES, Refusal, checkMarks, samplesOf, saveRecording, tooShort } from './lib/calibration-recording.ts';
+import { calibrate, toSummary } from './lib/calibrate.ts';
+import { SileroDetector, VadPool } from './lib/vad.ts';
+import { resultToText } from './lib/text.ts';
 import { SAMPLE_RATE } from './lib/wav.ts';
 import type { MicMode, Settings, TuningPatch, VadConfig } from './types/config.ts';
 import type { Profile } from './types/profile.ts';
-import type { CalibrationRefusal, ScriptResponse } from './types/calibration.ts';
+import type { CalibrationLine, CalibrationProfileRefusal, CalibrationProfileSaved, CalibrationRefusal, Mark, ScriptResponse } from './types/calibration.ts';
 import type { ClientMessage, MicModelsMessage, MicSettingsMessage, ModelsMessage, ServerMessage, StatusMessage, TuningMessage } from './types/protocol.ts';
 
 const PUBLIC = path.join(ROOT, 'public');
@@ -278,19 +281,22 @@ const recordingNow = () => [...sessions].some((s) => s.heard && !s.stopped && !s
 const sendJson = (res: http.ServerResponse, status: number, body: object, headers: http.OutgoingHttpHeaders = {}) =>
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache', ...headers }).end(JSON.stringify(body));
 
+/** What a calibration route answers when it refuses: the status, and the reason in the page's terms. */
+const refuser = (res: http.ServerResponse) => ({ status, code, message }: Refusal) => {
+  const body: CalibrationRefusal = { error: code, message };
+  sendJson(res, status, body, { Connection: 'close' }); // what is left of the body is not read
+};
+
 /**
- * POST /calibrate/recording (#83, phase 2a): the reading screens' recording (the body: 16 kHz mono Float32) and their
- * marks (X-Marks: [{ id, start, end }]); ?mixed=1 when the mixed part was read, ?name= the person's name. Saved into the
- * calibration folder for `npm run calibrate`; the answer says where, and the command. Refused from another website
- * (403), while a meeting records (409, as POST /calibrate will be: the analysis needs the model), when it is longer
- * than a calibration can be (413, before the body is read) and when the marks don't fit the script or the recording (400).
+ * The reading screens' recording, for POST /calibrate/recording and POST /calibrate: the body (16 kHz mono Float32)
+ * and the marks (X-Marks: [{ id, start, end }]); ?mixed=1 when the mixed part was read. Refused from another website
+ * (403), while a meeting records (409: the analysis needs the model, and a meeting comes first), when it is longer
+ * than a calibration can be (413, before the body is read) and when the marks don't fit the script or the recording
+ * (400). `use` gets a recording that passed every check.
  */
-function saveCalibration(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
-  const refuse = ({ status, code, message }: Refusal) => {
-    const body: CalibrationRefusal = { error: code, message };
-    sendJson(res, status, body, { Connection: 'close' }); // what is left of the body is not read
-  };
-  if (!sameOrigin({ origin: req.headers.origin ?? '', req })) return refuse(new Refusal(403, 'forbidden', 'Only the app\'s own page can save a calibration.'));
+function receiveRecording(req: http.IncomingMessage, res: http.ServerResponse, url: URL, use: (recording: { samples: Float32Array; marks: Mark[]; mixed: boolean }) => void) {
+  const refuse = refuser(res);
+  if (!sameOrigin({ origin: req.headers.origin ?? '', req })) return refuse(new Refusal(403, 'forbidden', 'Only the app\'s own page can save or analyse a calibration.'));
   if (recordingNow()) return refuse(new Refusal(409, 'busy', 'A meeting is being recorded. Stop it first.'));
   const tooLarge = new Refusal(413, 'too-large', `A calibration recording lasts at most ${MAX_SECONDS / 60} minutes.`);
   if (Number(req.headers['content-length']) > MAX_BYTES) return refuse(tooLarge);
@@ -303,18 +309,163 @@ function saveCalibration(req: http.IncomingMessage, res: http.ServerResponse, ur
   });
   req.on('end', () => {
     if (res.headersSent) return;
+    let recording;
     try {
       const samples = samplesOf(Buffer.concat(chunks));
       const mixed = url.searchParams.get('mixed') === '1';
-      const marks = checkMarks(req.headers['x-marks'] as string | undefined, { mixed, seconds: samples.length / SAMPLE_RATE });
+      recording = { samples, mixed, marks: checkMarks(req.headers['x-marks'] as string | undefined, { mixed, seconds: samples.length / SAMPLE_RATE }) };
+    } catch (err: any) {
+      if (err instanceof Refusal) return refuse(err);
+      return refuse(new Refusal(500, 'failed', err.message));
+    }
+    use(recording);
+  });
+}
+
+/**
+ * POST /calibrate/recording (#83, phase 2a, and the result screen's Keep): the recording saved into the calibration
+ * folder for `npm run calibrate`, ?name= the person's name in the file names; the answer says where, and the command.
+ */
+function saveCalibration(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+  receiveRecording(req, res, url, ({ samples, marks, mixed }) => {
+    try {
       const saved = saveRecording(config.calibrationDir, { samples, marks, mixed, name: url.searchParams.get('name') ?? '' });
       console.log(`  Calibration recording saved: ${saved.wav} (${(samples.length / SAMPLE_RATE).toFixed(0)} s, ${marks.length} marks)`);
       sendJson(res, 200, saved);
     } catch (err: any) {
-      if (err instanceof Refusal) return refuse(err);
       console.error(`Could not save the calibration recording: ${err.message}`);
-      refuse(new Refusal(500, 'failed', err.message));
+      refuser(res)(new Refusal(500, 'failed', err.message));
     }
+  });
+}
+
+/** The analysis running now (one at a time: it runs the voice detector nine times and the model on every sentence). */
+let analysing: AbortController | null = null;
+/** Why an analysis stopped early: the page closed the request (Cancel), or a meeting started. */
+const CANCELLED = new Error('The page cancelled the analysis.');
+const MEETING = new Error('A meeting started, so the analysis stopped. The recording is still on the calibration page: analyse it again after the meeting.');
+
+/**
+ * POST /calibrate (#83, phase 2b): the reading screens' recording analysed here, with the room's settings to beat and
+ * the room's model to write out the sentences (never the cloud model: a calibration sends nothing away, and then goes
+ * by the counts alone). Besides receiveRecording's refusals: 409 while another analysis runs, 422 when too little was
+ * read (tooShort). The answer is a stream of lines (CalibrationLine): progress, then the result's summary or an error.
+ * Closing the request (the page's Cancel) stops the analysis; a meeting that starts meanwhile stops it too. Nothing is
+ * stored: the recording is only in memory, and is saved only if the page sends it to POST /calibrate/recording (Keep).
+ */
+function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+  const refuse = refuser(res);
+  const another = () => new Refusal(409, 'analysing', 'Another calibration is being analysed. Wait for it to finish, or cancel it.');
+  if (analysing) return refuse(another());
+  receiveRecording(req, res, url, async ({ samples, marks }) => {
+    if (analysing) return refuse(another());
+    const short = tooShort(marks);
+    if (short) return refuse(new Refusal(422, 'too-short', short));
+    if (!fs.existsSync(config.vad.sileroModel)) return refuse(new Refusal(500, 'failed', 'A calibration needs the Silero voice detector, which is not here. Run "npm run setup".'));
+    const controller = new AbortController();
+    analysing = controller;
+    // Cancelled: it stops at its next step (up to a detector run's time), and a new analysis may start at once.
+    const cancel = () => {
+      controller.abort(CANCELLED);
+      if (analysing === controller) analysing = null;
+    };
+    res.on('close', cancel); // the page went away or pressed Cancel; after the last line the listener is gone
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache' });
+    const line = (msg: CalibrationLine) => res.write(`${JSON.stringify(msg)}\n`);
+    const model = transcriber.model;
+    const local = Boolean(model && !model.cloud && transcriber.state === 'ready');
+    let modelFailed = false;
+    line({ type: 'start', model: local ? (model?.label ?? null) : null, cloud: Boolean(model?.cloud) });
+    const pool = new VadPool({ maxIdle: 0 }); // its own detectors, each freed after its run: none stays behind
+    const started = Date.now();
+    try {
+      const result = await calibrate(samples, marks, {
+        defaults: { vadThreshold: config.vad.sileroThreshold, silenceMs: config.vad.silenceMs, minSpeechMs: config.vad.minSpeechMs },
+        detector: (threshold) => new SileroDetector({ model: config.vad.sileroModel, threshold, pool }),
+        // The room's model as it is loaded, told the room's language; so the language part is not run (languageHint).
+        transcribe: local ? async ({ samples: clip }) => {
+          try {
+            return resultToText(await transcriber.transcribe(clip, { fallback: true }));
+          } catch (err) {
+            modelFailed = true;
+            throw err;
+          }
+        } : null,
+        model: local ? (model?.id ?? null) : null,
+        languageHint: false,
+        preRollMs: config.vad.preRollMs,
+        maxSegmentSec: config.vad.maxSegmentSec,
+        signal: controller.signal,
+        onProgress: (stage, done, total) => {
+          if (recordingNow()) controller.abort(MEETING);
+          else line({ type: 'progress', stage, done, total });
+        },
+      });
+      const summary = toSummary(result, marks);
+      if (model?.cloud) summary.findings = summary.findings.map((f) => (f.code === 'no-model' ? { code: 'cloud-model' } : f));
+      line({ type: 'result', summary });
+      console.log(`  Calibration analysed in ${((Date.now() - started) / 1000).toFixed(1)} s: ${summary.verdict === 'own' ? 'own settings' : 'the room\'s settings suit'}.`);
+    } catch (err: any) {
+      const reason = controller.signal.reason;
+      if (reason === CANCELLED) console.log('  Calibration analysis cancelled.');
+      else if (reason === MEETING) line({ type: 'error', code: 'busy', message: MEETING.message });
+      else if (modelFailed) line({ type: 'error', code: 'model', message: `The speech model failed: ${err.message}` });
+      else {
+        console.error(`Calibration analysis failed: ${err.stack}`);
+        line({ type: 'error', code: 'failed', message: err.message });
+      }
+    } finally {
+      res.off('close', cancel);
+      if (analysing === controller) analysing = null;
+      res.end();
+    }
+  });
+}
+
+/**
+ * POST /calibrate/profile (the per-mic plan's step 5): a calibration's result saved as a profile under a name no other
+ * profile has (JSON: CalibrationProfileRequest), with the room's model, and given to a mic slot when `mic` is one: then
+ * each mic has its own settings (micMode 'perMic'). Every window gets the new settings. 400 with the store's reason
+ * (a name taken, empty or too long; too many profiles), 403 from another website, 500 when it could not be written.
+ */
+function saveCalibrationProfile(req: http.IncomingMessage, res: http.ServerResponse) {
+  const refuse = (status: number, error: CalibrationProfileRefusal['error'], message: string) => sendJson(res, status, { error, message } satisfies CalibrationProfileRefusal, { Connection: 'close' });
+  if (!sameOrigin({ origin: req.headers.origin ?? '', req })) return refuse(403, 'forbidden', 'Only the app\'s own page can save a calibration.');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  req.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size <= 16 * 1024) chunks.push(chunk);
+    else if (!res.headersSent) refuse(413, 'bad-request', 'Too long for a profile.');
+  });
+  req.on('end', () => {
+    if (res.headersSent) return;
+    let body: any;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      return refuse(400, 'bad-request', 'The profile is not JSON.');
+    }
+    const s = body?.settings;
+    const number = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+    if (!s || !number(s.vadThreshold) || !number(s.silenceMs) || !number(s.minSpeechMs)) return refuse(400, 'bad-request', 'The profile needs the three settings of a calibration.');
+    const mic = body.mic === null || body.mic === undefined ? null : body.mic;
+    if (mic !== null && !(Number.isInteger(mic) && mic >= 0 && mic < config.maxMics)) return refuse(400, 'bad-request', `There is no mic ${String(mic).slice(0, 10)} here.`);
+    let profile: Profile;
+    try {
+      const tuning = { vadThreshold: s.vadThreshold, silenceMs: s.silenceMs, minSpeechMs: s.minSpeechMs };
+      profile = profiles.create({ name: body.name, tuning, model: null, calibration: body.calibration && { ...body.calibration, mic } }, micTuningFrom(config));
+    } catch (err: any) {
+      if (!(err instanceof ProfileRefusal)) throw err;
+      return refuse(err.code === 'not-saved' ? 500 : 400, err.code, err.message);
+    }
+    if (mic !== null) {
+      micProfiles[mic] = profile.id;
+      micMode = 'perMic';
+    }
+    micSettingsChanged();
+    console.log(`  Calibration saved as the profile "${profile.name}"${mic !== null ? `, given to Mic ${mic + 1}` : ''}.`);
+    sendJson(res, 200, { id: profile.id, name: profile.name, mic } satisfies CalibrationProfileSaved);
   });
 }
 
@@ -361,6 +512,8 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, body);
   }
   if (req.method === 'POST' && url.pathname === '/calibrate/recording') return saveCalibration(req, res, url);
+  if (req.method === 'POST' && url.pathname === '/calibrate') return analyseCalibration(req, res, url);
+  if (req.method === 'POST' && url.pathname === '/calibrate/profile') return saveCalibrationProfile(req, res);
   const entry = STATIC[url.pathname];
   if (req.method !== 'GET' || !entry) {
     res.writeHead(404).end('Not found');

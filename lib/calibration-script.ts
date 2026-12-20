@@ -15,6 +15,12 @@ export const FREE_TALK_SEC = 60;
  * minutes. The reading screens get it with the script and stop before it.
  */
 export const MAX_SECONDS = 8 * 60;
+/**
+ * The least a calibration is analysed on (#83's design): 15 of the 20 read sentences, and 30 s of free talk. The
+ * reading screens ask for the missing sentences, and Finish waits for the 30 s; POST /calibrate checks both again.
+ */
+export const MIN_READ = 15;
+export const MIN_TALK_SEC = 30;
 
 const READ: [text: string, short?: boolean][] = [
   ['Bună ziua tuturor, să începem ședința de astăzi.'],

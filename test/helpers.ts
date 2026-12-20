@@ -12,7 +12,8 @@ import { WebSocketServer } from 'ws';
 import { decodeWav, encodeWav } from '../lib/wav.ts';
 import { calibrationScript, SILENCE_SEC, FREE_TALK_SEC, MAX_SECONDS } from '../lib/calibration-script.ts';
 import { residentMemory } from './system.ts';
-import type { FakeCalibrationPost, FakeConnection, FakeElevenLabs, FakeServer, StartServerOptions, StreamResult, Suite, TestCase, TestServer } from '../types/test.ts';
+import type { FakeAnalysisPlan, FakeCalibrationPost, FakeConnection, FakeElevenLabs, FakeServer, StartServerOptions, StreamResult, Suite, TestCase, TestServer } from '../types/test.ts';
+import type { CalibrationSummary } from '../types/calibration.ts';
 import type { ServerMessage } from '../types/protocol.ts';
 
 /** serverMemory(): MB, as the system charges it (and its resident size) and as the server reports its parts (#48). */
@@ -401,6 +402,33 @@ export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propozi�
 }
 
 /**
+ * A calibration's summary as POST /calibrate gives it (CalibrationSummary), for the stand-in: by default the room's
+ * settings suit (20 read, 3 short replies, all heard, 5 % of the words wrong, with the model "fake"); `over` changes any
+ * part of it.
+ */
+export function fakeSummary(over: Partial<CalibrationSummary> = {}): CalibrationSummary {
+  const room = { vadThreshold: 0.5, silenceMs: 700, minSpeechMs: 250 };
+  const counts = { cut: 0, merged: 0, missed: 0, missedShort: 0, falseSegments: 0 };
+  return {
+    verdict: 'room', room, pick: { ...room }, counts: { room: { ...counts }, pick: { ...counts } }, read: 20, shortRead: 3,
+    wer: { room: 0.05, pick: 0.05 }, levels: { noiseDb: -61, speechDb: -34, speechAboveNoiseDb: 27 }, pauseP95Ms: 600, wordsPerSecond: 2.4,
+    findings: [{ code: 'room-suits' }], far: [], language: null, model: 'fake', tried: 297, transcribed: 10, seconds: 190, at: '2026-12-20T10:00:00.000Z',
+    ...over,
+  };
+}
+
+/** The lines of an analysis that goes well: the model, each step's progress, then the result (fakeSummary(over)). */
+export function fakeAnalysis(over: Partial<CalibrationSummary> = {}, { model = 'Fake model' as string | null, cloud = false } = {}): object[] {
+  return [
+    { type: 'start', model, cloud },
+    { type: 'progress', stage: 'detect', done: 0, total: 9 }, { type: 'progress', stage: 'detect', done: 9, total: 9 },
+    { type: 'progress', stage: 'replay', done: 132, total: 297 }, { type: 'progress', stage: 'replay', done: 297, total: 297 },
+    ...(model ? [{ type: 'progress', stage: 'transcribe', done: 30, total: 60 }, { type: 'progress', stage: 'transcribe', done: 60, total: 60 }] : []),
+    { type: 'result', summary: fakeSummary(over) },
+  ];
+}
+
+/**
  * A stand-in for server.ts, for tests of the page alone: serves the page's files (the routes server.ts lists) and
  * sends the page whatever the test wants. On connecting the page gets a ready fake model, then `greet` (e.g. the
  * tuning message), then the limit of four mics. send() goes to the newest connection.
@@ -410,6 +438,11 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
   const posts: FakeCalibrationPost[] = [];
   const answers: { status: number; body: object }[] = [];
   const scriptDelays: number[] = [];
+  const analyses: FakeCalibrationPost[] = [];
+  const analysisPlans: FakeAnalysisPlan[] = [];
+  const profilePosts: any[] = [];
+  const profileAnswers: { status: number; body: object }[] = [];
+  let closed = 0;
   let connections = 0;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url as string, 'http://x');
@@ -421,6 +454,44 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
       const delay = scriptDelays.shift();
       if (delay) setTimeout(answer, delay); // answers can come in another order than their requests
       else answer();
+      return;
+    }
+    // The analysis (phase 2b): recorded, then answered as the next plan says, line by line.
+    if (req.method === 'POST' && url.pathname === '/calibrate') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        analyses.push({ query: Object.fromEntries(url.searchParams), headers: req.headers, body: Buffer.concat(chunks) });
+        const plan = analysisPlans.shift() ?? { lines: fakeAnalysis(), gapMs: 150 };
+        if (plan.status && plan.status !== 200) return res.writeHead(plan.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(plan.body ?? {}));
+        let ended = false;
+        res.on('close', () => {
+          if (!ended) closed++;
+        });
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+        for (const line of plan.lines ?? []) {
+          if (res.destroyed) return;
+          res.write(`${JSON.stringify(line)}\n`);
+          await new Promise((r) => setTimeout(r, plan.gapMs ?? 0));
+        }
+        if (plan.open || res.destroyed) return; // left for the page to close
+        ended = true;
+        res.end();
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/calibrate/profile') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        let body: any = null;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {}
+        profilePosts.push(body);
+        const answer = profileAnswers.shift() ?? { status: 200, body: { id: `p${profilePosts.length}`, name: String(body?.name ?? '').trim(), mic: body?.mic ?? null } };
+        res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
+      });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/calibrate/recording') {
@@ -465,6 +536,11 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     posts,
     answers,
     scriptDelays,
+    analyses,
+    analysisPlans,
+    analysesClosed: () => closed,
+    profilePosts,
+    profileAnswers,
     close: () => new Promise((resolve) => {
       for (const ws of wss.clients) ws.terminate();
       wss.close();
@@ -516,6 +592,49 @@ export function speakers() {
 }
 
 export const silence = (sec: number) => new Float32Array(Math.round(sec * SR));
+
+/**
+ * A recording of the calibration script as the reading screens send it (16 kHz mono Float32, and the page's marks, ids
+ * and times only), made of the fixture's voices over seeded white noise at −60 dBFS: 10 s of quiet, `read` sentences
+ * (R1…; the script's short replies are the fixture's "Bună ziua", the others its longer sentences in turn), each with
+ * 2.5 s of quiet after it and its mark from 0.5 s before its voice to 1 s after, then `talkSec` of free talk. The words
+ * are not the script's, so a model's WER on it is high: a test of the analysis's flow and counts, not of accuracy.
+ */
+export function calibrationTake({ read = 20, talkSec = 60, gainDb = -6 }: { read?: number; talkSec?: number; gainDb?: number } = {}) {
+  const whole = loadWav(FIXTURE);
+  const g = 10 ** (gainDb / 20);
+  const clip = (a: number, b: number) => whole.slice(Math.round(a * SR), Math.round(b * SR)).map((x) => x * g);
+  const longer = [clip(0, 6.2), clip(7.5, 12.4), clip(13.4, 16)];
+  const short = clip(0, 0.85);
+  const script = calibrationScript();
+  const parts: Float32Array[] = [silence(10)];
+  const marks: { id: string; start: number; end: number }[] = [{ id: 'S', start: 0, end: 10 }];
+  let t = 10.5;
+  parts.push(silence(0.5));
+  const items = script.filter((i) => i.kind === 'read').slice(0, read);
+  items.forEach((item, k) => {
+    const voice = item.short ? short : longer[k % longer.length];
+    marks.push({ id: item.id, start: Math.round((t - 0.5) * 1000) / 1000, end: Math.round((t + voice.length / SR + 1) * 1000) / 1000 });
+    parts.push(voice, silence(2.5));
+    t += voice.length / SR + 2.5;
+  });
+  const talk: Float32Array[] = [];
+  let talked = 0;
+  for (let k = 0; talked < talkSec; k++) {
+    const piece = talked + longer[k % 3].length / SR + 1 > talkSec ? silence(talkSec - talked) : concat(longer[k % 3], silence(1));
+    talk.push(piece);
+    talked += piece.length / SR;
+  }
+  if (talkSec > 0) {
+    marks.push({ id: 'F', start: Math.round(t * 1000) / 1000, end: Math.round((t + talkSec) * 1000) / 1000 });
+    parts.push(...talk);
+  }
+  const samples = concat(...parts);
+  let seed = 11;
+  const a = 10 ** (-60 / 20) * Math.sqrt(3);
+  for (let i = 0; i < samples.length; i++) samples[i] += a * (2 * ((seed = (seed * 16807) % 2147483647) / 2147483647) - 1);
+  return { samples, marks };
+}
 export function concat(...parts: Float32Array[]) {
   const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
   let offset = 0;

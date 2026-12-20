@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { sanitizeMicTuning } from './tuning.ts';
 import type { MicTuning } from '../types/config.ts';
 import type { Profile, ProfileRefusalCode, ProfilesFile } from '../types/profile.ts';
+import type { ProfileCalibration } from '../types/calibration.ts';
 
 export const MAX_PROFILES = 100;
 export const MAX_NAME = 60;
@@ -26,6 +27,18 @@ export const cleanName = (name: unknown) => String(name ?? '').normalize('NFC').
 
 /** What two names must not share: "Ana", "ana" and "ANA " are one name, so are "Ștefan" and "Stefan". */
 export const nameKey = (name: string) => cleanName(name).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+/** What a calibration left in a profile, if it is whole (a file edited by hand may hold anything): else undefined. */
+export function sanitizeCalibration(raw: any): ProfileCalibration | undefined {
+  if (!raw || typeof raw !== 'object' || typeof raw.at !== 'string' || Number.isNaN(Date.parse(raw.at))) return undefined;
+  if (!finite(raw.noiseDb) || !finite(raw.speechAboveNoiseDb) || (raw.verdict !== 'room' && raw.verdict !== 'own')) return undefined;
+  const mic = Number.isInteger(raw.mic) && raw.mic >= 0 && raw.mic < 16 ? raw.mic : null;
+  const model = typeof raw.model === 'string' && raw.model ? raw.model.slice(0, 100) : null;
+  const round = (x: number) => Math.round(x * 10) / 10;
+  return { at: raw.at, mic, noiseDb: round(raw.noiseDb), speechAboveNoiseDb: round(raw.speechAboveNoiseDb), verdict: raw.verdict, model };
+}
 
 /** isModel: whether a profile may name this model (the server: the models this computer can run). */
 type Options = { now?: () => Date; newId?: () => string; isModel?: (id: string) => boolean };
@@ -51,18 +64,22 @@ export class ProfileStore {
 
   /** The saved profiles, oldest first: copies, so a caller cannot change them by accident. */
   list(): Profile[] {
-    return this.profiles.map((p) => ({ ...p, tuning: { ...p.tuning } }));
+    return this.profiles.map((p) => ({ ...p, tuning: { ...p.tuning }, ...(p.calibration && { calibration: { ...p.calibration } }) }));
   }
 
   get(id: string | null | undefined): Profile | null {
     return (id && this.profiles.find((p) => p.id === id)) || null;
   }
 
-  /** A new profile: `values` over the room's settings (`room`), and the room's model unless it names one. */
-  create({ name, tuning, model }: { name: unknown; tuning?: Record<string, unknown> | undefined; model?: unknown }, room: MicTuning): Profile {
+  /**
+   * A new profile: `values` over the room's settings (`room`), and the room's model unless it names one. `calibration`:
+   * what the calibration that made it measured (kept only when whole).
+   */
+  create({ name, tuning, model, calibration }: { name: unknown; tuning?: Record<string, unknown> | undefined; model?: unknown; calibration?: unknown }, room: MicTuning): Profile {
     if (this.profiles.length >= MAX_PROFILES) throw new ProfileRefusal('too-many', `At most ${MAX_PROFILES} profiles can be saved. Delete one first.`);
     const at = this.#now().toISOString();
-    const profile: Profile = { id: this.#newId(), name: this.#checkName(name), tuning: sanitizeMicTuning(tuning, room), model: this.#checkModel(model, null), created: at, updated: at };
+    const measured = sanitizeCalibration(calibration);
+    const profile: Profile = { id: this.#newId(), name: this.#checkName(name), tuning: sanitizeMicTuning(tuning, room), model: this.#checkModel(model, null), created: at, updated: at, ...(measured && { calibration: measured }) };
     this.#commit([...this.profiles, profile]);
     return profile;
   }
@@ -151,7 +168,8 @@ export class ProfileStore {
       const at = typeof entry.created === 'string' ? entry.created : new Date(0).toISOString();
       // A model is kept as it is, even one this computer cannot run: the server uses the room's model for it.
       const model = typeof entry.model === 'string' && entry.model ? entry.model : null;
-      out.push({ id: entry.id, name, tuning: sanitizeMicTuning(entry.tuning, room), model, created: at, updated: typeof entry.updated === 'string' ? entry.updated : at });
+      const calibration = sanitizeCalibration(entry.calibration);
+      out.push({ id: entry.id, name, tuning: sanitizeMicTuning(entry.tuning, room), model, created: at, updated: typeof entry.updated === 'string' ? entry.updated : at, ...(calibration && { calibration }) });
       if (out.length === MAX_PROFILES) break;
     }
     return out;

@@ -130,12 +130,17 @@ function openCaptionWindow(url: string) {
 }
 
 /**
- * Help › Record a speaker calibration (#83, phase 2a): the reading screens (/?calibrate) in a window of their own, so a
- * meeting in the main window goes on. Their Cancel and Back to the app close it instead of opening a second main page.
+ * A speaker's calibration (#83): Help › Calibrate a speaker…, or the page's Calibrate Mic 2… and Calibrate a person…
+ * (`search` then names the mic: ?calibrate&mic=2). The calibration's screens (/?calibrate) in a window of their own, so
+ * a meeting in the main window goes on. Their Cancel, Discard and Back to the app close it instead of opening a second
+ * main page.
  */
-function openCalibrationWindow() {
+function openCalibrationWindow(search = '?calibrate') {
   if (!serverUrl) return;
-  if (calibrationWindow) return calibrationWindow.focus();
+  if (calibrationWindow) {
+    // Open already: it keeps a calibration under way, and is brought to the front.
+    return calibrationWindow.focus();
+  }
   const win = new BrowserWindow({
     width: 1100,
     height: 820,
@@ -156,7 +161,7 @@ function openCalibrationWindow() {
     details.preventDefault();
     win.close();
   });
-  win.loadURL(`${serverUrl}/?calibrate`);
+  win.loadURL(`${serverUrl}/${search}`);
 }
 
 function createWindow(url: string) {
@@ -173,7 +178,10 @@ function createWindow(url: string) {
     webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (target.startsWith(url) && target.includes('display')) openCaptionWindow(target);
+    const asked = target.startsWith(url) ? new URL(target) : null;
+    // The page's Calibrate Mic 2… and Calibrate a person… (/?calibrate&mic=2): the calibration window, with that mic.
+    if (asked?.searchParams.has('calibrate')) openCalibrationWindow(asked.search);
+    else if (target.startsWith(url) && target.includes('display')) openCaptionWindow(target);
     else if (/^https?:/.test(target)) shell.openExternal(target);
     return { action: 'deny' };
   });
@@ -213,7 +221,7 @@ function buildMenu() {
         { label: 'Open models folder', click: () => openFolder(process.env.MODELS_DIR ?? paths.models) },
         { type: 'separator' },
         // Gate G0 of #78: a person reads the calibration script in the app; npm run calibrate analyses what it saves.
-        { label: 'Record a speaker calibration…', click: openCalibrationWindow },
+        { label: 'Calibrate a speaker…', click: () => openCalibrationWindow() },
         { label: 'Open calibration folder', click: () => openFolder(process.env.CALIBRATION_DIR ?? paths.calibration) },
         { type: 'separator' },
         { label: 'Developer tools', role: 'toggleDevTools' },

@@ -98,13 +98,35 @@ export interface FakeServer {
   connections(): number;
   /** Every JSON message the pages sent (not their audio), oldest first. */
   received: any[];
-  /** Every POST /calibrate/recording, in order. */
+  /** Every POST /calibrate/recording (Keep, or a test of the route), in order. */
   posts: FakeCalibrationPost[];
   /** The answers to the next POSTs, first first; with none left, 200 and a SavedRecording. */
   answers: { status: number; body: object }[];
   /** How long the next GET /calibrate/script answers wait, in ms, first first; with none left, at once. */
   scriptDelays: number[];
+  /** Every POST /calibrate (the analysis), in order. */
+  analyses: FakeCalibrationPost[];
+  /** What the next analyses answer, first first; with none left, a start line, progress and fakeSummary()'s result. */
+  analysisPlans: FakeAnalysisPlan[];
+  /** Analyses the page closed before their last line (its Cancel). */
+  analysesClosed(): number;
+  /** Every POST /calibrate/profile's JSON, in order. */
+  profilePosts: any[];
+  /** The answers to the next POST /calibrate/profile, first first; with none left, 200 and the profile saved (id p1, p2…). */
+  profileAnswers: { status: number; body: object }[];
   close(): Promise<unknown>;
+}
+
+/**
+ * How the stand-in answers one POST /calibrate: a refusal (status and body), or lines of JSON (CalibrationLine), each
+ * gapMs after the one before; with `open`, the answer stays open after its lines, until the page closes it.
+ */
+export interface FakeAnalysisPlan {
+  status?: number;
+  body?: object;
+  lines?: object[];
+  gapMs?: number;
+  open?: boolean;
 }
 
 export type CaseStatus = 'pass' | 'fail' | 'known' | 'skip';

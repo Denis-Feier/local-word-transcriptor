@@ -1075,6 +1075,8 @@ function initMain() {
       renderMicFields();
       render();
     },
+    // The calibration in a window of its own, so this page and a meeting in it go on (the desktop app opens its own).
+    calibrate: (mic) => window.open(`/?calibrate${mic === null ? '' : `&mic=${mic + 1}`}`, 'calibrate', 'popup,width=1100,height=820'),
   });
   stage = createStage($('stage'), {
     onToggle: () => (recording ? stop() : start()),
