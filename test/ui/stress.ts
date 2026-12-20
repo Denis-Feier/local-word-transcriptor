@@ -512,16 +512,23 @@ async function soak() {
     const warm = Math.min(1800, (minutes * 60) / 4);
     const series = (value) => samples.map((s) => ({ at: s.sec, value: value(s) }));
     // SOAK-04 (#48): judged on what the page's code controls. The process's own memory (its caches, fonts and drawing)
-    // swings by 100 MB and more from minute to minute while the JS heap stays at a few MB, so it only has a ceiling.
+    // swings by 100 MB and more from minute to minute while the JS heap stays at a few MB, so it only has a ceiling:
+    // its rise above the first minute (§14.5 #28). Not an absolute one: the test's two looping mics put their meeting
+    // in the process (147 MB of samples) and macOS a baseline of its own, so on the Mac it starts at 466–473 MB, and a
+    // ceiling of 500 MB, set when it ran at 177–384 MB, left some 30 MB, which the page's usual 0.4 MB a minute used up
+    // in about an hour. Freshly written in the first minute, the test's audio is all in memory then; macOS may page some
+    // of it out later, which only lowers what follows.
     const heap = memoryCheck(series((s) => s.heap), warm);
     const beyond = memoryCheck(series((s) => s.nodes - s.transcript), warm); // nodes that are not the transcript's
     const shown = samples.filter((s) => s.sec >= warm && s.lines > 0);
     const [perLine0, perLine1] = [shown[0], shown.at(-1)].map((s) => (s ? s.transcript / s.lines : NaN));
+    const pageFirst = samples.find((s) => Number.isFinite(s.page))?.page ?? NaN;
     const pagePeak = Math.max(...samples.map((s) => s.page).filter(Number.isFinite));
-    t.check('STRESS-SOAK-04', 'page memory after warm-up: JS heap low point rises ≤ 10 MB; DOM nodes grow only with the lines shown; the page process ≤ 500 MB',
-      heap.growth <= 10 && beyond.growth <= 1000 && perLine1 <= 1.1 * perLine0 && pagePeak <= 500,
+    const micsMb = (2 * period * SR * 4) / 1048576; // each looping mic's meeting, one AudioBuffer (preload.cjs)
+    t.check('STRESS-SOAK-04', 'page memory after warm-up: JS heap low point rises ≤ 10 MB; DOM nodes grow only with the lines shown; the page process ≤ 100 MB above its first minute',
+      heap.growth <= 10 && beyond.growth <= 1000 && perLine1 <= 1.1 * perLine0 && pagePeak - pageFirst <= 100,
       `JS heap low point ${p(heap.from, 1)} → ${p(heap.to, 1)} MB; DOM nodes outside the transcript, low point ${p(beyond.from, 0)} → ${p(beyond.to, 0)}; `
-      + `transcript nodes per line ${p(perLine0, 1)} (${shown[0]?.lines ?? '—'} lines) → ${p(perLine1, 1)} (${shown.at(-1)?.lines ?? '—'} lines); page process peak ${p(pagePeak, 0)} MB, end ${samples.at(-1)?.page ?? '—'} MB`);
+      + `transcript nodes per line ${p(perLine0, 1)} (${shown[0]?.lines ?? '—'} lines) → ${p(perLine1, 1)} (${shown.at(-1)?.lines ?? '—'} lines); page process ${p(pageFirst, 0)} MB after the first minute (the test's two looping mics hold ${p(micsMb, 0)} MB of audio in it), peak ${p(pagePeak, 0)} MB (+${p(pagePeak - pageFirst, 0)}), end ${samples.at(-1)?.page ?? '—'} MB`);
     t.check('STRESS-SOAK-05', 'the caption window shows the newest line', onCaptions, JSON.stringify(newest?.slice(0, 60)));
     const srv = memoryCheck(series((s) => s.server), warm);
     const parts = (s) => (Number.isFinite(s?.serverParts?.heap) ? ` (heap ${s.serverParts.heap} with ${s.serverParts.used} in use, outside the heap ${s.serverParts.external}, native ${s.serverParts.native} MB)` : '');

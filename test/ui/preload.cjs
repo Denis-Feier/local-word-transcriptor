@@ -13,11 +13,17 @@ if (!window.isSecureContext) return;
 const fs = require('node:fs');
 const path = require('node:path');
 
+// A test speaker's WAV as an AudioBuffer, which every opening of a mic that plays it shares: the audio is in the page's
+// process once, not as samples plus a copy per opening. In the cloud container that halves what the soak's two
+// 20-minute mics hold there (the process 474 → 326 MB after the first minute); on the Mac it changed little (473 → 469
+// MB), so STRESS-SOAK-04 judges the page process on its rise instead (TESTING.md §14.5 #28).
 const read = (file) => {
   const dir = process.argv.find((a) => a.startsWith('--ui-speakers=')).slice('--ui-speakers='.length);
   const buf = fs.readFileSync(path.join(dir, file));
   const pcm = new Int16Array(buf.buffer.slice(buf.byteOffset + 44, buf.byteOffset + buf.byteLength));
-  return Float32Array.from(pcm, (s) => s / 32768);
+  const buffer = new AudioBuffer({ length: Math.max(1, pcm.length), sampleRate: 16000 });
+  for (let at = 0; at < pcm.length; at += 16000) buffer.copyToChannel(Float32Array.from(pcm.subarray(at, at + 16000), (x) => x / 32768), 0, at);
+  return buffer;
 };
 const AUDIO = { a: read('a.wav'), b: read('b.wav'), c: read('c.wav') };
 // A fourth voice, for a test of four mics: it adds a device with audio 'd' to window.__fake and writes d.wav.
@@ -92,9 +98,7 @@ md.getUserMedia = async ({ audio }) => {
   if (dev.audio === 'cue' && !f.silent?.includes(id)) await cueSource(ctx, dest);
   else {
     // A mic in f.silent sends digital silence: muted, or a Bluetooth headset whose mic macOS has stopped.
-    const pcm = f.silent?.includes(id) ? new Float32Array(10 * 16000) : AUDIO[dev.audio];
-    const buffer = ctx.createBuffer(1, pcm.length, 16000);
-    buffer.copyToChannel(pcm, 0);
+    const buffer = f.silent?.includes(id) ? ctx.createBuffer(1, 10 * 16000, 16000) : AUDIO[dev.audio];
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = LOOP;
