@@ -265,11 +265,12 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     if (modelInfo(p.model)?.cloud) model.classList.add('cloud');
     el.append(head, sum, model);
     if (p.calibration) {
-      // Made by a calibration: when, and on which mic; "edited since" once its settings were changed by hand.
+      // Made by a calibration: when, and on which mic; "edited since" once changed by hand after it was saved (the
+      // calibration's own time is earlier: the person read the result and typed the name before saving).
       const cal = document.createElement('p');
       cal.className = 'profile-cal';
       const day = new Date(p.calibration.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-      const edited = Date.parse(p.updated) > Date.parse(p.calibration.at) + 1000;
+      const edited = Date.parse(p.updated) > Date.parse(p.created) + 1000;
       cal.textContent = `Calibrated ${day}${p.calibration.mic !== null ? ` on ${micName(p.calibration.mic)}` : ''}${edited ? ', edited since' : ''}`;
       el.append(cal);
     }

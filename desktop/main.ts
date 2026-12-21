@@ -138,7 +138,12 @@ function openCaptionWindow(url: string) {
 function openCalibrationWindow(search = '?calibrate') {
   if (!serverUrl) return;
   if (calibrationWindow) {
-    // Open already: it keeps a calibration under way, and is brought to the front.
+    // Open already: it keeps a calibration under way, and is brought to the front, told which mic was asked for (it
+    // offers to switch while nothing is recorded: web/calibrate.ts).
+    const mic = Number(new URLSearchParams(search).get('mic'));
+    if (Number.isInteger(mic) && mic >= 1) {
+      calibrationWindow.webContents.executeJavaScript(`window.postMessage(${JSON.stringify({ type: 'calibrate', mic: mic - 1 })}, location.origin)`).catch(() => {});
+    }
     return calibrationWindow.focus();
   }
   const win = new BrowserWindow({

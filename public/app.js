@@ -1043,8 +1043,12 @@ function initMain() {
         // One at a time, as in the desktop app: a calibration window still open is brought to the front, not loaded again
         // (window.open with its name would load the new address in it, and the recording there would be lost).
         calibrate: (mic) => {
-            if (calibrationWindow && !calibrationWindow.closed)
+            if (calibrationWindow && !calibrationWindow.closed) {
+                // Open already (a calibration may be under way there): brought to the front, and told which mic was asked for.
+                if (mic !== null)
+                    calibrationWindow.postMessage({ type: 'calibrate', mic }, location.origin);
                 return calibrationWindow.focus();
+            }
             calibrationWindow = window.open(`/?calibrate${mic === null ? '' : `&mic=${mic + 1}`}`, 'calibrate', 'popup,width=1100,height=820');
         },
     });

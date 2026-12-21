@@ -253,6 +253,8 @@ export interface CalibrationProfileSaved {
   id: string;
   name: string;
   mic: number | null;
+  /** The other mics' profiles from before, back because this save turned on each mic its own settings (else empty). */
+  alsoOwn: { mic: number; name: string }[];
 }
 
 /** Why POST /calibrate/profile refused: the profile store's reasons (a name taken, too long…), another website, or a bad body. */

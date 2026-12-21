@@ -37,7 +37,8 @@ export function sanitizeCalibration(raw: any): ProfileCalibration | undefined {
   const mic = Number.isInteger(raw.mic) && raw.mic >= 0 && raw.mic < 16 ? raw.mic : null;
   const model = typeof raw.model === 'string' && raw.model ? raw.model.slice(0, 100) : null;
   const round = (x: number) => Math.round(x * 10) / 10;
-  return { at: raw.at, mic, noiseDb: round(raw.noiseDb), speechAboveNoiseDb: round(raw.speechAboveNoiseDb), verdict: raw.verdict, model };
+  // Kept as the ISO time it reads as: a page could send any text Date.parse takes, of any length.
+  return { at: new Date(raw.at).toISOString(), mic, noiseDb: round(raw.noiseDb), speechAboveNoiseDb: round(raw.speechAboveNoiseDb), verdict: raw.verdict, model };
 }
 
 /** isModel: whether a profile may name this model (the server: the models this computer can run). */

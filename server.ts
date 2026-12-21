@@ -239,6 +239,9 @@ function changeProfile(send: (msg: ServerMessage) => void, msg: Extract<ClientMe
 
 function selectModel(id: string) {
   if (!findAvailable(id)) return;
+  // A calibration being analysed writes its sentences out only with the model it started with (never the cloud one):
+  // it stops here, before another model gets a sentence. One that writes nothing out (no local model) goes on.
+  if (analysing && withModel.has(analysing) && transcriber.model?.id !== id) analysing.abort(MODEL_CHANGED);
   writeSettings({ model: id });
   transcriber.select(id);
   broadcast(modelsMessage());
@@ -317,6 +320,7 @@ function receiveRecording(req: http.IncomingMessage, res: http.ServerResponse, u
     let recording;
     try {
       const samples = samplesOf(Buffer.concat(chunks));
+      chunks.length = 0; // the chunks are copied: not kept in memory for as long as an analysis runs
       const mixed = url.searchParams.get('mixed') === '1';
       recording = { samples, mixed, marks: checkMarks(req.headers['x-marks'] as string | undefined, { mixed, seconds: samples.length / SAMPLE_RATE }) };
     } catch (err: any) {
@@ -346,9 +350,12 @@ function saveCalibration(req: http.IncomingMessage, res: http.ServerResponse, ur
 
 /** The analysis running now (one at a time: it runs the voice detector nine times and the model on every sentence). */
 let analysing: AbortController | null = null;
+/** The analyses that write their sentences out with the room's local model (the others go by the counts alone). */
+const withModel = new WeakSet<AbortController>();
 /** Why an analysis stopped early: the page closed the request (Cancel), or a meeting started. */
 const CANCELLED = new Error('The page cancelled the analysis.');
 const MEETING = new Error('A meeting started, so the analysis stopped. The recording is still on the calibration page: analyse it again after the meeting.');
+const MODEL_CHANGED = new Error('The room\'s model was changed, so the analysis stopped: it writes the sentences out only with the model it started with. Analyse again.');
 
 /**
  * POST /calibrate (#83, phase 2b): the reading screens' recording analysed here, with the room's settings to beat and
@@ -379,6 +386,7 @@ function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse,
     const model = transcriber.model;
     const local = Boolean(model && !model.cloud && transcriber.state === 'ready');
     let modelFailed = false;
+    if (local) withModel.add(controller);
     line({ type: 'start', model: local ? (model?.label ?? null) : null, cloud: Boolean(model?.cloud) });
     const pool = new VadPool({ maxIdle: 0 }); // its own detectors, each freed after its run: none stays behind
     const started = Date.now();
@@ -387,14 +395,22 @@ function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse,
         defaults: { vadThreshold: config.vad.sileroThreshold, silenceMs: config.vad.silenceMs, minSpeechMs: config.vad.minSpeechMs },
         detector: (threshold) => new SileroDetector({ model: config.vad.sileroModel, threshold, pool }),
         // The room's model as it is loaded, told the room's language; so the language part is not run (languageHint).
+        // Only that model: once the room's model is another (selectModel stops the analysis too), no sentence is sent.
         transcribe: local ? async ({ samples: clip }) => {
+          const same = () => transcriber.model?.id === model?.id && !transcriber.model?.cloud;
+          if (!same()) controller.abort(MODEL_CHANGED);
+          controller.signal.throwIfAborted();
           try {
-            return resultToText(await transcriber.transcribe(clip, { fallback: true }));
+            const result = await transcriber.transcribe(clip, { fallback: true });
+            if (result.model !== model?.id) controller.abort(MODEL_CHANGED); // queued before the switch, run after it
+            controller.signal.throwIfAborted();
+            return resultToText(result);
           } catch (err) {
-            modelFailed = true;
+            if (!controller.signal.aborted) modelFailed = true;
             throw err;
           }
         } : null,
+        allSentences: false, // the mixed and English sentences say nothing here without the language part
         model: local ? (model?.id ?? null) : null,
         languageHint: false,
         preRollMs: config.vad.preRollMs,
@@ -413,6 +429,10 @@ function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse,
       const reason = controller.signal.reason;
       if (reason === CANCELLED) console.log('  Calibration analysis cancelled.');
       else if (reason === MEETING) line({ type: 'error', code: 'busy', message: MEETING.message });
+      else if (reason === MODEL_CHANGED) {
+        console.log('  Calibration analysis stopped: the room\'s model was changed.');
+        line({ type: 'error', code: 'failed', message: MODEL_CHANGED.message });
+      }
       else if (modelFailed) line({ type: 'error', code: 'model', message: `The speech model failed: ${err.message}` });
       else {
         console.error(`Calibration analysis failed: ${err.stack}`);
@@ -464,13 +484,21 @@ function saveCalibrationProfile(req: http.IncomingMessage, res: http.ServerRespo
       if (!(err instanceof ProfileRefusal)) throw err;
       return refuse(err.code === 'not-saved' ? 500 : 400, err.code, err.message);
     }
+    // Each mic its own settings, turned on here: the profiles other mics had from before are back, and the page says so.
+    let alsoOwn: CalibrationProfileSaved['alsoOwn'] = [];
     if (mic !== null) {
       micProfiles[mic] = profile.id;
+      if (micMode !== 'perMic') {
+        alsoOwn = micProfiles.flatMap((id, other) => {
+          const had = other !== mic && id ? profiles.get(id) : undefined;
+          return had ? [{ mic: other, name: had.name }] : [];
+        });
+      }
       micMode = 'perMic';
     }
     micSettingsChanged();
     console.log(`  Calibration saved as the profile "${profile.name}"${mic !== null ? `, given to Mic ${mic + 1}` : ''}.`);
-    sendJson(res, 200, { id: profile.id, name: profile.name, mic } satisfies CalibrationProfileSaved);
+    sendJson(res, 200, { id: profile.id, name: profile.name, mic, alsoOwn } satisfies CalibrationProfileSaved);
   });
 }
 

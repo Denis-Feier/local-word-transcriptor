@@ -442,17 +442,21 @@ the computer: the speech is written out only with a model on this computer, neve
 
 1. Open the calibration: *Calibrate Mic N…* in a mic's profile menu (that mic is filled in), **Calibrate a person…**
    in Settings → Profiles, or in the desktop app **Help → Calibrate a speaker…**; from source,
-   <http://localhost:3000/?calibrate> while `npm start` runs. The screens (Romanian or English) check the mic, then
+   <http://localhost:3000/?calibrate> while `npm start` runs. One calibration window at a time: asked for another mic
+   while it is open, it offers to switch until the recording starts, and after that says to finish there first. The
+   screens (Romanian or English) check the mic, then
    lead the person through 10 s of quiet, 20 sentences shown one at a time, and a minute of free talk (about a minute
    more with **mixes Romanian and English**). Esc pauses; R reads a sentence again, S skips it.
 2. The app analyses the recording (usually under a minute; **Cancel** stops it, and the recording stays on the page to
-   analyse again). It is refused while a meeting is being recorded: stop the meeting, then **Try again**.
+   analyse again). It is refused while a meeting is being recorded: stop the meeting, then **Try again**. Choosing
+   another model for the room stops it too (it writes the sentences out only with the model it started with).
 3. The result says whether this person gets settings of their own, and why (sentences no longer cut in two, short
    replies such as "Da." heard, fewer words wrong), or that the room's settings suit them; **Details** shows the
    numbers. Notes say what to do better next time (a mic too far away, a sentence that did not match the script), and
    that words were not measured when the room's model is ElevenLabs or none is ready.
 4. **Save profile** under a name no other profile has; *Use it on Mic N now* gives it to that mic and turns on
-   *Each mic its own*. The recording is then deleted, unless **Keep the recording** was ticked: it goes to
+   *Each mic its own* (the last screen names the profiles other mics had before, which are back). The recording is
+   then deleted, unless **Keep the recording** was ticked: once the profile is saved it goes to
    `calibration/` (in the desktop app, the data folder's `calibration/`: **Help → Open calibration folder**) and the
    last screen shows the command to analyse it again on the command line:
    ```bash

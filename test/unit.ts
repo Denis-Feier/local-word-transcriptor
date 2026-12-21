@@ -211,15 +211,17 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
     { id: 'x1', name: 'Bad verdict', tuning: {}, calibration: { ...measured, verdict: 'maybe' } },
     { id: 'x2', name: 'Bad date', tuning: {}, calibration: { ...measured, at: 'yesterday' } },
     { id: 'x3', name: 'Bad mic', tuning: {}, calibration: { ...measured, mic: 99, noiseDb: -50, model: 7 } },
+    { id: 'x4', name: 'Other time', tuning: {}, calibration: { ...measured, at: `Sun, 20 Dec 2026 10:00:00 GMT${' '.repeat(4000)}` } },
   );
   fs.writeFileSync(cfile, JSON.stringify(handEdited));
   const creread = new ProfileStore(cfile, room, opts).list();
   const cal = (name: string) => creread.find((p) => p.name === name)?.calibration;
-  t.check('UNIT-PROF-06', 'a profile made by a calibration keeps when, on which mic, the mic\'s noise and the voice above it (to 0.1 dB), the verdict and the model, and nothing else it was given (no audio); one made by hand has none; list() gives a copy; a rename or new settings keep it; read back from the file the same, and a hand-edited one that is not whole (a verdict, a date) is dropped while its profile stays, a mic out of range read as none',
+  t.check('UNIT-PROF-06', 'a profile made by a calibration keeps when, on which mic, the mic\'s noise and the voice above it (to 0.1 dB), the verdict and the model, and nothing else it was given (no audio); one made by hand has none; list() gives a copy; a rename or new settings keep it; read back from the file the same, and a hand-edited one that is not whole (a verdict, a date) is dropped while its profile stays, a mic out of range read as none, a time written another way (4 KB long) kept as its ISO time',
     JSON.stringify(calibrated.calibration) === JSON.stringify({ at: measured.at, mic: 1, noiseDb: -61.2, speechAboveNoiseDb: 27.5, verdict: 'own', model: 'canary-1b-v2' }) && calibrated.tuning.silenceMs === 1100
       && byHand.calibration === undefined && cstore.get(calibrated.id)?.calibration?.noiseDb === -61.2 && renamed.calibration?.at === measured.at
       && cal('Ana Pop')?.noiseDb === -61.2 && cal('Bad verdict') === undefined && cal('Bad date') === undefined && creread.some((p) => p.name === 'Bad verdict')
-      && cal('Bad mic')?.mic === null && cal('Bad mic')?.model === null && cal('Bad mic')?.noiseDb === -50 && !('calibration' in (creread.find((p) => p.name === 'Bogdan') as object)),
+      && cal('Bad mic')?.mic === null && cal('Bad mic')?.model === null && cal('Bad mic')?.noiseDb === -50 && !('calibration' in (creread.find((p) => p.name === 'Bogdan') as object))
+      && cal('Other time')?.at === measured.at,
     `made: ${JSON.stringify(calibrated.calibration)}; by hand ${JSON.stringify(byHand.calibration)}; after a rename ${renamed.calibration?.at}; reread: ${creread.map((p) => `${p.name} ${p.calibration ? `${p.calibration.verdict}/${p.calibration.mic}` : '–'}`).join(', ')}`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -4074,6 +4076,29 @@ if (!silero) {
         && !/Told English/.test(renderCalibration(fixed, { name: 'x.wav' }))
         && !told_.nemo && !told_.sherpa && told_.whisper && told_.apple && told_.cloud && told_.canary && !told_.parakeet,
       `told: ${asked.length} clips, ${[...new Set(asked)].join(', ')}; told the language: ${Object.entries(told_).map(([k, v]) => `${k} ${v ? 'yes' : 'no'}`).join(', ')}`);
+
+    // UNIT-CAL-21 (review of #98, finding 3): what the app asks for (no language part, allSentences false) sends the model
+    // the lines over the read sentences alone, says their number before the first goes and keeps to it; the report's
+    // default still writes out the mixed and English sentences at the pick.
+    const kindOf = ({ start, end }: { start: number; end: number }) => (marks.find((x) => x.text && x.start <= start + 0.5 && x.end >= end - 0.5) as Mark).kind;
+    const sentKinds: string[] = [];
+    const appEvents: { stage: string; done: number; total: number }[] = [];
+    const appRun = await calibrate(samples, marks, {
+      defaults: ROOM, detector: () => stand, model: 'stand-in', languageHint: false, allSentences: false,
+      transcribe: async (clip, language) => {
+        sentKinds.push(kindOf(clip));
+        return told(false)(clip, language);
+      },
+      onProgress: (stage, done, total) => appEvents.push({ stage, done, total }),
+    });
+    const appWords = appEvents.filter((e) => e.stage === 'transcribe');
+    const readIds = marks.filter((m) => m.kind === 'read').map((m) => m.id).join();
+    t.check('UNIT-CAL-21', 'the app\'s analysis (allSentences false, no language part): only lines over read sentences reach the model, the said text holds the read sentences alone, the progress total is said before the first line and is where it ends, and the WER and pick are those of the report\'s default; the default (allSentences left out) writes out the mixed and English sentences too',
+      sentKinds.length > 0 && sentKinds.every((k) => k === 'read') && Object.keys(appRun.said ?? {}).join() === readIds
+        && appWords.length >= 2 && appWords[0].done === 0 && appWords.every((e) => e.total === appWords[0].total) && appWords.at(-1)?.done === appWords[0].total && !appEvents.some((e) => e.stage === 'language')
+        && appRun.pick.wer === fixed.pick.wer && settingsText(appRun.pick) === settingsText(fixed.pick)
+        && ['M3', 'M4', 'E5', 'E6'].every((id) => Object.keys(fixed.said ?? {}).includes(id)),
+      `app: ${sentKinds.length} lines sent (${[...new Set(sentKinds)].join(', ')}), said ${Object.keys(appRun.said ?? {}).join(',')}, progress ${appWords.map((e) => `${e.done}/${e.total}`).join(' ')}, WER ${appRun.pick.wer} against ${fixed.pick.wer}; default said ${Object.keys(fixed.said ?? {}).join(',')}`);
   }
 
   if (!silero) {
@@ -4096,7 +4121,8 @@ if (!silero) {
     const items = [HI, A, B1, HI, B2, A, B1];
     const normalRec = recordingOf(items, { gainDb: -22, freeSec: 15 });
     const normal = await run(normalRec);
-    const soft = await run(recordingOf(items, { gainDb: -42 }));
+    const softRec = recordingOf(items, { gainDb: -42 });
+    const soft = await run(softRec);
     t.check('UNIT-CAL-04', 'a speaker 20 dB softer gets a lower threshold, which brings their WER down by 5 points or more; the same voice at a normal level keeps the room\'s settings',
       soft.differs && soft.pick.vadThreshold < ROOM.vadThreshold && (soft.defaults.wer as number) - (soft.pick.wer as number) >= 0.05 && !normal.differs && settingsText(normal.pick) === '0.5/700/250',
       `soft: room ${counts(soft.defaults)}, pick ${settingsText(soft.pick)} ${counts(soft.pick)}; normal: ${normal.differs ? `pick ${settingsText(normal.pick)}` : 'room'}, ${counts(normal.defaults)}`);
@@ -4131,14 +4157,20 @@ if (!silero) {
       spin();
       await calibrate(normalRec.samples, normalRec.marks, { defaults: ROOM, detector, transcribe: oracle(normalRec.truth), model: 'oracle', onProgress: (stage, done, total) => events.push({ stage, done, total }) });
       spinning = false;
+      // A voice that gets settings of its own (the soft one): the same bar. Were a setting tried beyond the plan (fewer
+      // changes from the room's than the best), its lines would be announced before they go; none of these voices needs one.
+      const softEvents: { done: number; total: number }[] = [];
+      const softRun = await calibrate(softRec.samples, softRec.marks, { defaults: ROOM, detector, transcribe: oracle(softRec.truth), model: 'oracle', onProgress: (stage, done, total) => stage === 'transcribe' && softEvents.push({ done, total }) });
+      const fullThenMore = softEvents.some((e, i) => e.done === e.total && softEvents.slice(i + 1).some((later) => later.done > e.done));
       const of = (stage: string) => events.filter((e) => e.stage === stage);
       const order = [...new Set(events.map((e) => e.stage))].join(' ');
       const [det, rep_, tr] = [of('detect'), of('replay'), of('transcribe')];
       const rising = (xs: { done: number }[]) => xs.every((e, i) => i === 0 || e.done > xs[i - 1].done);
-      t.check('UNIT-CAL-16', 'progress: the detector runs (0 to 9 of 9), the replays (every 33, to 297 of 297), then each line sent to the model (1 by 1, ending at its total, which was announced before the first line), in that order and only rising; no language step without mixed or English sentences; the event loop runs between the steps (as many turns as steps or more) and within each detector run, never held for 250 ms (before, a whole run held it, 0.6 to 1 s in the cloud container, and pages waited 3 to 4 s)',
+      t.check('UNIT-CAL-16', 'progress: the detector runs (0 to 9 of 9), the replays (every 33, to 297 of 297), then each line sent to the model (1 by 1, ending at its total, which was announced before the first line and never changed), in that order and only rising; a voice that gets settings of its own (the soft one) the same: never full while lines remain, ending at its total; no language step without mixed or English sentences; the event loop runs between the steps (as many turns as steps or more) and within each detector run, never held for 250 ms (before, a whole run held it, 0.6 to 1 s in the cloud container, and pages waited 3 to 4 s)',
         order === 'detect replay transcribe' && det.length === 10 && det.every((e, i) => e.done === i && e.total === 9) && rep_.length === 10 && rep_.at(-1)?.done === 297 && rep_.every((e) => e.total === 297 && e.done % 33 === 0)
-          && tr.length >= 2 && tr[0].done === 0 && tr[0].total > 0 && rising(tr) && tr.at(-1)?.done === tr.at(-1)?.total && tr.slice(1).every((e, i) => e.done === i + 1) && ticks >= det.length + rep_.length + tr.length - 3 && held < 250,
-        `${order}; detect ${det.map((e) => e.done).join(',')}/${det[0]?.total}; replay ${rep_.map((e) => e.done).join(',')}; transcribe ${tr.length} steps, announced ${tr[0]?.total}, ended ${tr.at(-1)?.done}/${tr.at(-1)?.total}; ${ticks} turns of the event loop, held at most ${held.toFixed(0)} ms`);
+          && tr.length >= 2 && tr[0].done === 0 && tr[0].total > 0 && rising(tr) && tr.every((e) => e.total === tr[0].total) && tr.at(-1)?.done === tr[0].total && tr.slice(1).every((e, i) => e.done === i + 1) && ticks >= det.length + rep_.length + tr.length - 3 && held < 250
+          && softRun.differs && softEvents.length > 1 && softEvents.every((e, i) => e.done <= e.total && (i === 0 || e.total >= softEvents[i - 1].total)) && !fullThenMore && softEvents.at(-1)?.done === softEvents.at(-1)?.total,
+        `${order}; detect ${det.map((e) => e.done).join(',')}/${det[0]?.total}; replay ${rep_.map((e) => e.done).join(',')}; transcribe ${tr.length} steps, announced ${tr[0]?.total}, totals ${[...new Set(tr.map((e) => e.total))].join(',')}, ended ${tr.at(-1)?.done}/${tr.at(-1)?.total}; ${ticks} turns of the event loop, held at most ${held.toFixed(0)} ms; own settings: totals ${[...new Set(softEvents.map((e) => e.total))].join(' → ')}, ${fullThenMore ? 'stood full while lines remained' : 'never full before the end'}, ended ${softEvents.at(-1)?.done}/${softEvents.at(-1)?.total}`);
     }
 
     // UNIT-CAL-17: stopped by its signal: before it starts, between the detector runs, in the replays, while transcribing.
@@ -4155,17 +4187,32 @@ if (!silero) {
         };
         return d;
       };
-      const stopAt = async (when: (stage: string, done: number) => boolean) => {
+      // `inRun`: stopped inside a detector run instead, at that frame of that run (the runs counted from 1).
+      const stopAt = async (when: (stage: string, done: number) => boolean, inRun?: { run: number; frame: number }) => {
         const controller = new AbortController();
         const reason = new Error('stop');
         let after = 0;
         let calls = 0;
         let calledAfter = 0;
+        let runs = 0;
+        let framesAfter = 0; // frames the detector still heard after the stop
+        const watched = (threshold: number) => {
+          const d: Detector = counted(threshold);
+          const run = ++runs;
+          const isSpeech = d.isSpeech.bind(d);
+          let frames = 0;
+          d.isSpeech = (frame, level) => {
+            if (controller.signal.aborted) framesAfter++;
+            else if (inRun?.run === run && ++frames === inRun.frame) controller.abort(reason);
+            return isSpeech(frame, level);
+          };
+          return d;
+        };
         const t0 = Date.now();
         let error: unknown = null;
         try {
           await calibrate(normalRec.samples, normalRec.marks, {
-            defaults: ROOM, detector: counted, model: 'oracle', signal: controller.signal,
+            defaults: ROOM, detector: watched, model: 'oracle', signal: controller.signal,
             transcribe: async (clip) => {
               calls++;
               if (controller.signal.aborted) calledAfter++;
@@ -4179,7 +4226,7 @@ if (!silero) {
         } catch (err) {
           error = err;
         }
-        return { stopped: error === reason, after, calls, calledAfter, ms: Date.now() - t0 };
+        return { stopped: error === reason, after, calls, calledAfter, runs, framesAfter, ms: Date.now() - t0 };
       };
       const early = new AbortController();
       early.abort(new Error('before'));
@@ -4190,13 +4237,16 @@ if (!silero) {
       made = freed = 0;
       const inDetect = await stopAt((stage, done) => stage === 'detect' && done === 3);
       const detectBalance = made - freed;
+      const midRun = await stopAt(() => false, { run: 2, frame: 600 });
+      const midRunBalance = made - freed;
       const inReplay = await stopAt((stage, done) => stage === 'replay' && done === 66);
       const replayBalance = made - freed;
       const inWords = await stopAt((stage, done) => stage === 'transcribe' && done === 2);
-      t.check('UNIT-CAL-17', 'stopped by its signal: one already aborted rejects at once with its reason and runs no detector; aborted after the 3rd detector run, in the replays or after the 2nd line written out, it rejects with the reason at that step, reports nothing more, sends no more lines to the model, and every detector it made was given back',
+      t.check('UNIT-CAL-17', 'stopped by its signal: one already aborted rejects at once with its reason and runs no detector; aborted after the 3rd detector run, inside the 2nd run (at its frame 600: it stops within the next 256 frames, 8 s of audio, and makes no 3rd detector), in the replays or after the 2nd line written out, it rejects with the reason at that step, reports nothing more, sends no more lines to the model, and every detector it made was given back',
         (before as Error)?.message === 'before' && madeBefore === 0 && inDetect.stopped && inDetect.after === 0 && inDetect.calls === 0 && detectBalance === 0
+          && midRun.stopped && midRun.runs === 2 && midRun.framesAfter > 0 && midRun.framesAfter < 256 && midRun.after === 0 && midRun.calls === 0 && midRunBalance === 0
           && inReplay.stopped && inReplay.after === 0 && inReplay.calls === 0 && replayBalance === 0 && inWords.stopped && inWords.after === 0 && inWords.calls === 2 && inWords.calledAfter === 0 && made === freed,
-        `already aborted: ${(before as Error)?.message}, ${madeBefore} detectors; at detect 3: ${inDetect.stopped ? 'stopped' : 'ran on'} in ${inDetect.ms} ms, ${made - freed === 0 ? 'all given back' : `${made - freed} kept`}; at replay 66: ${inReplay.stopped ? 'stopped' : 'ran on'}, ${inReplay.after} reports after; at line 2: ${inWords.calls} lines sent, ${inWords.calledAfter} after the stop`);
+        `already aborted: ${(before as Error)?.message}, ${madeBefore} detectors; at detect 3: ${inDetect.stopped ? 'stopped' : 'ran on'} in ${inDetect.ms} ms, ${detectBalance === 0 ? 'all given back' : `${detectBalance} kept`}; inside run 2: ${midRun.stopped ? 'stopped' : 'ran on'} ${midRun.framesAfter} frames later, ${midRun.runs} runs, ${midRunBalance === 0 ? 'all given back' : `${midRunBalance} kept`}; at replay 66: ${inReplay.stopped ? 'stopped' : 'ran on'}, ${inReplay.after} reports after; at line 2: ${inWords.calls} lines sent, ${inWords.calledAfter} after the stop`);
     }
 
     // UNIT-CAL-18: the notes as findings the page words in either language.

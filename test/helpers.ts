@@ -489,7 +489,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
           body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         } catch {}
         profilePosts.push(body);
-        const answer = profileAnswers.shift() ?? { status: 200, body: { id: `p${profilePosts.length}`, name: String(body?.name ?? '').trim(), mic: body?.mic ?? null } };
+        const answer = profileAnswers.shift() ?? { status: 200, body: { id: `p${profilePosts.length}`, name: String(body?.name ?? '').trim(), mic: body?.mic ?? null, alsoOwn: [] } };
         res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
       });
       return;
@@ -603,18 +603,19 @@ export const silence = (sec: number) => new Float32Array(Math.round(sec * SR));
  * 2.5 s of quiet after it and its mark from 0.5 s before its voice to 1 s after, then `talkSec` of free talk. The words
  * are not the script's, so a model's WER on it is high: a test of the analysis's flow and counts, not of accuracy.
  */
-export function calibrationTake({ read = 20, talkSec = 60, gainDb = -6 }: { read?: number; talkSec?: number; gainDb?: number } = {}) {
+export function calibrationTake({ read = 20, talkSec = 60, gainDb = -6, mixed = false }: { read?: number; talkSec?: number; gainDb?: number; mixed?: boolean } = {}) {
   const whole = loadWav(FIXTURE);
   const g = 10 ** (gainDb / 20);
   const clip = (a: number, b: number) => whole.slice(Math.round(a * SR), Math.round(b * SR)).map((x) => x * g);
   const longer = [clip(0, 6.2), clip(7.5, 12.4), clip(13.4, 16)];
   const short = clip(0, 0.85);
-  const script = calibrationScript();
+  const script = calibrationScript({ mixed });
   const parts: Float32Array[] = [silence(10)];
   const marks: { id: string; start: number; end: number }[] = [{ id: 'S', start: 0, end: 10 }];
   let t = 10.5;
   parts.push(silence(0.5));
-  const items = script.filter((i) => i.kind === 'read').slice(0, read);
+  // With mixed, the mixed and English sentences after the read ones (sent with ?mixed=1), as the page records them.
+  const items = [...script.filter((i) => i.kind === 'read').slice(0, read), ...script.filter((i) => i.kind === 'mixed' || i.kind === 'english')];
   items.forEach((item, k) => {
     const voice = item.short ? short : longer[k % longer.length];
     marks.push({ id: item.id, start: Math.round((t - 0.5) * 1000) / 1000, end: Math.round((t + voice.length / SR + 1) * 1000) / 1000 });

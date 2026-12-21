@@ -55,6 +55,11 @@ export interface CalibrateOptions {
    * English sentences are not transcribed told each language: the model would write the same twice.
    */
   languageHint?: boolean;
+  /**
+   * Whether the picked setting's mixed and English sentences are written out too, for the report (default true). The
+   * app passes false: it has no language part, and shows only what the read sentences give.
+   */
+  allSentences?: boolean;
   preRollMs?: number;
   maxSegmentSec?: number;
   grid?: Partial<Grid>;
@@ -73,6 +78,8 @@ export interface CalibrateOptions {
 
 const db = (rms: number) => (rms > 0 ? Math.max(FLOOR_DB, 20 * Math.log10(rms)) : FLOOR_DB);
 const scripted = (m: Mark) => m.kind === 'read' || m.kind === 'mixed' || m.kind === 'english';
+/** A line of the recording told a language, as hypotheses() keeps what the model wrote for it (each line once). */
+const lineKey = (language: 'ro' | 'en', line: { start: number; end: number }) => `${language}:${Math.round(line.start / FRAME_SEC)}:${Math.round(line.end / FRAME_SEC)}`;
 
 /** Percentile of a list (0–100), by nearest rank; NaN when empty. */
 export function percentile(values: ArrayLike<number>, p: number) {
@@ -384,13 +391,16 @@ export function measureLevels(dbs: Float64Array, flags: Uint8Array, marks: Mark[
   return { noiseDb, speechDb, speechAboveNoiseDb: speechDb - noiseDb };
 }
 
-/** Each scripted mark's reference and what the lines assigned to it say. */
+/**
+ * Each scripted mark's reference and what the lines assigned to it say. The lines are assigned against all the marks;
+ * only those that went to a mark `only` keeps are sent to the model (the read sentences alone, for the WER).
+ */
 async function hypotheses(samples: Float32Array, lines: { start: number; end: number }[], marks: Mark[], transcribe: Transcribe,
-  language: 'ro' | 'en', cache: Map<string, string>) {
-  const out = new Map<string, string[]>(marks.filter(scripted).map((m) => [m.id, []]));
+  language: 'ro' | 'en', cache: Map<string, string>, only: (m: Mark) => boolean = scripted) {
+  const out = new Map<string, string[]>(marks.filter((m) => scripted(m) && only(m)).map((m) => [m.id, []]));
   for (const { line, mark } of assign(lines, marks)) {
     if (!mark || !out.has(mark.id)) continue;
-    const key = `${language}:${Math.round(line.start / FRAME_SEC)}:${Math.round(line.end / FRAME_SEC)}`;
+    const key = lineKey(language, line);
     if (!cache.has(key)) {
       const clip = samples.subarray(Math.round(line.start * SAMPLE_RATE), Math.round(line.end * SAMPLE_RATE));
       cache.set(key, (await transcribe({ samples: clip, start: line.start, end: line.end }, language)).trim());
@@ -464,7 +474,7 @@ export function toldLanguage(model: Pick<Model, 'engine'>, languages: readonly s
 
 /** The whole calibration of one recording. */
 export async function calibrate(samples: Float32Array, marks: Mark[], options: CalibrateOptions): Promise<CalibrationResult> {
-  const { defaults: room, model = null, languageHint = true, preRollMs = 300, maxSegmentSec = 20, log = () => {}, onProgress = () => {}, signal } = options;
+  const { defaults: room, model = null, languageHint = true, allSentences = true, preRollMs = 300, maxSegmentSec = 20, log = () => {}, onProgress = () => {}, signal } = options;
   const grid = { ...GRID, ...options.grid };
   const timing = { preRollMs, maxSegmentSec };
   if (!marks.some(scripted)) throw new Error('The marks have no read sentence: nothing to calibrate on.');
@@ -475,12 +485,13 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
   };
-  // Each line sent to the model is counted for the progress; `transcribing` is the stage it is counted under.
+  // Each line sent to the model is counted for the progress; `transcribing` is the stage it is counted under. Its total
+  // is said before the lines go: the bar never stands full while lines are still being written out.
   let transcribing: { stage: CalibrationStage; done: number; total: number } = { stage: 'transcribe', done: 0, total: 0 };
   const transcribe: Transcribe | null = options.transcribe ? async (clip, language) => {
     const text = await (options.transcribe as Transcribe)(clip, language);
     transcribing.done++;
-    transcribing.total = Math.max(transcribing.total, transcribing.done);
+    transcribing.total = Math.max(transcribing.total, transcribing.done); // only if a count below missed a line
     onProgress(transcribing.stage, transcribing.done, transcribing.total);
     await breathe();
     return text;
@@ -528,19 +539,33 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
   const safe = new Map(thresholds.map((t) => [t, pausesInside(flags.get(t) as Uint8Array, marks).p95 + 100]));
   const byRank = rank(room, (t) => safe.get(t) ?? 0);
   const cache = new Map<string, string>();
-  const romanian = marks.filter((m) => m.kind === 'read');
+  const isRead = (m: Mark) => m.kind === 'read';
+  const romanian = marks.filter(isRead);
   const key = (s: CalibrationSettings) => `${s.vadThreshold}/${s.silenceMs}/${s.minSpeechMs}`;
   const byKey = new Map(points.map((p) => [key(p), p]));
+  /** The lines of `lines` that hypotheses() sends to the model for the marks `only` keeps (told Romanian). */
+  const sent = (lines: { start: number; end: number }[], only: (m: Mark) => boolean) =>
+    assign(lines, marks).filter((x) => x.mark && scripted(x.mark) && only(x.mark)).map(({ line }) => lineKey('ro', line));
+  /** Lines the model has not written out yet: the total grows by them first (a setting tried beyond the plan). */
+  const announce = (lines: { start: number; end: number }[], only: (m: Mark) => boolean) => {
+    const fresh = new Set(sent(lines, only).filter((k) => !cache.has(k))).size;
+    if (transcribing.done + fresh <= transcribing.total) return;
+    transcribing.total = transcribing.done + fresh;
+    onProgress(transcribing.stage, transcribing.done, transcribing.total);
+  };
   if (transcribe) {
     // The lines the room's settings and the shortlist will send to the model (each once): the progress bar's length.
     const planned = [defaults, ...shortlistOf(points, defaults, fewestShortMissedOf(points, defaults), byRank).slice(0, options.shortlist ?? Infinity)];
-    transcribing.total = new Set(planned.flatMap((p) => assign(p.lines, romanian).filter((x) => x.mark).map(({ line }) => `${Math.round(line.start / FRAME_SEC)}:${Math.round(line.end / FRAME_SEC)}`))).size;
+    transcribing.total = new Set(planned.flatMap((p) => sent(p.lines, isRead))).size;
     onProgress('transcribe', 0, transcribing.total);
   }
   const { fewestShortMissed, shortlist, pick, differs, best } = await decide(defaults, points, {
     byRank,
+    // The read sentences alone: the WER is theirs (the mixed and English ones are the language part's).
     scoreWer: async (p) => {
-      if (transcribe && p.wer === null) p.wer = corpusWer(romanian, await hypotheses(samples, p.lines, marks, transcribe, 'ro', cache));
+      if (!transcribe || p.wer !== null) return;
+      announce(p.lines, isRead);
+      p.wer = corpusWer(romanian, await hypotheses(samples, p.lines, marks, transcribe, 'ro', cache, isRead));
     },
     variant: (s) => byKey.get(key(s)) ?? score(replay(flags.get(s.vadThreshold) as Uint8Array, s, timing), marks, s),
     most: options.shortlist ?? Infinity,
@@ -598,7 +623,9 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
     findings.push({ code: 'no-model' });
   }
 
-  const said = transcribe ? Object.fromEntries(await hypotheses(samples, pick.lines, marks, transcribe, 'ro', cache)) : null;
+  const sayFor = allSentences ? scripted : isRead;
+  if (transcribe) announce(pick.lines, sayFor);
+  const said = transcribe ? Object.fromEntries(await hypotheses(samples, pick.lines, marks, transcribe, 'ro', cache, sayFor)) : null;
   let far: string[] = [];
   if (said) { // a last check of the marks: a sentence skipped or read out of order shifts the text of those after it
     const heard = linesPerMark(pick.lines, marks);
