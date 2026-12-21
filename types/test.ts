@@ -102,8 +102,8 @@ export interface FakeServer {
   received: any[];
   /** Every POST /calibrate/recording (Keep, or a test of the route), in order. */
   posts: FakeCalibrationPost[];
-  /** The answers to the next POSTs, first first, each after delayMs if it has one; with none left, 200 and a SavedRecording at once. */
-  answers: { status: number; body: object; delayMs?: number }[];
+  /** The answers to the next POSTs, first first, one with `held` sent once it settles; with none left, 200 and a SavedRecording at once. */
+  answers: { status: number; body: object; held?: Promise<unknown> }[];
   /** How long the next GET /calibrate/script answers wait, in ms, first first; with none left, at once. */
   scriptDelays: number[];
   /** Every POST /calibrate (the analysis), in order. */

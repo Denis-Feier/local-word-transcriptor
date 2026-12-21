@@ -2003,12 +2003,11 @@ app.whenReady().then(async () => {
       micDesk.answers.push({ status: 500, body: { error: 'failed', message: 'Still full' } });
       await act('keepAgain');
       const failedAgain = await calWait((x) => x.deleted.includes('Still full'), 4000);
-      // Calibrate another person while the next Try again waits (kept, the stand-in answering in 6 s): that answer is for
-      // the recording left, so the next calibration's recording stays whole: its quiet part counts down to the sentences
-      // without starting again when the answer comes.
-      const late = 6000;
-      micDesk.answers.push({ status: 200, body: { wav: 'calibration/ion.wav', marks: 'calibration/ion.marks.json', command: 'npm run calibrate -- calibration/ion.wav --marks calibration/ion.marks.json' }, delayMs: late });
-      const tryAt = Date.now();
+      // Calibrate another person while the next Try again waits (kept, the stand-in holding its answer until the next
+      // calibration's quiet part has run 3 s): that answer is for the recording left, so the next calibration's recording
+      // stays whole: its quiet part counts down to the sentences without starting again when the answer comes.
+      let letGo = () => {};
+      micDesk.answers.push({ status: 200, body: { wav: 'calibration/ion.wav', marks: 'calibration/ion.marks.json', command: 'npm run calibrate -- calibration/ion.wav --marks calibration/ion.marks.json' }, held: new Promise<void>((r) => (letGo = r)) });
       await act('keepAgain');
       const keepWaits = await calWait((x) => x.acts.includes('keepAgain:off'), 2000);
       await act('another');
@@ -2017,7 +2016,7 @@ app.whenReady().then(async () => {
       await calWait((x) => x.acts.includes('start'), 3000);
       await act('start');
       const counts: number[] = [];
-      let [quietAt, firstAt] = [0, 0];
+      let [quietAt, firstAt, answeredAt] = [0, 0, 0];
       for (const end = Date.now() + 18000; Date.now() < end;) {
         const x = await calView();
         if (x.id === 'R1') {
@@ -2027,10 +2026,14 @@ app.whenReady().then(async () => {
         if (/^\d+$/.test(x.big)) {
           quietAt ||= Date.now();
           if (counts.at(-1) !== Number(x.big)) counts.push(Number(x.big));
+          if (!answeredAt && Number(x.big) <= 7) {
+            letGo();
+            answeredAt = Date.now();
+          }
         }
         await sleep(150);
       }
-      const answeredAt = tryAt + late;
+      letGo(); // never left waiting
       const keptMeanwhile = micDesk.posts.length;
       // Leaving: Esc (paused), Stop, then Cancel on Before you start (as Back to the app does).
       await calKey('Escape');
@@ -2052,7 +2055,7 @@ app.whenReady().then(async () => {
           && savedRoom.banner?.text === 'Microfonul 2 folosește acum profilul Ion, iar fiecare microfon are setările lui (Setări \u203a Microfoane).' && mainShown
           && savedRoom.alsoOwn === 'Fiecare microfon are acum setările lui, deci profilurile date înainte altor microfoane revin: microfonul 1 folosește Maria.',
         `mic ${micPage.mic}; top line "${quietPart.who}" / "${talkB.who}" / "${roomResult.who}"; ${roomResult.useMic?.label} ${roomResult.useMic?.checked ? 'ticked' : 'unticked'}; sent ${JSON.stringify(ion)}; "${savedRoom.banner?.title}": ${savedRoom.banner?.text} ${savedRoom.alsoOwn}; left: ${landed || 'stayed'}${mainShown ? ', the main page' : ''}`);
-      t.check('UI-PREP-18', 'Keep the recording: unticked at first; ticked, Save sends the recording to POST /calibrate/recording (the same body and marks as the analysis, mixed=1, the name) once the profile is saved, never for a profile refused (a name taken); when the server cannot keep it (500), the profile is saved all the same and the saved screen says the recording was not kept and is still here (an alert), with Try again and no command; Try again keeps it (the same body and marks) and shows the command to analyse it and the two files, and Copy copies it; Try again failing as well says so with its message, Try again still there and focused; Calibrate another person while Try again waits: its answer (kept, 6 s later) changes nothing on the next calibration (its quiet part counts down without starting again, the recording left whole); the order of the saves: the refused profile, the profile, then each recording sent; unticked, nothing is kept and the saved screen says the recording was deleted (UI-PREP-26)',
+      t.check('UI-PREP-18', 'Keep the recording: unticked at first; ticked, Save sends the recording to POST /calibrate/recording (the same body and marks as the analysis, mixed=1, the name) once the profile is saved, never for a profile refused (a name taken); when the server cannot keep it (500), the profile is saved all the same and the saved screen says the recording was not kept and is still here (an alert), with Try again and no command; Try again keeps it (the same body and marks) and shows the command to analyse it and the two files, and Copy copies it; Try again failing as well says so with its message, Try again still there and focused; Calibrate another person while Try again waits: its answer (kept, let go 3 s into the next calibration\'s quiet part) changes nothing on the next calibration (its quiet part counts down without starting again, the recording left whole); the order of the saves: the refused profile, the profile, then each recording sent; unticked, nothing is kept and the saved screen says the recording was deleted (UI-PREP-26)',
         form.keep === false && keptAtRefusal === 0 && askedAtRefusal === 1 && desk.posts.length === 2
           && desk.posts.every((x) => x.body.equals(body) && x.headers['x-marks'] === posts[0].headers['x-marks'] && x.query.mixed === '1' && x.query.name === 'Ana')
           && savedOwn.deleted === 'Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201eDisk full\u201d. E încă aici: încercați din nou sau ieșiți din acest ecran ca să o ștergeți.' && savedOwn.deletedRole === 'alert'
@@ -2063,7 +2066,7 @@ app.whenReady().then(async () => {
           && failedAgain.deleted === 'Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201eStill full\u201d. E încă aici: încercați din nou sau ieșiți din acest ecran ca să o ștergeți.' && failedAgain.deletedRole === 'alert'
           && failedAgain.acts.includes('keepAgain') && failedAgain.focus === 'keepAgain' && failedAgain.command === ''
           && keepWaits.acts.includes('another') && nextOne.name === '' && keptMeanwhile === 3 && micDesk.posts.every((x) => x.body.equals(micDesk.analyses[0]?.body ?? Buffer.alloc(1)))
-          && quietAt > 0 && firstAt > 0 && answeredAt > quietAt + 500 && answeredAt < firstAt - 1000
+          && quietAt > 0 && firstAt > 0 && answeredAt > quietAt + 2000 && answeredAt < firstAt - 3000
           && counts[0] >= 9 && counts.every((c, i) => !i || c < counts[i - 1]) && firstAt - quietAt < 12500
           && desk.saves.join() === 'profile,profile,recording,recording' && micDesk.saves.join() === 'profile,recording,recording,recording',
         `Ana: kept ${keptAtRefusal} with the refused profile; refused (500): "${savedOwn.deleted}" (${savedOwn.deletedRole || 'no role'}; ${savedOwn.acts.join(' ')}); Try again: "${keptOwn.command}" (focus ${keptOwn.focus}), ${desk.posts.length} sent (${desk.posts.every((x) => x.body.equals(body)) ? 'the analysed recording each' : 'another body'}, ${JSON.stringify(desk.posts[0]?.query)}); copied ${copied === keptOwn.command ? 'it' : JSON.stringify(copied)}; `
