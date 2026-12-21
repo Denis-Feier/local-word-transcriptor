@@ -53,6 +53,9 @@ app.whenReady().then(async () => {
   const shot = async (name, w = win) => {
     for (let attempt = 1; ; attempt++) {
       try {
+        // A hidden window can hand back the last frame it painted, from before the latest steps: repaint it first.
+        w.webContents.invalidate();
+        await sleep(150);
         return fs.writeFileSync(path.join(OUT, `${name}.png`), (await w.webContents.capturePage()).toPNG());
       } catch (err: any) {
         if (attempt === 3) return console.log(`screenshot ${name}.png not taken: ${err.message}`);
