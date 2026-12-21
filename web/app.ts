@@ -179,6 +179,7 @@ function connect() {
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     generation++;
+    profiles.connected();
     send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
     if (resumeName || sentSamples) send({ type: 'resume', name: resumeName, samples: sentSamples });
     // The audio kept meanwhile, each capture's after the list of its devices (the mics may have changed meanwhile).

@@ -461,6 +461,9 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     // To the page that connected last and is still there (a window closed since then gets nothing).
     send: (msg) => (pages.findLast((ws) => ws.readyState === ws.OPEN) as import('ws').WebSocket).send(JSON.stringify(msg)), // a page has connected
     connections: () => connections,
+    drop: () => {
+      for (const ws of wss.clients) ws.terminate();
+    },
     received,
     posts,
     answers,

@@ -39,6 +39,8 @@ export interface ProfilesView {
   setMics(count: number): void;
   /** The server's answer to a change this window asked for. */
   answer(msg: ProfileDoneMessage | ProfileRefusedMessage): void;
+  /** A new connection to the server: nothing this window asked for before it will be answered. */
+  connected(): void;
   /** With each mic its own: what mic `mic`'s row in the main window gets after its device menu (its button, its line). */
   micParts(mic: number): HTMLElement[];
   /** After the mics' rows were drawn again: an open menu follows its mic's new button, or closes when it has none. */
@@ -765,6 +767,15 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       if (asked?.install) send({ type: 'install', id: asked.install, select: false }); // a mic's own model: the room's stays
       if (msg.action === 'create' && asked && asked.forMic !== null) send({ type: 'assign', mic: asked.forMic, profile: msg.id });
       if (form && form.ref === ref) closeForm();
+    },
+    connected() {
+      // A change asked for on the old connection, or dropped while there was none (send() drops it), is never
+      // answered: the cards it hid come back, and the open form can be saved again.
+      pending.clear();
+      removing.clear();
+      const save = form?.el.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (save) save.disabled = false;
+      renderList();
     },
     micParts(mic) {
       if (mode !== 'perMic') return [];
