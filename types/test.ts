@@ -116,6 +116,8 @@ export interface FakeServer {
   profilePosts: any[];
   /** The answers to the next POST /calibrate/profile, first first; with none left, 200 and the profile saved (id p1, p2…). */
   profileAnswers: { status: number; body: object }[];
+  /** The calibration's saves in the order they came: 'profile' (POST /calibrate/profile) and 'recording' (Keep). */
+  saves: ('profile' | 'recording')[];
   close(): Promise<unknown>;
 }
 

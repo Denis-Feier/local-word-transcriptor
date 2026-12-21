@@ -1687,11 +1687,11 @@ http.createServer((req, res) => {
       };
     }
   }
-  const run = async (crashing) => {
+  const run = async (crashing, only?: string) => {
     log.length = 0;
     const tr = new Switching(structuredClone(config));
     await tr.select('elevenlabs-scribe-v2');
-    const queued = [1, 2, 3].map((k) => tr.transcribe(new Float32Array(k)));
+    const queued = [1, 2, 3].map((k) => tr.transcribe(new Float32Array(k), only ? { only } : {}));
     await sleep(20); // the first is on model A, the other two wait behind it
     crash = crashing;
     tr.select(standIn.id);
@@ -1715,6 +1715,13 @@ http.createServer((req, res) => {
     t.check('UNIT-ENG-03', 'the old model\'s process dies during a switch: its sentence and the two waiting go to the new model, which is not reloaded; none fails',
       died.out.slice(0, 5).join() === 'B1 (B),B2 (B),B3 (B),B4 (B),B5 (B)' && died.log.filter((x) => x.startsWith('load')).join() === 'load A,load B' && died.state === 'ready',
       `${died.out.slice(0, 5).join(', ')}; ${died.log.join(', ')}`);
+    // The same, the three first sentences pinned to model A (`only`, as a calibration's analysis sends them; review of #98).
+    const pinned = await run(true, 'elevenlabs-scribe-v2');
+    const pinnedOk = await run(false, 'elevenlabs-scribe-v2');
+    t.check('UNIT-ENG-06', 'a sentence pinned to its model (only): when the model\'s process dies during a switch, the pinned sentence it was writing and the two waiting fail (otherModel) and none of them reaches the new model; the sentences after the switch still go to it; with no crash the pinned ones are written by their own model as before',
+      pinned.out.slice(0, 3).every((x) => /^failed: Only elevenlabs-scribe-v2 may write this sentence/.test(x)) && !pinned.log.some((x) => /^B[123]$/.test(x)) && pinned.out.slice(3, 5).join() === 'B4 (B),B5 (B)'
+        && pinnedOk.out.slice(0, 5).join() === 'A1 (A),A2 (A),A3 (A),B4 (B),B5 (B)' && pinned.pending === 0,
+      `crash: ${pinned.out.slice(0, 5).join(', ')}; ${pinned.log.join(', ')}; no crash: ${pinnedOk.out.slice(0, 5).join(', ')}`);
   } finally {
     console.error = logError;
     MODELS.splice(MODELS.indexOf(standIn), 1);
@@ -4067,7 +4074,8 @@ if (!silero) {
       asked.push(language);
       return told(false)(clip, 'ro');
     };
-    const fixed = await calibrate(samples, marks, { defaults: ROOM, detector: () => stand, transcribe: fixedModel, model: 'nemotron-unified-0.6b', languageHint: false });
+    const fixedEvents: { stage: string; done: number; total: number }[] = []; // read by UNIT-CAL-21
+    const fixed = await calibrate(samples, marks, { defaults: ROOM, detector: () => stand, transcribe: fixedModel, model: 'nemotron-unified-0.6b', languageHint: false, onProgress: (stage, done, total) => fixedEvents.push({ stage, done, total }) });
     const by = (id: string, languages?: string[]) => toldLanguage(findModel(id) as Model, languages);
     const told_ = { nemo: by('nemotron-unified-0.6b'), sherpa: by('parakeet-redux'), whisper: by('whisper-large-v3'), apple: by('apple-dictation'), cloud: by('elevenlabs-scribe-v2'),
       canary: by('canary-1b-v2', ['en', 'de', 'ro']), parakeet: by('parakeet-tdt-0.6b-v3', []) };
@@ -4093,12 +4101,19 @@ if (!silero) {
     });
     const appWords = appEvents.filter((e) => e.stage === 'transcribe');
     const readIds = marks.filter((m) => m.kind === 'read').map((m) => m.id).join();
-    t.check('UNIT-CAL-21', 'the app\'s analysis (allSentences false, no language part): only lines over read sentences reach the model, the said text holds the read sentences alone, the progress total is said before the first line and is where it ends, and the WER and pick are those of the report\'s default; the default (allSentences left out) writes out the mixed and English sentences too',
+    // The default's lines beyond the plan (the pick's mixed and English sentences, known only once the pick is): the
+    // total grows by them before the first goes, so each line is counted against a total that holds it (before #98's
+    // review the total was raised to the count as each went: 3 of 3, 4 of 4…).
+    const defWords = fixedEvents.filter((e) => e.stage === 'transcribe');
+    const defTotals = [...new Set(defWords.map((e) => e.total))];
+    const grew = defWords.findIndex((e, i) => i > 0 && e.total > defWords[i - 1].total);
+    t.check('UNIT-CAL-21', 'the app\'s analysis (allSentences false, no language part): only lines over read sentences reach the model, the said text holds the read sentences alone, the progress total is said before the first line and is where it ends, and the WER and pick are those of the report\'s default; the default (allSentences left out) writes out the mixed and English sentences too, their lines announced before they go (the total grows once, by all of them, before the first; each line counted against a total that holds it)',
       sentKinds.length > 0 && sentKinds.every((k) => k === 'read') && Object.keys(appRun.said ?? {}).join() === readIds
         && appWords.length >= 2 && appWords[0].done === 0 && appWords.every((e) => e.total === appWords[0].total) && appWords.at(-1)?.done === appWords[0].total && !appEvents.some((e) => e.stage === 'language')
         && appRun.pick.wer === fixed.pick.wer && settingsText(appRun.pick) === settingsText(fixed.pick)
-        && ['M3', 'M4', 'E5', 'E6'].every((id) => Object.keys(fixed.said ?? {}).includes(id)),
-      `app: ${sentKinds.length} lines sent (${[...new Set(sentKinds)].join(', ')}), said ${Object.keys(appRun.said ?? {}).join(',')}, progress ${appWords.map((e) => `${e.done}/${e.total}`).join(' ')}, WER ${appRun.pick.wer} against ${fixed.pick.wer}; default said ${Object.keys(fixed.said ?? {}).join(',')}`);
+        && ['M3', 'M4', 'E5', 'E6'].every((id) => Object.keys(fixed.said ?? {}).includes(id))
+        && defTotals.length === 2 && grew > 0 && defWords[grew].done === defWords[grew - 1].done && defWords.every((e) => e.done <= e.total) && defWords.at(-1)?.done === defTotals[1],
+      `app: ${sentKinds.length} lines sent (${[...new Set(sentKinds)].join(', ')}), said ${Object.keys(appRun.said ?? {}).join(',')}, progress ${appWords.map((e) => `${e.done}/${e.total}`).join(' ')}, WER ${appRun.pick.wer} against ${fixed.pick.wer}; default said ${Object.keys(fixed.said ?? {}).join(',')}, progress ${defWords.map((e) => `${e.done}/${e.total}`).join(' ')}`);
   }
 
   if (!silero) {

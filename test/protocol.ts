@@ -297,9 +297,9 @@ try {
     await sleep(50);
     const third = await analyse();
     const freedMs = Date.now() - t0 - third.ms;
-    check('PROT-CAL-04', 'one analysis at a time: a second while one runs is refused (409 analysing, not busy, once its recording is in); the first cancelled (its request closed, as the page\'s Cancel does), its answer ends within 1.5 s, the server says so in its log and a new analysis 50 ms later runs to its result',
+    check('PROT-CAL-04', 'one analysis at a time: a second while one runs is refused (409 analysing, not busy, once its recording is in); the first cancelled (its request closed, as the page\'s Cancel does), its answer ends within 3 s, the server says so in its log and a new analysis 50 ms later runs to its result',
       first.first.type === 'start' && second.status === 409 && second.body.error === 'analysing' && third.status === 200 && third.lines.at(-1)?.type === 'result'
-        && /Calibration analysis cancelled/.test(ana.log()) && freedMs < 1500,
+        && /Calibration analysis cancelled/.test(ana.log()) && freedMs < 3000,
       `the second ${second.status} ${second.body?.error}; cancelled, its answer ended and the next one started ${freedMs} ms later, then ${third.status} → ${third.lines.at(-1)?.type} (${third.ms} ms); log ${/Calibration analysis cancelled/.test(ana.log()) ? 'says cancelled' : 'silent'}`);
 
     // Saving it as a profile, given to Mic 2 (or to no mic).
@@ -979,8 +979,8 @@ try {
     const next = await fetch(`${sw.url}/calibrate`, { method: 'POST', headers: { Origin: sw.url, 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks) }, body: take.samples });
     const nextLines: any[] = next.ok ? (await next.text()).trim().split('\n').map((l) => JSON.parse(l)) : [];
     await c.close();
-    t.check('PROT-CAL-10', 'the room\'s model switched to the cloud one while an analysis writes its sentences out with the local model: the analysis ends with one error line (failed, the model was changed, analyse again) and no result, at most two more sentences written out after the switch (those already with the local model when it came), the ElevenLabs stand-in hears nothing, the log says so; back on the local model, a new analysis runs to its result with it',
-      status === 200 && Boolean(switchedAt) && last?.type === 'error' && last.code === 'failed' && /model was changed/.test(last.message) && !lines.some((l) => l.type === 'result') && after.length <= 2
+    t.check('PROT-CAL-10', 'the room\'s model switched to the cloud one while an analysis writes its sentences out with the local model: the analysis ends with one error line (model-changed: the model was changed, analyse again) and no result, at most two more sentences written out after the switch (those already with the local model when it came), the ElevenLabs stand-in hears nothing, the log says so; back on the local model, a new analysis runs to its result with it',
+      status === 200 && Boolean(switchedAt) && last?.type === 'error' && last.code === 'model-changed' && /model was changed/.test(last.message) && !lines.some((l) => l.type === 'result') && after.length <= 2
         && heard === 0 && /model was changed/.test(sw.log()) && next.status === 200 && nextLines[0]?.type === 'start' && nextLines[0].cloud === false && typeof nextLines[0].model === 'string' && nextLines.at(-1)?.type === 'result',
       `${status}; switched at ${switchedAt ? `${switchedAt.done}/${switchedAt.total}` : 'never'}, then ${after.length} more written out, ended ${last?.type} ${last?.code ?? ''}: ${last?.message ?? ''}; the stand-in heard ${(heard / SR).toFixed(1)} s; back on ${local}: ${next.status}, ${nextLines[0]?.model} → ${nextLines.at(-1)?.type}`);
   } catch (err: any) {

@@ -40,6 +40,7 @@ const EN = {
   micN: (n: number) => `Mic ${n}`,
   askedTitle: (n: number) => `Mic ${n} asked for`,
   askedIntro: (here: string) => `This window is set for ${here}, and nothing has been recorded yet.`,
+  askedDone: (here: string) => `The calibration on ${here} is finished.`,
   askedBusy: (here: string, n: number) => `This window is calibrating ${here}. Finish here or close the window, then choose Calibrate Mic ${n}\u2026 again.`,
   switchMic: (n: number) => `Calibrate Mic ${n} instead`,
   stayMic: (here: string) => `Stay on ${here}`,
@@ -116,6 +117,8 @@ const EN = {
   talkHelp: 'What was it about? Who worked on it? What went well, and what didn\u2019t?',
   talkAuto: (total: number, min: number) => `Ends by itself at ${clock(total)}. Finish works from ${clock(min)}.`,
   finish: 'Finish',
+  switchedTitle: 'The room\u2019s model was changed',
+  switchedText: 'The analysis writes the sentences out only with the model it started with, so it stopped. The recording is still here: analyse it again.',
   busyTitle: 'Stop the recording first',
   busyText: 'A meeting is being transcribed in the app. Stop it there, then press Try again. The recording is still here.',
   tooLongTitle: 'The recording is too long to save',
@@ -204,7 +207,7 @@ const EN = {
   nameLong: (n: number) => `A profile\u2019s name has at most ${n} characters.`,
   tooMany: 'At most 100 profiles can be saved. Delete one in Settings \u203a Profiles first.',
   notSaved: (msg: string) => `The profile wasn\u2019t saved: \u201c${msg}\u201d.`,
-  keepFailed: (msg: string) => `The profile is saved, but the recording couldn\u2019t be kept: \u201c${msg}\u201d.`,
+  keepFailed: (msg: string) => `The profile is saved, but the recording couldn\u2019t be kept: \u201c${msg}\u201d. It is still here: try again, or leave this screen to delete it.`,
   alsoOwn: (list: string) => `Each mic now has its own settings, so the profiles other mics were given before are back: ${list}.`,
   micUses: (n: number, name: string) => `Mic ${n} uses ${name}`,
   savedTitle: (name: string) => `Saved: ${name}`,
@@ -242,6 +245,7 @@ const RO: typeof EN = {
   micN: (n) => `Microfonul ${n}`,
   askedTitle: (n) => `S-a cerut microfonul ${n}`,
   askedIntro: (here) => `Fereastra aceasta e pentru ${here} și încă nu s-a înregistrat nimic.`,
+  askedDone: (here) => `Calibrarea pe ${here} s-a încheiat.`,
   askedBusy: (here, n) => `Fereastra aceasta calibrează ${here}. Terminați aici sau închideți fereastra, apoi alegeți din nou \u201eCalibrate Mic ${n}\u2026\u201d.`,
   switchMic: (n) => `Calibrați microfonul ${n}`,
   stayMic: (here) => `Rămâneți la ${here}`,
@@ -318,6 +322,8 @@ const RO: typeof EN = {
   talkHelp: 'Despre ce a fost? Cine a lucrat la el? Ce a mers bine și ce nu?',
   talkAuto: (total, min) => `Se încheie singur la ${clock(total)}. Butonul Termină merge de la ${clock(min)}.`,
   finish: 'Termină',
+  switchedTitle: 'Modelul sălii a fost schimbat',
+  switchedText: 'Analiza transcrie propozițiile doar cu modelul cu care a început, așa că s-a oprit. Înregistrarea e încă aici: analizați-o din nou.',
   busyTitle: 'Opriți mai întâi înregistrarea',
   busyText: 'În aplicație se transcrie o ședință. Opriți-o acolo, apoi apăsați Încearcă din nou. Înregistrarea e încă aici.',
   tooLongTitle: 'Înregistrarea e prea lungă pentru a fi salvată',
@@ -406,7 +412,7 @@ const RO: typeof EN = {
   nameLong: (n) => `Numele unui profil are cel mult ${n} ${de(n)}caractere.`,
   tooMany: 'Se pot salva cel mult 100 de profiluri. Ștergeți întâi unul din Setări \u203a Profiluri.',
   notSaved: (msg) => `Profilul nu a fost salvat: \u201e${msg}\u201d.`,
-  keepFailed: (msg) => `Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201e${msg}\u201d.`,
+  keepFailed: (msg) => `Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201e${msg}\u201d. E încă aici: încercați din nou sau ieșiți din acest ecran ca să o ștergeți.`,
   alsoOwn: (list) => `Fiecare microfon are acum setările lui, deci profilurile date înainte altor microfoane revin: ${list}.`,
   micUses: (n, name) => `microfonul ${n} folosește ${name}`,
   savedTitle: (name) => `Profil salvat: ${name}`,
@@ -475,9 +481,10 @@ const percentile = (values: number[], p: number) => {
 type Screen = 'intro' | 'quiet' | 'read' | 'talk' | 'analysing' | 'result' | 'saved';
 /**
  * A banner that stops the calibration until the person picks a button. On the analysis: busy (a meeting records),
- * other (another analysis runs), fail (it failed: holdText says why), model (the speech model failed), cancelled.
+ * other (another analysis runs), fail (it failed: holdText says why), model (the speech model failed), switched (the
+ * room's model was changed), cancelled.
  */
-type Hold = 'noisy' | 'short' | 'busy' | 'other' | 'fail' | 'model' | 'cancelled' | 'script' | 'mic' | 'toolong' | null;
+type Hold = 'noisy' | 'short' | 'busy' | 'other' | 'fail' | 'model' | 'switched' | 'cancelled' | 'script' | 'mic' | 'toolong' | null;
 
 interface Reading {
   item: ScriptItem;
@@ -572,6 +579,8 @@ let profileError = '';
 let profileSaved: CalibrationProfileSaved | null = null;
 /** Why the recording was not kept although Keep was ticked (the profile was saved): shown on the saved screen. */
 let keepError = '';
+/** The saved screen's Try again for the recording is under way. */
+let keeping = false;
 /** Another mic the main page asked for while this window is open (its Calibrate Mic 3…, this one being Mic 2). */
 let askedMic: number | null = null;
 
@@ -698,16 +707,18 @@ function focusKey() {
 }
 
 /**
- * Another mic asked for by the main page: before anything is recorded this window can switch to it (the name kept);
- * later it says to finish here first. Opening the address anew would lose a calibration under way.
+ * Another mic asked for by the main page: before anything is recorded this window can switch to it (the name kept),
+ * and once a profile is saved too (as Calibrate another person, on that mic); in between it says to finish here first.
+ * Opening the address anew would lose a calibration under way.
  */
 function askedHtml() {
   if (askedMic === null) return '';
   const s = t();
   const here = micSlot === null ? micLabel() : s.micN(micSlot + 1);
-  return screen === 'intro'
-    ? banner('info', s.askedTitle(askedMic + 1), s.askedIntro(here), button('switchMic', s.switchMic(askedMic + 1), { cls: 'primary' }) + button('stayMic', s.stayMic(here)), '', 'asked')
-    : banner('warn', s.askedTitle(askedMic + 1), s.askedBusy(here, askedMic + 1), button('stayMic', s.gotIt), '', 'asked');
+  const offer = (text: string, stay: string) => banner('info', s.askedTitle(askedMic as number + 1), text, button('switchMic', s.switchMic(askedMic as number + 1), { cls: 'primary' }) + button('stayMic', stay), '', 'asked');
+  if (screen === 'intro') return offer(s.askedIntro(here), s.stayMic(here));
+  if (screen === 'saved') return offer(s.askedDone(here), s.gotIt);
+  return banner('warn', s.askedTitle(askedMic + 1), s.askedBusy(here, askedMic + 1), button('stayMic', s.gotIt), '', 'asked');
 }
 
 /** The whole view for the current screen; the focus stays on the same control when it is still there. */
@@ -1280,6 +1291,8 @@ function pageMics(): string[] {
 
 /** The main page's Mic 1, as the starting choice. */
 const savedMic = () => pageMics()[0] ?? '';
+/** The device the main page's mic slot holds; Mic 1's when it saved none for that slot (the intro's menu shows which). */
+const deviceOfSlot = (slot: number) => pageMics()[slot] ?? savedMic();
 
 /** The main page's mic slot that has this device (the system default is Mic 1 when nothing is saved), or null. */
 function slotOf(id: string): number | null {
@@ -1470,7 +1483,7 @@ function onLine(line: CalibrationLine) {
     work.stages[line.stage] = { done: line.done, total: line.total };
   } else if (line.type === 'result') summary = line.summary;
   else {
-    hold = line.code === 'busy' ? 'busy' : line.code === 'model' ? 'model' : 'fail';
+    hold = line.code === 'busy' ? 'busy' : line.code === 'model' ? 'model' : line.code === 'model-changed' ? 'switched' : 'fail';
     holdText = line.message;
   }
   updateWork();
@@ -1533,6 +1546,7 @@ function analysingHtml() {
   const again = (label: string) => button('analyse', label, { cls: 'primary' });
   if (hold === 'busy') return banner('warn', s.busyTitle, s.busyText, again(s.tryAgain) + button('stop', s.stopCal));
   if (hold === 'other') return banner('warn', s.otherTitle, s.otherText, again(s.tryAgain) + button('stop', s.stopCal));
+  if (hold === 'switched') return banner('warn', s.switchedTitle, s.switchedText, again(s.analyseAgain) + button('stop', s.stopCal));
   if (hold === 'cancelled') return banner('info', s.cancTitle, s.cancText, again(s.analyseAgain) + button('discard', s.discard));
   if (hold === 'fail' || hold === 'model') return banner('bad', hold === 'model' ? s.modelTitle : s.failTitle, s.failText(holdText), again(s.analyseAgain) + button('stop', s.stopCal));
   return `<div class="cal-card"><p class="cal-count">${esc(s.anCount)}</p><h2 class="cal-title" tabindex="-1" data-ref="anTitle">${esc(s.anTitle)}</h2>`
@@ -1699,22 +1713,11 @@ async function saveProfile() {
     const body = await res.json().catch(() => null) as CalibrationProfileSaved | CalibrationProfileRefusal | null;
     if (res.ok && body && 'id' in body) {
       profileSaved = body;
-      keepError = '';
-      if (keep && !saved) {
-        try {
-          const query = new URLSearchParams();
-          if (mixed) query.set('mixed', '1');
-          if (name.trim()) query.set('name', name.trim());
-          const kept = await fetch(`/calibrate/recording?${query}`, recordingRequest());
-          const answer = await kept.json().catch(() => null) as SavedRecording | CalibrationRefusal | null;
-          if (kept.ok && answer && 'command' in answer) saved = answer;
-          else keepError = s.keepFailed((answer && 'message' in answer && answer.message) || `HTTP ${kept.status}`);
-        } catch (err: any) {
-          keepError = s.keepFailed(err?.message ?? String(err));
-        }
-      }
+      keepError = keep && !saved ? await keepRecording() : '';
       screen = 'saved';
-      truncate(0); // the recording leaves the page (kept only in the calibration folder, if Keep was ticked)
+      // The recording leaves the page (kept only in the calibration folder, if Keep was ticked); one that could not be
+      // kept stays until it is, or the person leaves this screen.
+      if (!keepError) truncate(0);
     } else profileError = refusalText(body as CalibrationProfileRefusal | null, res.status, asked);
   } catch (err: any) {
     profileError = s.notSaved(err?.message ?? String(err));
@@ -1723,6 +1726,37 @@ async function saveProfile() {
   render();
   if (screen === 'saved') view().querySelector<HTMLElement>('[data-act="back"]')?.focus();
   else ref('profileField')?.focus();
+}
+
+/** POST /calibrate/recording (Keep): '' once kept (`saved` says where), else why not, in the page's words. */
+async function keepRecording() {
+  const s = t();
+  try {
+    const query = new URLSearchParams();
+    if (mixed) query.set('mixed', '1');
+    if (name.trim()) query.set('name', name.trim());
+    const kept = await fetch(`/calibrate/recording?${query}`, recordingRequest());
+    const answer = await kept.json().catch(() => null) as SavedRecording | CalibrationRefusal | null;
+    if (kept.ok && answer && 'command' in answer) {
+      saved = answer;
+      return '';
+    }
+    return s.keepFailed((answer && 'message' in answer && answer.message) || `HTTP ${kept.status}`);
+  } catch (err: any) {
+    return s.keepFailed(err?.message ?? String(err));
+  }
+}
+
+/** The saved screen's Try again, when the recording could not be kept. */
+async function keepAgain() {
+  if (keeping || !keepError) return;
+  keeping = true;
+  render();
+  keepError = await keepRecording();
+  keeping = false;
+  if (!keepError) truncate(0);
+  render();
+  view().querySelector<HTMLElement>(keepError ? '[data-act="keepAgain"]' : '[data-act="back"]')?.focus();
 }
 
 function savedHtml() {
@@ -1736,7 +1770,8 @@ function savedHtml() {
   const kept = saved
     ? `<p class="cal-hint">${esc(s.doneText)}</p><pre class="cal-code" data-ref="command">${esc(saved.command)}</pre>`
       + `<p class="cal-label">${esc(s.doneFiles)}</p><pre class="cal-code" data-ref="files">${esc(saved.wav)}\n${esc(saved.marks)}</pre>`
-    : `<p class="cal-hint" data-ref="deleted"${keepError ? ' role="alert"' : ''}>${esc(keepError || s.savedDeleted)}</p>`;
+    : `<p class="cal-hint" data-ref="deleted"${keepError ? ' role="alert"' : ''}>${esc(keepError || s.savedDeleted)}</p>`
+      + (keepError ? `<div class="cal-buttons">${button('keepAgain', s.tryAgain, { disabled: keeping })}</div>` : '');
   return `<div class="cal-card">${banner('ok', s.savedTitle(p.name), text)}${also}${kept}`
     + `<div class="cal-buttons cal-between">${saved ? button('copy', s.copy) : '<span></span>'}<div class="cal-buttons">${button('another', s.another)}${button('back', s.back, { cls: 'primary' })}</div></div></div>`;
 }
@@ -1753,16 +1788,25 @@ function leave() {
 
 async function act(action: string, target: HTMLElement) {
   if (action === 'cancel' || action === 'back' || action === 'discard') leave();
-  else if (action === 'switchMic' && askedMic !== null && screen === 'intro') {
+  else if (action === 'switchMic' && askedMic !== null && (screen === 'intro' || screen === 'saved')) {
+    if (screen === 'saved') { // as Calibrate another person
+      name = '';
+      profileName = '';
+      resetResult();
+      truncate(0);
+      marks.clear();
+      screen = 'intro';
+    }
     micSlot = askedMic;
     micFromPage = true;
     askedMic = null;
-    deviceId = pageMics()[micSlot] ?? deviceId;
+    deviceId = deviceOfSlot(micSlot);
     history.replaceState(null, '', `${location.pathname}?calibrate&mic=${micSlot + 1}`);
     render();
     await openMic();
     render();
-  } else if (action === 'stayMic') {
+  } else if (action === 'keepAgain') keepAgain();
+  else if (action === 'stayMic') {
     askedMic = null;
     render();
   } else if (action === 'start' && canStart()) {
@@ -1891,19 +1935,26 @@ export async function initCalibrate() {
     const data = e.data as { type?: unknown; mic?: unknown } | null;
     if (e.origin !== location.origin || data?.type !== 'calibrate' || !Number.isInteger(data.mic)) return;
     const mic = data.mic as number;
-    if (mic === micSlot || mic < 0 || mic > 15) return;
+    if (mic < 0 || mic > 15) return;
+    if (mic === micSlot) { // this window's own mic: a notice for another one is out of date
+      if (askedMic !== null) {
+        askedMic = null;
+        render();
+      }
+      return;
+    }
     askedMic = mic;
     render();
-    // Before anything is recorded the choice is focused; later the notice is only said (a status), and Space stays the
-    // reading's own: it would press the notice's button instead of ending the sentence.
-    if (screen === 'intro') ref('asked')?.querySelector<HTMLButtonElement>('button')?.focus();
+    // Where it can switch the choice is focused; while calibrating the notice is only said (a status), and Space stays
+    // the reading's own: it would press the notice's button instead of ending the sentence.
+    if (screen === 'intro' || screen === 'saved') ref('asked')?.querySelector<HTMLButtonElement>('button')?.focus();
   });
   // ?mic=2: the main page's Mic 2 (its mic menu's "Calibrate Mic 2…"), with its device.
   const asked = Number(new URLSearchParams(location.search).get('mic'));
   if (Number.isInteger(asked) && asked >= 1 && asked <= 16) {
     micSlot = asked - 1;
     micFromPage = true;
-    deviceId = pageMics()[micSlot] ?? savedMic();
+    deviceId = deviceOfSlot(micSlot);
   } else {
     deviceId = savedMic();
     micSlot = slotOf(deviceId);

@@ -462,7 +462,9 @@ the computer: the speech is written out only with a model on this computer, neve
    ```bash
    npm run calibrate -- calibration/2026-12-18_15-00-00_Ana.wav --marks calibration/2026-12-18_15-00-00_Ana.marks.json
    ```
-   The app's marks say where each sentence was read, so nothing needs correcting by hand.
+   The app's marks say where each sentence was read, so nothing needs correcting by hand. If it cannot be kept (a
+   full disk), the profile is saved all the same and the last screen says why, with **Try again**; the recording
+   stays until it is kept or you leave that screen.
 
 Without the app's screens, print the script, have the person read it on their own mic with **Save audio** ticked,
 and let the tool find the sentences:

@@ -6,6 +6,12 @@ export interface TranscribeOptions {
   prompt?: string;
   /** whisper.cpp: retry at higher temperatures (off for throwaway live guesses). */
   fallback?: boolean;
+  /**
+   * Transcriber.transcribe(): only this model (an id) may write the sentence. When another is loaded at its turn (a
+   * switch, or the resend after a crash, #45) it rejects with `otherModel` and nothing is sent: a calibration's analysis
+   * never sends its speech to a model it did not start with.
+   */
+  only?: string;
 }
 
 /** What an engine answers for a sentence. */

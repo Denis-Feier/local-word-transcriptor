@@ -401,12 +401,15 @@ function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse,
           if (!same()) controller.abort(MODEL_CHANGED);
           controller.signal.throwIfAborted();
           try {
-            const result = await transcriber.transcribe(clip, { fallback: true });
-            if (result.model !== model?.id) controller.abort(MODEL_CHANGED); // queued before the switch, run after it
+            // Only that model writes it, also when its process dies and the sentence is sent again (#45): to the model
+            // loaded next, which may be the one being switched to.
+            const result = await transcriber.transcribe(clip, { fallback: true, only: model?.id ?? '' }); // local: there is a model
+            if (result.model !== model?.id) controller.abort(MODEL_CHANGED); // not reached while `only` holds
             controller.signal.throwIfAborted();
             return resultToText(result);
-          } catch (err) {
-            if (!controller.signal.aborted) modelFailed = true;
+          } catch (err: any) {
+            if (err?.otherModel) controller.abort(MODEL_CHANGED);
+            else if (!controller.signal.aborted) modelFailed = true;
             throw err;
           }
         } : null,
@@ -431,7 +434,7 @@ function analyseCalibration(req: http.IncomingMessage, res: http.ServerResponse,
       else if (reason === MEETING) line({ type: 'error', code: 'busy', message: MEETING.message });
       else if (reason === MODEL_CHANGED) {
         console.log('  Calibration analysis stopped: the room\'s model was changed.');
-        line({ type: 'error', code: 'failed', message: MODEL_CHANGED.message });
+        line({ type: 'error', code: 'model-changed', message: MODEL_CHANGED.message });
       }
       else if (modelFailed) line({ type: 'error', code: 'model', message: `The speech model failed: ${err.message}` });
       else {

@@ -442,6 +442,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
   const analysisPlans: FakeAnalysisPlan[] = [];
   const profilePosts: any[] = [];
   const profileAnswers: { status: number; body: object }[] = [];
+  const saves: ('profile' | 'recording')[] = [];
   let closed = 0;
   let connections = 0;
   const server = http.createServer((req, res) => {
@@ -489,6 +490,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
           body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         } catch {}
         profilePosts.push(body);
+        saves.push('profile');
         const answer = profileAnswers.shift() ?? { status: 200, body: { id: `p${profilePosts.length}`, name: String(body?.name ?? '').trim(), mic: body?.mic ?? null, alsoOwn: [] } };
         res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
       });
@@ -499,6 +501,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
         posts.push({ query: Object.fromEntries(url.searchParams), headers: req.headers, body: Buffer.concat(chunks) });
+        saves.push('recording');
         const answer = answers.shift() ?? { status: 200, body: { wav: 'calibration/fake.wav', marks: 'calibration/fake.marks.json', command: 'npm run calibrate -- calibration/fake.wav --marks calibration/fake.marks.json' } };
         res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
       });
@@ -544,6 +547,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     analysesClosed: () => closed,
     profilePosts,
     profileAnswers,
+    saves,
     close: () => new Promise((resolve) => {
       for (const ws of wss.clients) ws.terminate();
       wss.close();

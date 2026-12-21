@@ -226,7 +226,7 @@ export type CalibrationLine =
   | { type: 'progress'; stage: CalibrationStage; done: number; total: number }
   | { type: 'result'; summary: CalibrationSummary }
   /** busy: a meeting started meanwhile; model: the speech model failed; failed: anything else. */
-  | { type: 'error'; code: 'busy' | 'model' | 'failed'; message: string };
+  | { type: 'error'; code: 'busy' | 'model' | 'model-changed' | 'failed'; message: string };
 
 /** POST /calibrate/profile: a calibration saved as a profile, and given to a mic slot (0-based) when mic is a number. */
 export interface CalibrationProfileRequest {
