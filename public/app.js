@@ -116,6 +116,7 @@ function connect() {
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
         generation++;
+        profiles.connected();
         send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
         if (resumeName || sentSamples)
             send({ type: 'resume', name: resumeName, samples: sentSamples });

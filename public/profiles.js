@@ -751,6 +751,16 @@ export function createProfiles(root, { send, openSettings, onChange, calibrate }
             if (form && form.ref === ref)
                 closeForm();
         },
+        connected() {
+            // A change asked for on the old connection, or dropped while there was none (send() drops it), is never
+            // answered: the cards it hid come back, and the open form can be saved again.
+            pending.clear();
+            removing.clear();
+            const save = form?.el.querySelector('button[type="submit"]');
+            if (save)
+                save.disabled = false;
+            renderList();
+        },
         micParts(mic) {
             if (mode !== 'perMic')
                 return [];
