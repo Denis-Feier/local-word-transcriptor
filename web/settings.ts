@@ -13,10 +13,11 @@ export interface SettingsHooks {
 }
 
 /** one slider */
-type Field = { key: TuningKey, label: string, format: (v: number) => string, hint: string };
+export type Field = { key: TuningKey, label: string, format: (v: number) => string, hint: string };
 type FieldUi = { f: Field, wrap: HTMLElement, input: HTMLInputElement, output: HTMLOutputElement, hint: HTMLElement };
 
-const FIELDS: Field[] = [
+/** The sliders, in the order shown; a profile's form (profiles.ts) shows the four that are a mic's own. */
+export const FIELDS: Field[] = [
   {
     key: 'vadThreshold',
     label: 'Speech detection threshold',

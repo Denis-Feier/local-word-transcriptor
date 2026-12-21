@@ -1,6 +1,7 @@
 import { createStage } from './stage.js';
 import { initTheme } from './theme.js';
 import { createSettings } from './settings.js';
+import { createProfiles } from './profiles.js';
 import { listInputs, openCapture } from './mics.js';
 import { canChooseOutput, listOutputs, openSpeaker } from './speaker.js';
 import { createBacklog, lostNote } from './backlog.js';
@@ -8,6 +9,7 @@ import { createDeviceNumbers } from './devices.js';
 import { spokenOrder } from './order.js';
 import type { CaptionMessage, CaptionRow, ClientMessage, ModelInfo, ServerMessage, Spoken, StageSnapshot } from '../types/protocol.ts';
 import type { Capture, MicSlot, SettingsPanel, Speaker, Stage } from '../types/page.ts';
+import type { ProfilesView } from './profiles.ts';
 import type { TranscriberState } from '../types/engine.ts';
 
 /** A chosen mic, in order (Mic 1, Mic 2, …); id '' is the system default. Remembered without its mute. */
@@ -66,7 +68,7 @@ const els: {
   clear: HTMLButtonElement, model: HTMLSelectElement, modelNotes: HTMLElement, mics: HTMLElement,
   speaker: HTMLSelectElement, speakerVolume: HTMLInputElement, speakerVolumeField: HTMLElement, noise: HTMLInputElement,
   saveAudio: HTMLInputElement, steadyLive: HTMLInputElement, error: HTMLElement, behind: HTMLElement,
-  settingsError: HTMLElement, settingsBehind: HTMLElement,
+  settingsError: HTMLElement, settingsBehind: HTMLElement, micWarning: HTMLElement,
   transcript: HTMLElement, empty: HTMLElement, file: HTMLElement, projector: HTMLButtonElement,
   openSettings: HTMLButtonElement, privacy: HTMLElement,
 } = {
@@ -93,6 +95,7 @@ const els: {
   behind: $('behind'),
   settingsError: $('settingsError'),
   settingsBehind: $('settingsBehind'),
+  micWarning: $('micWarning'),
   transcript: $('transcript'),
   empty: $('empty'),
   file: $('file'),
@@ -142,6 +145,7 @@ const speaking: Set<number> = new Set(); // mics on which someone is talking rig
 const hush: (Hush | null | undefined)[] = []; // per mic, to find a mic that is open but sends no sound
 let stage: Stage; // set by initMain() or initDisplay(), before anything uses it
 let settings: SettingsPanel; // set by initMain()
+let profiles: ProfilesView; // set by initMain(): per-mic settings and profiles (profiles.ts)
 let channel: BroadcastChannel | null = null;
 const captionWindows: Set<string> = new Set(); // the caption windows (/?display) open in this browser, by their id
 const files: Record<string, string> = {};
@@ -175,6 +179,7 @@ function connect() {
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     generation++;
+    profiles.connected();
     send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
     if (resumeName || sentSamples) send({ type: 'resume', name: resumeName, samples: sentSamples });
     // The audio kept meanwhile, each capture's after the list of its devices (the mics may have changed meanwhile).
@@ -216,18 +221,23 @@ function handle(msg: ServerMessage) {
     case 'status':
       engine = msg;
       if (msg.language) els.lang.textContent = msg.language.toUpperCase();
-      if (msg.detector) settings.setDetector(msg.detector);
+      if (msg.detector) {
+        settings.setDetector(msg.detector);
+        profiles.setDetector(msg.detector);
+      }
       if (msg.state === 'ready') lost ? showError(lost) : hideError();
       render();
       break;
     case 'models':
       models = msg.models;
       engine.model = msg.active;
+      profiles.setModels(models, msg.active);
       render();
       break;
     case 'progress': {
       const m = models.find((x) => x.id === msg.id);
       if (m) m.progress = msg.progress;
+      profiles.progressed(); // a mic's line: "downloading 40%"
       render();
       break;
     }
@@ -240,6 +250,20 @@ function handle(msg: ServerMessage) {
       break;
     case 'tuning':
       settings.setTuning(msg);
+      profiles.setTuning(msg);
+      break;
+    case 'micSettings':
+      profiles.setMicSettings(msg);
+      break;
+    case 'micModels':
+      profiles.setMicModels(msg);
+      // More than one model loaded (each mic its own): they may not fit in memory, or keep up together.
+      els.micWarning.textContent = msg.warning ?? '';
+      els.micWarning.hidden = !msg.warning;
+      break;
+    case 'profileDone':
+    case 'profileRefused':
+      profiles.answer(msg);
       break;
     case 'partial':
       upsertLine(key, msg, false);
@@ -322,6 +346,10 @@ async function refreshDevices() {
  * style.css's .mic-list puts them there.
  */
 function renderMicFields() {
+  // Drawn again (a mic plugged in or taken out, each mic its own settings or not): the focus stays on the same row's
+  // menu, or its profile button.
+  const focused = els.mics.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+  const hadFocus = focused && { row: [...els.mics.children].findIndex((f) => f.contains(focused)), button: focused.classList.contains('mic-prof') };
   const count = Math.min(maxMics, picks.length + 1);
   els.mics.replaceChildren();
   for (let mic = 0; mic < count; mic++) {
@@ -362,7 +390,19 @@ function renderMicFields() {
       field.append(tile);
     }
     field.append(select);
+    // Each mic its own settings: its profile button after the menu, and a line under them (profiles.ts).
+    const own = chosen ? profiles.micParts(mic) : [];
+    if (own.length) {
+      field.classList.add('own-settings');
+      select.setAttribute('aria-label', maxMics > 1 ? micName(mic) : 'Microphone');
+      field.append(...own);
+    }
     els.mics.append(field);
+  }
+  profiles.rowsDrawn();
+  if (hadFocus) {
+    const field = els.mics.children[Math.min(hadFocus.row, els.mics.children.length - 1)];
+    ((hadFocus.button && field?.querySelector<HTMLElement>('.mic-prof')) || field?.querySelector<HTMLElement>('select'))?.focus();
   }
 }
 
@@ -379,6 +419,7 @@ function chooseMic(mic: number, id: string) {
 function micsUpdated() {
   renderMicFields();
   settings.setMics(used().length);
+  profiles.setMics(used().length);
   // A level meter and speech indicator per mic, in the controls bar and in Settings.
   for (const root of [els.levels, els.settingsLevels]) {
     root.replaceChildren();
@@ -975,10 +1016,19 @@ function render() {
   }
   const active = models.find((m) => m.id === engine.model);
   els.modelNotes.textContent = active ? `${active.notes} (${active.engine})` : '';
-  els.privacy.textContent = active?.cloud
-    ? `${active.label} sends the speech to the internet for transcription. The other models run on this computer.`
-    : LOCAL_NOTE;
-  els.privacy.classList.toggle('cloud', Boolean(active?.cloud));
+  // Which mics send their speech away: with each mic its own model, maybe only some of them (a mic whose profile names
+  // the cloud model, or the room's cloud model on mics without one of their own).
+  const micModel = (mic: number) => models.find((m) => m.id === (profiles.modelOf(mic) ?? engine.model));
+  const cloudMics = used().map((_, mic) => mic).filter((mic) => micModel(mic)?.cloud);
+  const away = [...new Set(cloudMics.map((mic) => (micModel(mic) as ModelInfo).label))].join(' and ');
+  const every = cloudMics.length === used().length;
+  els.privacy.textContent = !cloudMics.length ? LOCAL_NOTE
+    : every && (!multiMic() || active?.cloud)
+      ? `${away} sends the speech to the internet for transcription. The other models run on this computer.`
+      : every
+        ? `Every mic sends its speech to the internet (${away}) for transcription.`
+        : `${listMics(cloudMics)} ${cloudMics.length > 1 ? 'send their' : 'sends its'} speech to the internet (${away}) for transcription. The other mics stay on this computer.`;
+  els.privacy.classList.toggle('cloud', cloudMics.length > 0);
 
   const usable = engine.state === 'ready' || engine.state === 'loading';
   els.toggle.disabled = !recording && !usable;
@@ -1027,6 +1077,17 @@ function initMain() {
     send,
     onDisplayPrefs: (patch) => stage.setPrefs(patch),
     onOpenDisplay: openCaptionWindow,
+  });
+  profiles = createProfiles($('settings'), {
+    send,
+    openSettings: (section) => {
+      if ($('settings').hidden) settings.open();
+      section.scrollIntoView({ block: 'start' });
+    },
+    onChange: (rows) => {
+      if (rows) renderMicFields();
+      render();
+    },
   });
   stage = createStage($('stage'), {
     onToggle: () => (recording ? stop() : start()),
