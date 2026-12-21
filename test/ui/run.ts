@@ -1036,7 +1036,10 @@ app.whenReady().then(async () => {
       desk.send({ type: 'micSettings', mode: 'perMic', assign: [null, null, null, null], profiles: [profile('b', 'Bogdan', {}, 'cloudy')] });
       await sleep(250);
       const reconnected = await view();
-      const sentWhileDown = desk.received.length - fromDown;
+      // The profile changes pressed while it was down (the page's own messages on connecting again, its devices and
+      // options, are not them).
+      const sinceDown = desk.received.slice(fromDown) as { type: string }[];
+      const sentWhileDown = sinceDown.filter((m) => /Profile$/.test(m.type)).length;
       await clickSel('.profile-form [data-act="cancel"]');
       const dialogs = await p('window.__confirmed.length');
       t.check('UI-PROF-04', 'Delete asks on the card itself, as an alert naming the mics that go back to the room\'s settings ("Mic 2 goes back"), with Delete profile focused and Keep; Keep sends nothing; Delete profile sends deleteProfile and the card goes at once, the focus on the next card\'s Edit; refused (not saved), the card comes back saying why; done, it stays gone; pressed while the connection is down (nothing reaches the server), the card comes back once the page has connected again, and Save on an open form works again; no browser dialog',
@@ -1047,7 +1050,7 @@ app.whenReady().then(async () => {
           && again.length === 2 && done.cards.map((c) => c.id).join() === 'b'
           && offline.cards.length === 0 && offline.form?.saveDisabled && sentWhileDown === 0
           && reconnected.cards.map((c) => c.id).join() === 'b' && reconnected.form?.name === 'Elena' && reconnected.form?.saveDisabled === false && dialogs === 0,
-        `"${asking.cards[0].ask}" (${asking.cards[0].askRole}; ${asking.cards[0].acts.join(' / ')}, focus ${asking.focus}); Keep: ${keptSent} sent; Delete profile: ${JSON.stringify(deleted)}, cards before the answer ${goneAtOnce.cards.map((c) => c.name).join(', ')}, focus ${goneAtOnce.focus} on ${goneAtOnce.focusCard}; refused: cards ${back.cards.map((c) => c.name).join(', ')}, "${back.cards[0]?.ask}"; done: ${done.cards.map((c) => c.name).join(', ')}; while the connection was down: cards ${offline.cards.map((c) => c.name).join(', ') || 'none'}, Save ${offline.form?.saveDisabled ? 'waiting' : 'usable'}, ${sentWhileDown} reached the server; connected again: cards ${reconnected.cards.map((c) => c.name).join(', ')}, form "${reconnected.form?.name}", Save ${reconnected.form?.saveDisabled ? 'still waiting' : 'usable'}; dialogs ${dialogs}`);
+        `"${asking.cards[0].ask}" (${asking.cards[0].askRole}; ${asking.cards[0].acts.join(' / ')}, focus ${asking.focus}); Keep: ${keptSent} sent; Delete profile: ${JSON.stringify(deleted)}, cards before the answer ${goneAtOnce.cards.map((c) => c.name).join(', ')}, focus ${goneAtOnce.focus} on ${goneAtOnce.focusCard}; refused: cards ${back.cards.map((c) => c.name).join(', ')}, "${back.cards[0]?.ask}"; done: ${done.cards.map((c) => c.name).join(', ')}; while the connection was down: cards ${offline.cards.map((c) => c.name).join(', ') || 'none'}, Save ${offline.form?.saveDisabled ? 'waiting' : 'usable'}, ${sentWhileDown} profile changes reached the server (since the drop: ${sinceDown.map((m) => m.type).join(', ') || 'nothing'}); connected again: cards ${reconnected.cards.map((c) => c.name).join(', ')}, form "${reconnected.form?.name}", Save ${reconnected.form?.saveDisabled ? 'still waiting' : 'usable'}; dialogs ${dialogs}`);
 
       // A mic's menu in the main window: the room's settings and every profile, the one in use ticked; keys; a new profile for that mic.
       await p(`document.getElementById('settingsClose').click()`);
