@@ -581,6 +581,12 @@ let profileSaved: CalibrationProfileSaved | null = null;
 let keepError = '';
 /** The saved screen's Try again for the recording is under way. */
 let keeping = false;
+/**
+ * Counts the results left (each resetResult): an answer that comes back after the person went on to another calibration
+ * (Calibrate another person, or another mic, while Try again was waiting) is for a recording already left, and must not
+ * mark the new one kept or drop it.
+ */
+let resultGen = 0;
 /** Another mic the main page asked for while this window is open (its Calibrate Mic 3…, this one being Mic 2). */
 let askedMic: number | null = null;
 
@@ -1242,6 +1248,7 @@ function stopCalibrating() {
 
 /** No analysis running, no result, nothing saved: what a new calibration starts from (the profile's name stays). */
 function resetResult() {
+  resultGen++;
   const running = analysis;
   analysis = null; // its own catch then knows it was left
   running?.abort();
@@ -1250,6 +1257,7 @@ function resetResult() {
   profileSaved = null;
   profileError = '';
   keepError = '';
+  keeping = false;
   detailsOpen = false;
   keep = false;
   hold = null;
@@ -1647,7 +1655,7 @@ function resultHtml() {
     + `${mic}<label class="check"><input type="checkbox" data-ref="keepField"${keep ? ' checked' : ''}> ${esc(s.fKeep)}</label></div>`;
   return `<div class="cal-card cal-result"><p class="cal-count">${esc(s.resKicker)}</p>${notesHtml(r)}${body}`
     + `<p><button type="button" class="link" data-act="details" aria-expanded="${detailsOpen}">${esc(detailsOpen ? s.hide : s.details)}</button></p>${detailsOpen ? detailsHtml(r) : ''}`
-    + `${form}<div class="cal-buttons cal-between">${button('discard', s.discard)}<div class="cal-buttons">${button('calAgain', s.calAgain)}`
+    + `${form}<div class="cal-buttons cal-between">${button('discard', s.discard)}<div class="cal-buttons">${button('calAgain', s.calAgain, { disabled: savingProfile })}`
     + `${button('saveProfile', savingProfile ? s.savingProfile : s.saveProfile, { cls: 'primary', disabled: savingProfile })}</div></div></div>`;
 }
 
@@ -1694,6 +1702,7 @@ async function saveProfile() {
     ref('profileField')?.focus();
     return;
   }
+  const gen = resultGen;
   savingProfile = true;
   profileError = '';
   render();
@@ -1711,9 +1720,21 @@ async function saveProfile() {
       }),
     });
     const body = await res.json().catch(() => null) as CalibrationProfileSaved | CalibrationProfileRefusal | null;
+    // Calibrate again is off while saving, so the result stays the same; were it left, its answers change nothing here.
+    const left = () => {
+      if (gen === resultGen) return false;
+      savingProfile = false;
+      return true;
+    };
+    if (left()) return;
     if (res.ok && body && 'id' in body) {
       profileSaved = body;
-      keepError = keep && !saved ? await keepRecording() : '';
+      if (keep && !saved) {
+        const answer = await keepRecording();
+        if (left()) return;
+        saved = answer.kept;
+        keepError = answer.error;
+      } else keepError = '';
       screen = 'saved';
       // The recording leaves the page (kept only in the calibration folder, if Keep was ticked); one that could not be
       // kept stays until it is, or the person leaves this screen.
@@ -1728,8 +1749,8 @@ async function saveProfile() {
   else ref('profileField')?.focus();
 }
 
-/** POST /calibrate/recording (Keep): '' once kept (`saved` says where), else why not, in the page's words. */
-async function keepRecording() {
+/** POST /calibrate/recording (Keep) of the recording on the page now: where it was kept, else why not in the page's words. */
+async function keepRecording(): Promise<{ kept: SavedRecording | null; error: string }> {
   const s = t();
   try {
     const query = new URLSearchParams();
@@ -1737,23 +1758,27 @@ async function keepRecording() {
     if (name.trim()) query.set('name', name.trim());
     const kept = await fetch(`/calibrate/recording?${query}`, recordingRequest());
     const answer = await kept.json().catch(() => null) as SavedRecording | CalibrationRefusal | null;
-    if (kept.ok && answer && 'command' in answer) {
-      saved = answer;
-      return '';
-    }
-    return s.keepFailed((answer && 'message' in answer && answer.message) || `HTTP ${kept.status}`);
+    if (kept.ok && answer && 'command' in answer) return { kept: answer, error: '' };
+    return { kept: null, error: s.keepFailed((answer && 'message' in answer && answer.message) || `HTTP ${kept.status}`) };
   } catch (err: any) {
-    return s.keepFailed(err?.message ?? String(err));
+    return { kept: null, error: s.keepFailed(err?.message ?? String(err)) };
   }
 }
 
-/** The saved screen's Try again, when the recording could not be kept. */
+/**
+ * The saved screen's Try again, when the recording could not be kept. Calibrate another person (or another mic) stays
+ * usable meanwhile: the answer then belongs to the recording left, so it changes nothing on the page.
+ */
 async function keepAgain() {
   if (keeping || !keepError) return;
+  const gen = resultGen;
   keeping = true;
   render();
-  keepError = await keepRecording();
+  const answer = await keepRecording();
+  if (gen !== resultGen) return;
   keeping = false;
+  saved = answer.kept;
+  keepError = answer.error;
   if (!keepError) truncate(0);
   render();
   view().querySelector<HTMLElement>(keepError ? '[data-act="keepAgain"]' : '[data-act="back"]')?.focus();

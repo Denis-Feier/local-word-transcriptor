@@ -436,7 +436,7 @@ export function fakeAnalysis(over: Partial<CalibrationSummary> = {}, { model = '
 export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }: FakeServerOptions = {}): Promise<FakeServer> {
   const routes = Object.fromEntries(pageRoutes().map(({ route, file, type }) => [route, [file, type]] as [string, [string, string]]));
   const posts: FakeCalibrationPost[] = [];
-  const answers: { status: number; body: object }[] = [];
+  const answers: { status: number; body: object; delayMs?: number }[] = [];
   const scriptDelays: number[] = [];
   const analyses: FakeCalibrationPost[] = [];
   const analysisPlans: FakeAnalysisPlan[] = [];
@@ -503,7 +503,9 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
         posts.push({ query: Object.fromEntries(url.searchParams), headers: req.headers, body: Buffer.concat(chunks) });
         saves.push('recording');
         const answer = answers.shift() ?? { status: 200, body: { wav: 'calibration/fake.wav', marks: 'calibration/fake.marks.json', command: 'npm run calibrate -- calibration/fake.wav --marks calibration/fake.marks.json' } };
-        res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
+        const send = () => res.writeHead(answer.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer.body));
+        if (answer.delayMs) setTimeout(send, answer.delayMs);
+        else send();
       });
       return;
     }

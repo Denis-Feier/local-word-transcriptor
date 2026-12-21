@@ -1844,7 +1844,8 @@ app.whenReady().then(async () => {
 
       // Save as a profile: the name starts as the person's; no name is caught on the page; a name taken is refused by the
       // server, and nothing is kept although Keep is ticked (the recording goes once the profile is saved); Use on Mic 1
-      // unticked; Enter in the name saves.
+      // unticked; Enter in the name saves. The server cannot keep the recording (500): it is still on the page, and Try
+      // again keeps it (the stand-in answers 200 then).
       const sends = () => desk.posts.length + desk.profilePosts.length;
       const form = ownResult;
       await setField('profileField', '  ');
@@ -1859,8 +1860,11 @@ app.whenReady().then(async () => {
       const [keptAtRefusal, askedAtRefusal] = [desk.posts.length, desk.profilePosts.length];
       await setField('profileField', 'Ana (sala mare)');
       await setField('useMicField', false);
+      desk.answers.push({ status: 500, body: { error: 'failed', message: 'Disk full' } });
       await enterInProfile();
       const savedOwn = await calWait((x) => x.banner?.title === 'Profil salvat: Ana (sala mare)', 4000);
+      await act('keepAgain');
+      const keptOwn = await calWait((x) => x.command !== '', 4000);
       await sleep(300); // a frame painted since the change: capturePage gives the last one
       await shot('cal-saved', kw);
       await act('copy');
@@ -1877,7 +1881,6 @@ app.whenReady().then(async () => {
           && savedOwn.banner?.text === 'Dați profilul Ana (sala mare) unui microfon din butonul de lângă microfon sau din Setări \u203a Microfoane.' && savedOwn.focus === 'back'
           && savedOwn.steps.every((x) => x.startsWith('+')),
         `name "${form.profile}", ${form.useMic?.label} ${form.useMic?.checked ? 'ticked' : 'unticked'}; no name: "${noName.profileError}", ${sentNoName} sent; taken: "${taken.profileError}" (invalid ${taken.invalid}, focus ${taken.focus}); posts ${JSON.stringify(desk.profilePosts)}; "${savedOwn.banner?.title}": ${savedOwn.banner?.text} (focus ${savedOwn.focus})`);
-      const keptOwn = savedOwn;
       await act('another');
       const anotherOne = await calWait((x) => x.title === 'Calibrarea unei persoane', 3000);
 
@@ -1996,10 +1999,45 @@ app.whenReady().then(async () => {
       micDesk.profileAnswers.push({ status: 200, body: { id: 'p-ion', name: 'Ion', mic: 1, alsoOwn: [{ mic: 0, name: 'Maria' }, { mic: 2, name: 'Radu' }] } });
       await act('saveProfile');
       const savedRoom = await calWait((x) => x.banner?.title === 'Profil salvat: Ion', 4000);
-      // The recording is still on the page: Try again keeps it (the stand-in answers 200 now), the same body as analysed.
+      // The recording is still on the page, and Try again fails as well: it says so again, Try again still there (focused).
+      micDesk.answers.push({ status: 500, body: { error: 'failed', message: 'Still full' } });
       await act('keepAgain');
-      const keptLater = await calWait((x) => x.command !== '', 4000);
-      await act('back');
+      const failedAgain = await calWait((x) => x.deleted.includes('Still full'), 4000);
+      // Calibrate another person while the next Try again waits (kept, the stand-in answering in 6 s): that answer is for
+      // the recording left, so the next calibration's recording stays whole: its quiet part counts down to the sentences
+      // without starting again when the answer comes.
+      const late = 6000;
+      micDesk.answers.push({ status: 200, body: { wav: 'calibration/ion.wav', marks: 'calibration/ion.marks.json', command: 'npm run calibrate -- calibration/ion.wav --marks calibration/ion.marks.json' }, delayMs: late });
+      const tryAt = Date.now();
+      await act('keepAgain');
+      const keepWaits = await calWait((x) => x.acts.includes('keepAgain:off'), 2000);
+      await act('another');
+      const nextOne = await calWait((x) => x.title === 'Calibrarea unei persoane' && x.acts.includes('start:off') && x.meter !== '', 8000);
+      await setField('nameField', 'Ioana');
+      await calWait((x) => x.acts.includes('start'), 3000);
+      await act('start');
+      const counts: number[] = [];
+      let [quietAt, firstAt] = [0, 0];
+      for (const end = Date.now() + 18000; Date.now() < end;) {
+        const x = await calView();
+        if (x.id === 'R1') {
+          firstAt = Date.now();
+          break;
+        }
+        if (/^\d+$/.test(x.big)) {
+          quietAt ||= Date.now();
+          if (counts.at(-1) !== Number(x.big)) counts.push(Number(x.big));
+        }
+        await sleep(150);
+      }
+      const answeredAt = tryAt + late;
+      const keptMeanwhile = micDesk.posts.length;
+      // Leaving: Esc (paused), Stop, then Cancel on Before you start (as Back to the app does).
+      await calKey('Escape');
+      await calWait((x) => x.acts.includes('stop'), 3000);
+      await act('stop');
+      await calWait((x) => x.acts.includes('cancel'), 3000);
+      await act('cancel');
       let landed = '';
       for (let i = 0; i < 50 && landed !== '/'; i++) {
         await sleep(100);
@@ -2007,22 +2045,29 @@ app.whenReady().then(async () => {
       }
       const mainShown = landed === '/' && await k(`document.getElementById('calibrate').hidden && getComputedStyle(document.querySelector('main')).display !== 'none'`).catch(() => false);
       const ion = micDesk.profilePosts[0];
-      t.check('UI-PREP-17', 'a Mic N page (/?calibrate&mic=2, from the main page\'s Mic 2): its device chosen, and the top line "Mic 2 · Reading mic" through every part; on the result Use it on Mic 2 now is ticked, and the profile is sent with mic 1 (Mic 2) and the calibration\'s mic; "Saved: Ion" says Mic 2 uses it now, and which profiles came back on the other mics the main page has (Mic 1\'s, not Mic 3\'s); Back to the app goes to the main page (no window opened it)',
+      t.check('UI-PREP-17', 'a Mic N page (/?calibrate&mic=2, from the main page\'s Mic 2): its device chosen, and the top line "Mic 2 · Reading mic" through every part; on the result Use it on Mic 2 now is ticked, and the profile is sent with mic 1 (Mic 2) and the calibration\'s mic; "Saved: Ion" says Mic 2 uses it now, and which profiles came back on the other mics the main page has (Mic 1\'s, not Mic 3\'s); leaving (Cancel, as Back to the app) goes to the main page (no window opened it)',
         micPage.mic === 'mic-cue' && quietPart.who === 'Microfonul 2 \u00b7 Reading mic' && talkB.who === 'Microfonul 2 \u00b7 Reading mic' && roomResult.who === 'Microfonul 2 \u00b7 Reading mic'
           && roomResult.useMic?.checked && roomResult.useMic.label.startsWith('Folosește-l acum la microfonul 2')
           && JSON.stringify(ion) === JSON.stringify({ name: 'Ion', settings: { vadThreshold: 0.5, silenceMs: 700, minSpeechMs: 250 }, mic: 1, calibration: { at: suits.at, mic: 1, noiseDb: -61, speechAboveNoiseDb: 27, verdict: 'room', model: 'fake' } })
           && savedRoom.banner?.text === 'Microfonul 2 folosește acum profilul Ion, iar fiecare microfon are setările lui (Setări \u203a Microfoane).' && mainShown
           && savedRoom.alsoOwn === 'Fiecare microfon are acum setările lui, deci profilurile date înainte altor microfoane revin: microfonul 1 folosește Maria.',
-        `mic ${micPage.mic}; top line "${quietPart.who}" / "${talkB.who}" / "${roomResult.who}"; ${roomResult.useMic?.label} ${roomResult.useMic?.checked ? 'ticked' : 'unticked'}; sent ${JSON.stringify(ion)}; "${savedRoom.banner?.title}": ${savedRoom.banner?.text} ${savedRoom.alsoOwn}; Back: ${landed || 'stayed'}${mainShown ? ', the main page' : ''}`);
-      t.check('UI-PREP-18', 'Keep the recording: unticked at first; ticked, Save sends the recording to POST /calibrate/recording (the same body and marks as the analysis, mixed=1, the name) once the profile is saved, never for a profile refused (a name taken), so once; the saved screen shows the command to analyse it and the two files, and Copy copies it; when the server cannot keep it (500), the profile is saved all the same and the saved screen says the recording was not kept and is still here (an alert), with Try again and no command; Try again keeps it (the same body as analysed) and shows the command; the order of the saves: the refused profile, the profile, the recording; unticked, nothing is kept and the saved screen says the recording was deleted (UI-PREP-26)',
-        form.keep === false && keptAtRefusal === 0 && askedAtRefusal === 1 && desk.posts.length === 1 && desk.posts[0].body.equals(body) && desk.posts[0].headers['x-marks'] === posts[0].headers['x-marks']
-          && desk.posts[0].query.mixed === '1' && desk.posts[0].query.name === 'Ana'
-          && keptOwn.command === 'npm run calibrate -- calibration/fake.wav --marks calibration/fake.marks.json' && keptOwn.files === 'calibration/fake.wav\ncalibration/fake.marks.json' && copied === keptOwn.command && keptOwn.deleted === ''
-          && micDesk.profilePosts.length === 1 && savedRoom.deleted === 'Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201eDisk full\u201d. E încă aici: încercați din nou sau ieșiți din acest ecran ca să o ștergeți.' && savedRoom.deletedRole === 'alert'
-          && savedRoom.command === '' && !savedRoom.acts.includes('copy') && savedRoom.acts.includes('keepAgain')
-          && micDesk.posts.length === 2 && micDesk.posts[1].body.equals(micDesk.analyses[0]?.body ?? Buffer.alloc(1)) && keptLater.command.startsWith('npm run calibrate') && keptLater.deleted === '' && !keptLater.acts.includes('keepAgain')
-          && desk.saves.join() === 'profile,profile,recording' && micDesk.saves.join() === 'profile,recording,recording',
-        `Ana: kept ${keptAtRefusal} with the refused profile, ${desk.posts.length} in all (${desk.posts[0]?.body.equals(body) ? 'the analysed recording' : 'another body'}, ${JSON.stringify(desk.posts[0]?.query)}); "${keptOwn.command}"; copied ${copied === keptOwn.command ? 'it' : JSON.stringify(copied)}; Ion, the recording refused (500): ${micDesk.profilePosts.length} profile saved, "${savedRoom.deleted}" (${savedRoom.deletedRole || 'no role'}; ${savedRoom.acts.join(' ')}); Try again: ${micDesk.posts.length} recordings sent, ${micDesk.posts[1]?.body.equals(micDesk.analyses[0]?.body ?? Buffer.alloc(1)) ? 'the analysed one' : 'another body'}, "${keptLater.command}"; saves in order: Ana ${desk.saves.join(' ')}, Ion ${micDesk.saves.join(' ')}`);
+        `mic ${micPage.mic}; top line "${quietPart.who}" / "${talkB.who}" / "${roomResult.who}"; ${roomResult.useMic?.label} ${roomResult.useMic?.checked ? 'ticked' : 'unticked'}; sent ${JSON.stringify(ion)}; "${savedRoom.banner?.title}": ${savedRoom.banner?.text} ${savedRoom.alsoOwn}; left: ${landed || 'stayed'}${mainShown ? ', the main page' : ''}`);
+      t.check('UI-PREP-18', 'Keep the recording: unticked at first; ticked, Save sends the recording to POST /calibrate/recording (the same body and marks as the analysis, mixed=1, the name) once the profile is saved, never for a profile refused (a name taken); when the server cannot keep it (500), the profile is saved all the same and the saved screen says the recording was not kept and is still here (an alert), with Try again and no command; Try again keeps it (the same body and marks) and shows the command to analyse it and the two files, and Copy copies it; Try again failing as well says so with its message, Try again still there and focused; Calibrate another person while Try again waits: its answer (kept, 6 s later) changes nothing on the next calibration (its quiet part counts down without starting again, the recording left whole); the order of the saves: the refused profile, the profile, then each recording sent; unticked, nothing is kept and the saved screen says the recording was deleted (UI-PREP-26)',
+        form.keep === false && keptAtRefusal === 0 && askedAtRefusal === 1 && desk.posts.length === 2
+          && desk.posts.every((x) => x.body.equals(body) && x.headers['x-marks'] === posts[0].headers['x-marks'] && x.query.mixed === '1' && x.query.name === 'Ana')
+          && savedOwn.deleted === 'Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201eDisk full\u201d. E încă aici: încercați din nou sau ieșiți din acest ecran ca să o ștergeți.' && savedOwn.deletedRole === 'alert'
+          && savedOwn.command === '' && !savedOwn.acts.includes('copy') && savedOwn.acts.includes('keepAgain')
+          && keptOwn.command === 'npm run calibrate -- calibration/fake.wav --marks calibration/fake.marks.json' && keptOwn.files === 'calibration/fake.wav\ncalibration/fake.marks.json' && copied === keptOwn.command
+          && keptOwn.deleted === '' && !keptOwn.acts.includes('keepAgain') && keptOwn.focus === 'back'
+          && micDesk.profilePosts.length === 1 && savedRoom.deleted.includes('\u201eDisk full\u201d') && savedRoom.acts.includes('keepAgain')
+          && failedAgain.deleted === 'Profilul e salvat, dar înregistrarea nu a putut fi păstrată: \u201eStill full\u201d. E încă aici: încercați din nou sau ieșiți din acest ecran ca să o ștergeți.' && failedAgain.deletedRole === 'alert'
+          && failedAgain.acts.includes('keepAgain') && failedAgain.focus === 'keepAgain' && failedAgain.command === ''
+          && keepWaits.acts.includes('another') && nextOne.name === '' && keptMeanwhile === 3 && micDesk.posts.every((x) => x.body.equals(micDesk.analyses[0]?.body ?? Buffer.alloc(1)))
+          && quietAt > 0 && firstAt > 0 && answeredAt > quietAt + 500 && answeredAt < firstAt - 1000
+          && counts[0] >= 9 && counts.every((c, i) => !i || c < counts[i - 1]) && firstAt - quietAt < 12500
+          && desk.saves.join() === 'profile,profile,recording,recording' && micDesk.saves.join() === 'profile,recording,recording,recording',
+        `Ana: kept ${keptAtRefusal} with the refused profile; refused (500): "${savedOwn.deleted}" (${savedOwn.deletedRole || 'no role'}; ${savedOwn.acts.join(' ')}); Try again: "${keptOwn.command}" (focus ${keptOwn.focus}), ${desk.posts.length} sent (${desk.posts.every((x) => x.body.equals(body)) ? 'the analysed recording each' : 'another body'}, ${JSON.stringify(desk.posts[0]?.query)}); copied ${copied === keptOwn.command ? 'it' : JSON.stringify(copied)}; `
+          + `Ion: ${micDesk.profilePosts.length} profile saved, "${savedRoom.deleted}"; Try again refused too: "${failedAgain.deleted}" (${failedAgain.deletedRole || 'no role'}, focus ${failedAgain.focus}); another person while Try again waits (${keepWaits.acts.join(' ')}): name "${nextOne.name}", the quiet part ${counts.join(' ')} over ${firstAt && quietAt ? firstAt - quietAt : '?'} ms, the late answer ${quietAt ? answeredAt - quietAt : '?'} ms into it; ${keptMeanwhile} recordings sent; saves in order: Ana ${desk.saves.join(' ')}, Ion ${micDesk.saves.join(' ')}`);
       t.check('UI-PREP-22', 'after a saved profile, Calibrate another person goes back to Before you start with the name empty, the mic open again',
         anotherOne.title === 'Calibrarea unei persoane' && anotherOne.name === '' && anotherOne.acts.includes('start:off'),
         `"${anotherOne.title}", name "${anotherOne.name}", ${anotherOne.acts.join(' ')}`);
@@ -2071,13 +2116,14 @@ app.whenReady().then(async () => {
       await act('saveProfile');
       const savedRadu = await calWait((x) => x.banner?.title === 'Profil salvat: Radu', 4000);
       const radu = askDesk.profilePosts[0];
-      // Asked for Mic 1 once the profile is saved: the calibration here is finished, so it offers to switch again.
-      await k(`window.postMessage({ type: 'calibrate', mic: 0 }, location.origin)`);
+      // Asked for Mic 4 once the profile is saved: the calibration here is finished, so it offers to switch again. The main
+      // page saved no device for Mic 4 (it has three mics here), so Mic 1's is chosen, as a ?mic=4 page starts.
+      await k(`window.postMessage({ type: 'calibrate', mic: 3 }, location.origin)`);
       const doneAsk = await calWait((x) => Boolean(x.asked), 3000);
       await act('switchMic');
-      const onMic1 = await calWait((x) => x.title === 'Calibrarea unei persoane' && !x.asked, 4000);
-      const onMic1Url = await k('location.search');
-      t.check('UI-PREP-26', 'the main page asks an open calibration window for another mic (a message): the same mic asks nothing; before anything is recorded, "Mic 3 asked for" (a status) offers Calibrate Mic 3 instead (focused) or Stay on Mic 2, and switching changes the address to ?calibrate&mic=3, the device to Mic 3\'s and the top line, the name kept; a notice for another mic goes when the window\'s own is asked for; while recording, it says to finish here first (no switch offered, the focus left alone) and Space goes on through the sentences; OK closes it; the profile is sent for Mic 3 (mic 2, the calibration\'s mic too); Keep left unticked, nothing is kept and the saved screen says the recording was deleted; asked for Mic 1 once saved, it says the calibration on Mic 3 is finished and switching starts again on Mic 1 (?calibrate&mic=1, its device, the name empty)',
+      const onMic4 = await calWait((x) => x.title === 'Calibrarea unei persoane' && !x.asked, 4000);
+      const onMic4Url = await k('location.search');
+      t.check('UI-PREP-26', 'the main page asks an open calibration window for another mic (a message): the same mic asks nothing; before anything is recorded, "Mic 3 asked for" (a status) offers Calibrate Mic 3 instead (focused) or Stay on Mic 2, and switching changes the address to ?calibrate&mic=3, the device to Mic 3\'s and the top line, the name kept; a notice for another mic goes when the window\'s own is asked for; while recording, it says to finish here first (no switch offered, the focus left alone) and Space goes on through the sentences; OK closes it; the profile is sent for Mic 3 (mic 2, the calibration\'s mic too); Keep left unticked, nothing is kept and the saved screen says the recording was deleted; asked for Mic 4 once saved, it says the calibration on Mic 3 is finished and switching starts again on Mic 4 (?calibrate&mic=4, the name empty) with Mic 1\'s device, the main page having saved none for Mic 4',
         onMic2.mic === 'mic-b' && !sameMic.asked && offered.asked?.title === 'S-a cerut microfonul 3' && offered.asked.role === 'status'
           && offered.asked.text === 'Fereastra aceasta e pentru Microfonul 2 și încă nu s-a înregistrat nimic.' && offered.asked.buttons.join('|') === 'switchMic Calibrați microfonul 3|stayMic Rămâneți la Microfonul 2' && offered.focus === 'switchMic'
           && switchedUrl === '?calibrate&mic=3' && switched.mic === 'mic-cue' && raduQuiet.who === 'Microfonul 3 \u00b7 Reading mic' && raduResult.who === 'Microfonul 3 \u00b7 Reading mic' && switched.name === 'Radu'
@@ -2086,10 +2132,10 @@ app.whenReady().then(async () => {
           && raduResult.useMic?.label.startsWith('Folosește-l acum la microfonul 3') && radu?.mic === 2 && radu?.calibration?.mic === 2
           && askDesk.posts.length === 0 && savedRadu.deleted === 'Înregistrarea a fost ștearsă.' && savedRadu.deletedRole === '' && savedRadu.command === '' && !savedRadu.acts.includes('copy')
           && askedBack.asked?.title === 'S-a cerut microfonul 2' && !ownClears.asked
-          && doneAsk.asked?.text === 'Calibrarea pe Microfonul 3 s-a încheiat.' && doneAsk.asked.buttons.join('|') === 'switchMic Calibrați microfonul 1|stayMic Bine' && doneAsk.focus === 'switchMic'
-          && onMic1Url === '?calibrate&mic=1' && onMic1.mic === 'mic-a' && onMic1.name === '',
+          && doneAsk.asked?.text === 'Calibrarea pe Microfonul 3 s-a încheiat.' && doneAsk.asked.buttons.join('|') === 'switchMic Calibrați microfonul 4|stayMic Bine' && doneAsk.focus === 'switchMic'
+          && onMic4Url === '?calibrate&mic=4' && onMic4.mic === 'mic-a' && onMic4.name === '',
         `on ${onMic2.mic}; the same mic: ${sameMic.asked ? 'asked' : 'nothing'}; "${offered.asked?.title}" (${offered.asked?.role}): ${offered.asked?.text} [${offered.asked?.buttons.join(' / ')}], focus ${offered.focus}; switched: ${switchedUrl}, ${switched.mic}, "${raduQuiet.who}" / "${raduResult.who}", name ${switched.name}; `
-          + `recording: "${busyAsk.asked?.title}": ${busyAsk.asked?.text} [${busyAsk.asked?.buttons.join(' / ')}], focus ${busyAsk.focus || 'none'}; read on to ${readOn.id}, then ${dismissed.asked ? 'still shown' : 'closed'}; sent mic ${radu?.mic} (calibration ${radu?.calibration?.mic}); ${askDesk.posts.length} kept, "${savedRadu.deleted}"; Mic 2 asked again: "${askedBack.asked?.title}", then its own: ${ownClears.asked ? 'still shown' : 'gone'}; asked once saved: ${doneAsk.asked?.text} [${doneAsk.asked?.buttons.join(' / ')}], then ${onMic1Url}, ${onMic1.mic}, name "${onMic1.name}"`);
+          + `recording: "${busyAsk.asked?.title}": ${busyAsk.asked?.text} [${busyAsk.asked?.buttons.join(' / ')}], focus ${busyAsk.focus || 'none'}; read on to ${readOn.id}, then ${dismissed.asked ? 'still shown' : 'closed'}; sent mic ${radu?.mic} (calibration ${radu?.calibration?.mic}); ${askDesk.posts.length} kept, "${savedRadu.deleted}"; Mic 2 asked again: "${askedBack.asked?.title}", then its own: ${ownClears.asked ? 'still shown' : 'gone'}; asked once saved: ${doneAsk.asked?.text} [${doneAsk.asked?.buttons.join(' / ')}], then ${onMic4Url}, ${onMic4.mic}, name "${onMic4.name}"`);
       kw.destroy();
     }
 
