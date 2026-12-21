@@ -51,7 +51,7 @@ function fillOptions(select, options, value) {
     if (select.value !== value)
         select.value = value;
 }
-export function createProfiles(root, { send, openSettings, onChange }) {
+export function createProfiles(root, { send, openSettings, onChange, calibrate }) {
     const $ = (sel) => root.querySelector(sel);
     const profilesSection = $('.sec-profiles');
     const modeTiles = [...root.querySelectorAll('[data-mic-mode]')];
@@ -59,6 +59,7 @@ export function createProfiles(root, { send, openSettings, onChange }) {
     const warningEl = $('#modelWarning');
     const listEl = $('#profileList');
     const newButton = $('#newProfile');
+    const calibrateButton = $('#calibrateProfile');
     const speechNote = $('#speechNote');
     let mode = 'shared';
     let assign = [];
@@ -205,6 +206,16 @@ export function createProfiles(root, { send, openSettings, onChange }) {
         if (modelInfo(p.model)?.cloud)
             model.classList.add('cloud');
         el.append(head, sum, model);
+        if (p.calibration) {
+            // Made by a calibration: when, and on which mic; "edited since" once changed by hand after it was saved (the
+            // calibration's own time is earlier: the person read the result and typed the name before saving).
+            const cal = document.createElement('p');
+            cal.className = 'profile-cal';
+            const day = new Date(p.calibration.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+            const edited = Date.parse(p.updated) > Date.parse(p.created) + 1000;
+            cal.textContent = `Calibrated ${day}${p.calibration.mic !== null ? ` on ${micName(p.calibration.mic)}` : ''}${edited ? ', edited since' : ''}`;
+            el.append(cal);
+        }
         const actions = document.createElement('div');
         actions.className = 'profile-actions';
         if (deleting === p.id) {
@@ -477,6 +488,7 @@ export function createProfiles(root, { send, openSettings, onChange }) {
         back?.focus();
     }
     newButton.addEventListener('click', () => openForm(null));
+    calibrateButton.addEventListener('click', () => calibrate(null));
     // ---------- each mic's button and menu in the main window ----------
     let menu = null;
     let menuMic = -1;
@@ -579,7 +591,7 @@ export function createProfiles(root, { send, openSettings, onChange }) {
         sep.className = 'menu-sep';
         sep.setAttribute('role', 'separator');
         const profile = profileOf(mic);
-        menu.replaceChildren(head, menuItem('Room\'s settings', 'assign', { checked: current === null, id: ROOM }), ...profiles.map((p) => menuItem(p.name, 'assign', { checked: current === p.id, id: p.id })), sep, menuItem(`New profile for ${micName(mic)}…`, 'new'), ...(profile ? [menuItem(`Edit ${profile.name}…`, 'edit', { id: profile.id })] : []), menuItem('All profiles…', 'all'));
+        menu.replaceChildren(head, menuItem('Room\'s settings', 'assign', { checked: current === null, id: ROOM }), ...profiles.map((p) => menuItem(p.name, 'assign', { checked: current === p.id, id: p.id })), sep, menuItem(`Calibrate ${micName(mic)}…`, 'calibrate'), menuItem(`New profile for ${micName(mic)}…`, 'new'), ...(profile ? [menuItem(`Edit ${profile.name}…`, 'edit', { id: profile.id })] : []), menuItem('All profiles…', 'all'));
         if (!had)
             return;
         const items = menuItems();
@@ -626,6 +638,8 @@ export function createProfiles(root, { send, openSettings, onChange }) {
             openSettings(profilesSection);
             openForm(item.dataset.id);
         }
+        else if (act === 'calibrate')
+            calibrate(mic);
         else if (act === 'all')
             openSettings(profilesSection);
     }

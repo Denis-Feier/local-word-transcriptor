@@ -24,6 +24,8 @@ export interface ProfilesHooks {
    * models (the footer) needs a look.
    */
   onChange(rows: boolean): void;
+  /** Open the calibration (/?calibrate) for this mic slot (0-based), or for whoever when null. */
+  calibrate(mic: number | null): void;
 }
 
 export interface ProfilesView {
@@ -101,7 +103,7 @@ interface Form {
   ref: string;
 }
 
-export function createProfiles(root: HTMLElement, { send, openSettings, onChange }: ProfilesHooks): ProfilesView {
+export function createProfiles(root: HTMLElement, { send, openSettings, onChange, calibrate }: ProfilesHooks): ProfilesView {
   const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => root.querySelector(sel) as T;
   const profilesSection = $('.sec-profiles');
   const modeTiles = [...root.querySelectorAll<HTMLButtonElement>('[data-mic-mode]')];
@@ -109,6 +111,7 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
   const warningEl = $('#modelWarning');
   const listEl = $('#profileList');
   const newButton = $<HTMLButtonElement>('#newProfile');
+  const calibrateButton = $<HTMLButtonElement>('#calibrateProfile');
   const speechNote = $('#speechNote');
 
   let mode: MicMode = 'shared';
@@ -261,6 +264,16 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     model.textContent = `Model: ${p.model ? modelLabel(p.model) : `the room's (${modelLabel(roomModel) || 'none yet'})`}`;
     if (modelInfo(p.model)?.cloud) model.classList.add('cloud');
     el.append(head, sum, model);
+    if (p.calibration) {
+      // Made by a calibration: when, and on which mic; "edited since" once changed by hand after it was saved (the
+      // calibration's own time is earlier: the person read the result and typed the name before saving).
+      const cal = document.createElement('p');
+      cal.className = 'profile-cal';
+      const day = new Date(p.calibration.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+      const edited = Date.parse(p.updated) > Date.parse(p.created) + 1000;
+      cal.textContent = `Calibrated ${day}${p.calibration.mic !== null ? ` on ${micName(p.calibration.mic)}` : ''}${edited ? ', edited since' : ''}`;
+      el.append(cal);
+    }
     const actions = document.createElement('div');
     actions.className = 'profile-actions';
     if (deleting === p.id) {
@@ -514,6 +527,7 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
   }
 
   newButton.addEventListener('click', () => openForm(null));
+  calibrateButton.addEventListener('click', () => calibrate(null));
 
   // ---------- each mic's button and menu in the main window ----------
 
@@ -621,6 +635,7 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
       menuItem('Room\'s settings', 'assign', { checked: current === null, id: ROOM }),
       ...profiles.map((p) => menuItem(p.name, 'assign', { checked: current === p.id, id: p.id })),
       sep,
+      menuItem(`Calibrate ${micName(mic)}…`, 'calibrate'),
       menuItem(`New profile for ${micName(mic)}…`, 'new'),
       ...(profile ? [menuItem(`Edit ${profile.name}…`, 'edit', { id: profile.id })] : []),
       menuItem('All profiles…', 'all'),
@@ -667,7 +682,8 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     } else if (act === 'edit' && item.dataset.id) {
       openSettings(profilesSection);
       openForm(item.dataset.id);
-    } else if (act === 'all') openSettings(profilesSection);
+    } else if (act === 'calibrate') calibrate(mic);
+    else if (act === 'all') openSettings(profilesSection);
   }
 
   function onMenuKey(e: KeyboardEvent) {

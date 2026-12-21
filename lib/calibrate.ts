@@ -5,14 +5,15 @@
 // merged, sentences and short replies missed, and lines with no speech under them; transcribes the room's settings and
 // the best few with the model and scores them with lib/wer.ts; and recommends settings only where they beat the room's.
 //
-// `npm run calibrate` (scripts/calibrate.ts) runs it on a WAV. Nothing here opens a mic, stores audio or reads a
-// profile; the recording stays where it is.
+// `npm run calibrate` (scripts/calibrate.ts) runs it on a WAV, and the app's POST /calibrate (server.ts) on the reading
+// screens' recording, with progress and a way to stop it. Nothing here opens a mic, stores audio or reads a profile;
+// the recording stays where it is.
 import { Segmenter } from './segmenter.ts';
 import { FRAME } from './vad.ts';
 import { SAMPLE_RATE } from './wav.ts';
 import { editDistance, words } from './wer.ts';
 import type { Detector, Frame } from '../types/audio.ts';
-import type { CalibrationLevels, CalibrationResult, CalibrationSettings, GridPoint, LanguageReport, Mark, ScriptItem } from '../types/calibration.ts';
+import type { CalibrationLevels, CalibrationResult, CalibrationSettings, CalibrationStage, CalibrationSummary, Finding, GridPoint, LanguageReport, Mark, ScriptItem } from '../types/calibration.ts';
 import type { Model } from '../types/model.ts';
 
 const FRAME_SEC = FRAME / SAMPLE_RATE; // 0.032 s
@@ -54,6 +55,11 @@ export interface CalibrateOptions {
    * English sentences are not transcribed told each language: the model would write the same twice.
    */
   languageHint?: boolean;
+  /**
+   * Whether the picked setting's mixed and English sentences are written out too, for the report (default true). The
+   * app passes false: it has no language part, and shows only what the read sentences give.
+   */
+  allSentences?: boolean;
   preRollMs?: number;
   maxSegmentSec?: number;
   grid?: Partial<Grid>;
@@ -61,10 +67,19 @@ export interface CalibrateOptions {
   shortlist?: number;
   now?: Date;
   log?(line: string): void;
+  /**
+   * How far it is: after each detector run, every 33 replays and each line transcribed. Between them the analysis
+   * lets other work run (a server answers its other requests, and sends the progress).
+   */
+  onProgress?(stage: CalibrationStage, done: number, total: number): void;
+  /** Stops it where it next reports progress: calibrate() then rejects with the signal's reason, detectors given back. */
+  signal?: AbortSignal;
 }
 
 const db = (rms: number) => (rms > 0 ? Math.max(FLOOR_DB, 20 * Math.log10(rms)) : FLOOR_DB);
 const scripted = (m: Mark) => m.kind === 'read' || m.kind === 'mixed' || m.kind === 'english';
+/** A line of the recording told a language, as hypotheses() keeps what the model wrote for it (each line once). */
+const lineKey = (language: 'ro' | 'en', line: { start: number; end: number }) => `${language}:${Math.round(line.start / FRAME_SEC)}:${Math.round(line.end / FRAME_SEC)}`;
 
 /** Percentile of a list (0–100), by nearest rank; NaN when empty. */
 export function percentile(values: ArrayLike<number>, p: number) {
@@ -91,6 +106,23 @@ export function frameLevels(samples: Float32Array) {
 export function speechFlags(samples: Float32Array, detector: Detector, rms = frameLevels(samples).rms) {
   const flags = new Uint8Array(rms.length);
   for (let f = 0; f < rms.length; f++) flags[f] = detector.isSpeech(samples.subarray(f * FRAME, (f + 1) * FRAME), rms[f]) ? 1 : 0;
+  return flags;
+}
+
+/** Frames of a detector run between two breaths (8 s of audio: a few milliseconds of Silero on a Mac). */
+const FRAMES_PER_BREATH = 256;
+
+/**
+ * speechFlags(), awaiting `breathe()` every FRAMES_PER_BREATH frames. A run over a whole calibration takes Silero 0.2 to
+ * 1 s; held in one piece it kept the server from answering a page for that long, and an HTTP request needs a few turns
+ * of the event loop, so pages waited 3 to 4 s while an analysis ran (STRESS-CAL-02, in the cloud container).
+ */
+async function speechFlagsBreathing(samples: Float32Array, detector: Detector, rms: Float64Array, breathe: () => Promise<void>) {
+  const flags = new Uint8Array(rms.length);
+  for (let f = 0; f < rms.length; f++) {
+    flags[f] = detector.isSpeech(samples.subarray(f * FRAME, (f + 1) * FRAME), rms[f]) ? 1 : 0;
+    if (f % FRAMES_PER_BREATH === FRAMES_PER_BREATH - 1) await breathe();
+  }
   return flags;
 }
 
@@ -359,13 +391,16 @@ export function measureLevels(dbs: Float64Array, flags: Uint8Array, marks: Mark[
   return { noiseDb, speechDb, speechAboveNoiseDb: speechDb - noiseDb };
 }
 
-/** Each scripted mark's reference and what the lines assigned to it say. */
+/**
+ * Each scripted mark's reference and what the lines assigned to it say. The lines are assigned against all the marks;
+ * only those that went to a mark `only` keeps are sent to the model (the read sentences alone, for the WER).
+ */
 async function hypotheses(samples: Float32Array, lines: { start: number; end: number }[], marks: Mark[], transcribe: Transcribe,
-  language: 'ro' | 'en', cache: Map<string, string>) {
-  const out = new Map<string, string[]>(marks.filter(scripted).map((m) => [m.id, []]));
+  language: 'ro' | 'en', cache: Map<string, string>, only: (m: Mark) => boolean = scripted) {
+  const out = new Map<string, string[]>(marks.filter((m) => scripted(m) && only(m)).map((m) => [m.id, []]));
   for (const { line, mark } of assign(lines, marks)) {
     if (!mark || !out.has(mark.id)) continue;
-    const key = `${language}:${Math.round(line.start / FRAME_SEC)}:${Math.round(line.end / FRAME_SEC)}`;
+    const key = lineKey(language, line);
     if (!cache.has(key)) {
       const clip = samples.subarray(Math.round(line.start * SAMPLE_RATE), Math.round(line.end * SAMPLE_RATE));
       cache.set(key, (await transcribe({ samples: clip, start: line.start, end: line.end }, language)).trim());
@@ -415,12 +450,14 @@ async function languageReport(samples: Float32Array, lines: { start: number; end
   const bestPerSentence = corpusWer(all, best);
   const english = byPart.english;
   let pick: LanguageReport['pick'] = wer.en < wer.ro ? 'en' : 'ro';
+  let code: LanguageReport['code'] = pick === 'ro' ? 'ro-as-good' : 'en-better';
   let reason = pick === 'ro' ? 'Romanian is as good or better over all the sentences.' : 'English is better over all the sentences.';
   if (pick === 'ro' && english && english.ro !== undefined && english.en !== undefined && english.ro - english.en >= 0.1 && wer.ro - bestPerSentence >= MIN_WER_GAIN) {
     pick = 'auto';
+    code = 'auto-helps';
     reason = `The English sentences come out ${(100 * (english.ro - english.en)).toFixed(1)} points better told English, and Auto could bring the whole script from ${(100 * wer.ro).toFixed(1)} to ${(100 * bestPerSentence).toFixed(1)} % at best: a case for Auto (#73). Until then, Romanian.`;
   }
-  return { wer, byPart, bestPerSentence, pick, reason };
+  return { wer, byPart, bestPerSentence, pick, code, reason };
 }
 
 /**
@@ -437,32 +474,60 @@ export function toldLanguage(model: Pick<Model, 'engine'>, languages: readonly s
 
 /** The whole calibration of one recording. */
 export async function calibrate(samples: Float32Array, marks: Mark[], options: CalibrateOptions): Promise<CalibrationResult> {
-  const { defaults: room, transcribe = null, model = null, languageHint = true, preRollMs = 300, maxSegmentSec = 20, log = () => {} } = options;
+  const { defaults: room, model = null, languageHint = true, allSentences = true, preRollMs = 300, maxSegmentSec = 20, log = () => {}, onProgress = () => {}, signal } = options;
   const grid = { ...GRID, ...options.grid };
   const timing = { preRollMs, maxSegmentSec };
   if (!marks.some(scripted)) throw new Error('The marks have no read sentence: nothing to calibrate on.');
+  signal?.throwIfAborted();
+  // Between steps, and every few seconds of audio in a detector run: stop when asked, and let the event loop run (the
+  // detector and the replays are synchronous work).
+  const breathe = async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    signal?.throwIfAborted();
+  };
+  // Each line sent to the model is counted for the progress; `transcribing` is the stage it is counted under. Its total
+  // is said before the lines go: the bar never stands full while lines are still being written out.
+  let transcribing: { stage: CalibrationStage; done: number; total: number } = { stage: 'transcribe', done: 0, total: 0 };
+  const transcribe: Transcribe | null = options.transcribe ? async (clip, language) => {
+    const text = await (options.transcribe as Transcribe)(clip, language);
+    transcribing.done++;
+    transcribing.total = Math.max(transcribing.total, transcribing.done); // only if a count below missed a line
+    onProgress(transcribing.stage, transcribing.done, transcribing.total);
+    await breathe();
+    return text;
+  } : null;
 
   // 1. One detector run per threshold (the room's included).
   const { rms, db: dbs } = frameLevels(samples);
   const thresholds = [...new Set([...grid.thresholds, room.vadThreshold])].sort((a, b) => a - b);
   const flags = new Map<number, Uint8Array>();
+  onProgress('detect', 0, thresholds.length);
+  await breathe(); // the lines so far go out before the first detector run
   for (const threshold of thresholds) {
     const detector = options.detector(threshold);
     try {
-      flags.set(threshold, speechFlags(samples, detector, rms));
+      flags.set(threshold, await speechFlagsBreathing(samples, detector, rms, breathe));
     } finally {
       detector.release?.();
     }
+    onProgress('detect', flags.size, thresholds.length);
+    await breathe();
   }
   log(`Voice detector run at ${thresholds.length} thresholds.`);
 
   // 2. Every setting of the grid, replayed and counted.
   const points: GridPoint[] = [];
+  const replays = grid.thresholds.length * grid.pausesMs.length * grid.minSpeechMs.length;
+  onProgress('replay', 0, replays);
   for (const vadThreshold of grid.thresholds) {
     for (const silenceMs of grid.pausesMs) {
       for (const minSpeechMs of grid.minSpeechMs) {
         const s = { vadThreshold, silenceMs, minSpeechMs };
         points.push(score(replay(flags.get(vadThreshold) as Uint8Array, s, timing), marks, s));
+        if (points.length % 33 === 0 || points.length === replays) {
+          onProgress('replay', points.length, replays);
+          await breathe();
+        }
       }
     }
   }
@@ -474,13 +539,33 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
   const safe = new Map(thresholds.map((t) => [t, pausesInside(flags.get(t) as Uint8Array, marks).p95 + 100]));
   const byRank = rank(room, (t) => safe.get(t) ?? 0);
   const cache = new Map<string, string>();
-  const romanian = marks.filter((m) => m.kind === 'read');
+  const isRead = (m: Mark) => m.kind === 'read';
+  const romanian = marks.filter(isRead);
   const key = (s: CalibrationSettings) => `${s.vadThreshold}/${s.silenceMs}/${s.minSpeechMs}`;
   const byKey = new Map(points.map((p) => [key(p), p]));
+  /** The lines of `lines` that hypotheses() sends to the model for the marks `only` keeps (told Romanian). */
+  const sent = (lines: { start: number; end: number }[], only: (m: Mark) => boolean) =>
+    assign(lines, marks).filter((x) => x.mark && scripted(x.mark) && only(x.mark)).map(({ line }) => lineKey('ro', line));
+  /** Lines the model has not written out yet: the total grows by them first (a setting tried beyond the plan). */
+  const announce = (lines: { start: number; end: number }[], only: (m: Mark) => boolean) => {
+    const fresh = new Set(sent(lines, only).filter((k) => !cache.has(k))).size;
+    if (transcribing.done + fresh <= transcribing.total) return;
+    transcribing.total = transcribing.done + fresh;
+    onProgress(transcribing.stage, transcribing.done, transcribing.total);
+  };
+  if (transcribe) {
+    // The lines the room's settings and the shortlist will send to the model (each once): the progress bar's length.
+    const planned = [defaults, ...shortlistOf(points, defaults, fewestShortMissedOf(points, defaults), byRank).slice(0, options.shortlist ?? Infinity)];
+    transcribing.total = new Set(planned.flatMap((p) => sent(p.lines, isRead))).size;
+    onProgress('transcribe', 0, transcribing.total);
+  }
   const { fewestShortMissed, shortlist, pick, differs, best } = await decide(defaults, points, {
     byRank,
+    // The read sentences alone: the WER is theirs (the mixed and English ones are the language part's).
     scoreWer: async (p) => {
-      if (transcribe && p.wer === null) p.wer = corpusWer(romanian, await hypotheses(samples, p.lines, marks, transcribe, 'ro', cache));
+      if (!transcribe || p.wer !== null) return;
+      announce(p.lines, isRead);
+      p.wer = corpusWer(romanian, await hypotheses(samples, p.lines, marks, transcribe, 'ro', cache, isRead));
     },
     variant: (s) => byKey.get(key(s)) ?? score(replay(flags.get(s.vadThreshold) as Uint8Array, s, timing), marks, s),
     most: options.shortlist ?? Infinity,
@@ -490,6 +575,8 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
   const pauses = pausesInside(flags.get(pick.vadThreshold) as Uint8Array, marks);
   const levels = measureLevels(dbs, flags.get(room.vadThreshold) as Uint8Array, marks);
   const notes: string[] = [];
+  const findings: Finding[] = [];
+  const points1 = (x: number) => Math.round(1000 * x) / 10; // WER as points, to one decimal: 0.0534 → 5.3
   const fmt = (s: CalibrationSettings) => `threshold ${s.vadThreshold.toFixed(2)}, pause ${(s.silenceMs / 1000).toFixed(1)} s, shortest speech ${(s.minSpeechMs / 1000).toFixed(2)} s`;
   if (differs) {
     const saved = [
@@ -499,34 +586,61 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
       savedWer >= MIN_WER_GAIN - 1e-9 && `${(100 * savedWer).toFixed(1)} WER points`,
     ].filter(Boolean);
     notes.push(`Recommended: ${fmt(pick)}. Against the room's settings (${fmt(room)}) it saves ${saved.join(', ') || 'missed short replies'}.`);
+    findings.push({ code: 'own', missed: Math.max(0, defaults.missed - pick.missed), cut: Math.max(0, defaults.cut - pick.cut), merged: Math.max(0, defaults.merged - pick.merged), werPoints: Math.max(0, points1(savedWer)) });
   } else {
+    findings.push({ code: 'room-suits' });
     notes.push(`The room's settings suit this person (${fmt(room)}): no setting within their limits saves a sentence${transcribe ? ' or 0.5 WER points' : ''}.`);
     const near = savings(best, defaults);
     if (!sameSettings(best, defaults) && near.sentences > 0 && near.wer <= -MIN_WER_GAIN + 1e-9) {
       notes.push(`The closest was ${fmt(best)}: it saves ${near.sentences} sentence(s), but the model's WER is ${(-100 * near.wer).toFixed(1)} points higher there.`);
+      findings.push({ code: 'closest', settings: settingsOf(best), sentences: near.sentences, werPoints: points1(near.wer) });
     } else if (!sameSettings(best, defaults) && (near.sentences > 0 || near.wer > 0)) {
       notes.push(`The closest was ${fmt(best)}: ${near.sentences} sentence(s)${transcribe ? `, ${(100 * near.wer).toFixed(1)} WER points` : ''}, too little to change.`);
+      findings.push({ code: 'closest', settings: settingsOf(best), sentences: near.sentences, werPoints: points1(near.wer) });
     }
   }
   const fewestAnywhere = Math.min(defaults.missedShort, ...points.map((p) => p.missedShort));
-  if (fewestAnywhere > 0) notes.push(`No setting hears ${fewestAnywhere === 1 ? 'one short reply' : `${fewestAnywhere} short replies`}: check the recording there.`);
+  if (fewestAnywhere > 0) {
+    notes.push(`No setting hears ${fewestAnywhere === 1 ? 'one short reply' : `${fewestAnywhere} short replies`}: check the recording there.`);
+    findings.push({ code: 'short-unheard', n: fewestAnywhere });
+  }
   if (fewestShortMissed > fewestAnywhere) {
     const hears = points.filter((p) => p.missedShort < fewestShortMissed).sort((a, b) => b.vadThreshold - a.vadThreshold)[0] as GridPoint;
     const more = fewestShortMissed - hears.missedShort;
     notes.push(`At threshold ${hears.vadThreshold.toFixed(2)} the detector hears ${more === 1 ? 'one more short reply' : `${more} more short replies`}, but it also cuts, merges or invents lines there (${hears.cut} cut, ${hears.merged} merged, ${hears.falseSegments} false, against the room's ${defaults.cut}, ${defaults.merged} and ${defaults.falseSegments}): not recommended.`);
+    findings.push({ code: 'more-short-at-cost', threshold: hears.vadThreshold, more });
   }
   if (pauses.p95 && pick.silenceMs < pauses.p95 + 100) {
     notes.push(`The pause setting (${pick.silenceMs} ms) is under this person's pauses inside a sentence (95 % under ${pauses.p95} ms) plus 100 ms: some sentences may be cut in a real meeting.`);
+    findings.push({ code: 'pause-under-own', silenceMs: pick.silenceMs, p95: pauses.p95 });
   }
-  if (levels.speechAboveNoiseDb < 15) notes.push(`Speech is only ${levels.speechAboveNoiseDb.toFixed(0)} dB above this mic's noise: the mic may be too far from the person.`);
-  if (!transcribe) notes.push('Nothing was transcribed (no model), so the pick goes by the counts alone.');
+  if (levels.speechAboveNoiseDb < 15) {
+    notes.push(`Speech is only ${levels.speechAboveNoiseDb.toFixed(0)} dB above this mic's noise: the mic may be too far from the person.`);
+    findings.push({ code: 'quiet-voice', db: Math.round(levels.speechAboveNoiseDb) });
+  }
+  if (!transcribe) {
+    notes.push('Nothing was transcribed (no model), so the pick goes by the counts alone.');
+    findings.push({ code: 'no-model' });
+  }
 
-  const said = transcribe ? Object.fromEntries(await hypotheses(samples, pick.lines, marks, transcribe, 'ro', cache)) : null;
+  const sayFor = allSentences ? scripted : isRead;
+  if (transcribe) announce(pick.lines, sayFor);
+  const said = transcribe ? Object.fromEntries(await hypotheses(samples, pick.lines, marks, transcribe, 'ro', cache, sayFor)) : null;
+  let far: string[] = [];
   if (said) { // a last check of the marks: a sentence skipped or read out of order shifts the text of those after it
     const heard = linesPerMark(pick.lines, marks);
     const saidMap = new Map(Object.entries(said));
-    const far = romanian.filter((m) => (heard.get(m.id) ?? 0) > 0 && corpusWer([m], saidMap) >= 0.6);
-    if (far.length) notes.push(`${far.map((m) => m.id).join(', ')}: the model's text is far from the script there (60 % of the words or more wrong). Check their marks: a sentence skipped or read out of order shifts the ones after it.`);
+    const farMarks = romanian.filter((m) => (heard.get(m.id) ?? 0) > 0 && corpusWer([m], saidMap) >= 0.6);
+    far = farMarks.map((m) => m.id);
+    if (far.length) {
+      notes.push(`${far.join(', ')}: the model's text is far from the script there (60 % of the words or more wrong). Check their marks: a sentence skipped or read out of order shifts the ones after it.`);
+      findings.push({ code: 'far', ids: far });
+    }
+  }
+  if (transcribe && languageHint && marks.some((m) => m.kind === 'mixed' || m.kind === 'english')) {
+    // Told Romanian, then told English: the mixed and English sentences twice, the read ones once more (told English).
+    transcribing = { stage: 'language', done: 0, total: marks.filter(scripted).length + marks.filter((m) => m.kind === 'mixed' || m.kind === 'english').length };
+    onProgress('language', 0, transcribing.total);
   }
   const language = transcribe && languageHint ? await languageReport(samples, pick.lines, marks, transcribe, cache) : null;
   if (language) notes.push(`Language: ${language.pick === 'auto' ? 'Auto' : language.pick === 'ro' ? 'Romanian' : 'English'}. ${language.reason}`);
@@ -550,6 +664,41 @@ export async function calibrate(samples: Float32Array, marks: Mark[], options: C
     notes,
     said,
     language,
+    findings,
+    far,
+  };
+}
+
+const round1 = (x: number) => Math.round(10 * x) / 10;
+const settingsOf = ({ vadThreshold, silenceMs, minSpeechMs }: CalibrationSettings): CalibrationSettings => ({ vadThreshold, silenceMs, minSpeechMs });
+const countsOf = ({ cut, merged, missed, missedShort, falseSegments }: GridPoint) => ({ cut, merged, missed, missedShort, falseSegments });
+
+/**
+ * What the page's result screens need (POST /calibrate's answer): the verdict, the two settings and what each did,
+ * the levels and the findings. No grid, no lines and no text, so it stays small (under 4 KB); `marks` gives how many
+ * read sentences and short replies there were. A cloud model's place is said by the caller (the 'cloud-model' finding).
+ */
+export function toSummary(r: CalibrationResult, marks: Mark[]): CalibrationSummary {
+  const read = marks.filter((m) => m.kind === 'read');
+  return {
+    verdict: r.differs ? 'own' : 'room',
+    room: settingsOf(r.defaults),
+    pick: settingsOf(r.pick),
+    counts: { room: countsOf(r.defaults), pick: countsOf(r.pick) },
+    read: read.length,
+    shortRead: read.filter((m) => m.short).length,
+    wer: { room: r.defaults.wer, pick: r.pick.wer },
+    levels: { noiseDb: round1(r.levels.noiseDb), speechDb: round1(r.levels.speechDb), speechAboveNoiseDb: round1(r.levels.speechAboveNoiseDb) },
+    pauseP95Ms: r.pauseP95Ms,
+    wordsPerSecond: Math.round(100 * r.wordsPerSecond) / 100,
+    findings: r.findings.map((f) => ({ ...f })),
+    far: [...r.far],
+    language: r.language && { pick: r.language.pick, code: r.language.code, wer: { ...r.language.wer }, bestPerSentence: r.language.bestPerSentence },
+    model: r.model,
+    tried: r.grid.length,
+    transcribed: r.model ? 1 + r.shortlist.length : 0,
+    seconds: r.seconds,
+    at: r.at,
   };
 }
 

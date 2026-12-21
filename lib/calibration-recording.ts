@@ -1,12 +1,13 @@
-// Phase 2a of a speaker's calibration (#83): the page's reading screens (/?calibrate) record the script and send the
-// recording with their marks (POST /calibrate/recording in server.ts); this checks both and saves them into the
-// calibration folder, for `npm run calibrate` to analyse. Nothing is analysed here: that is phase 2 (POST /calibrate).
+// A speaker's calibration from the page (#83): the reading screens (/?calibrate) record the script and send the
+// recording with their marks, to be analysed in the app (POST /calibrate, phase 2b) or saved into the calibration
+// folder for `npm run calibrate` (POST /calibrate/recording, phase 2a; the result screen's Keep). This checks both,
+// and saves. Nothing is analysed here: lib/calibrate.ts does that.
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './config.ts';
 import { SAMPLE_RATE, encodeWav } from './wav.ts';
 import { parseMarks } from './calibrate.ts';
-import { calibrationScript, MAX_SECONDS } from './calibration-script.ts';
+import { calibrationScript, MAX_SECONDS, MIN_READ, MIN_TALK_SEC } from './calibration-script.ts';
 import { fileStamp } from './session.ts';
 import type { CalibrationRefusal, Mark, SavedRecording } from '../types/calibration.ts';
 
@@ -61,6 +62,19 @@ export function checkMarks(header: string | undefined, { mixed, seconds }: { mix
   if (outside) throw bad(`Item ${outside.id} (${outside.start}–${outside.end} s) is outside the recording (${seconds.toFixed(2)} s).`);
   if (!marks.some((m) => m.kind === 'read')) throw bad('The marks hold no read sentence.');
   return marks;
+}
+
+/**
+ * Why marks that passed checkMarks are still too little to calibrate on (POST /calibrate answers 422): fewer than
+ * MIN_READ read sentences, or under MIN_TALK_SEC of free talk (or none). Null when there is enough.
+ */
+export function tooShort(marks: Mark[]): string | null {
+  const read = marks.filter((m) => m.kind === 'read').length;
+  if (read < MIN_READ) return `Only ${read} of the sentences ${read === 1 ? 'was' : 'were'} read: a calibration needs ${MIN_READ}.`;
+  const talk = marks.find((m) => m.kind === 'free');
+  const sec = talk ? talk.end - talk.start : 0;
+  if (sec < MIN_TALK_SEC - 0.05) return `The free talk lasted ${Math.floor(sec)} s: a calibration needs ${MIN_TALK_SEC} s of it.`;
+  return null;
 }
 
 /**

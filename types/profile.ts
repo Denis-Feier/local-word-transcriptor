@@ -1,7 +1,8 @@
 // Per-mic profiles: a named set of speech-detection settings saved on this computer (`profiles.json`, lib/profiles.ts),
 // assigned to a mic slot when each mic has its own settings (Settings.micMode 'perMic'), with the model that mic uses.
-// Made by hand, or later by a mic's calibration (#83). No audio is ever kept in one.
+// Made by hand, or by a mic's calibration (#83, POST /calibrate/profile). No audio is ever kept in one.
 import type { MicTuning } from './config.ts';
+import type { ProfileCalibration } from './calibration.ts';
 
 export interface Profile {
   /** Stays the same across renames: what a mic's assignment names. */
@@ -18,6 +19,8 @@ export interface Profile {
   /** ISO times. */
   created: string;
   updated: string;
+  /** Made by a calibration: when, on which mic, how the mic heard the person, and the verdict. Absent when made by hand. */
+  calibration?: ProfileCalibration;
 }
 
 /** Why a change to the profiles was refused; the page words it. */

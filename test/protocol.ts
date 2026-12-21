@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
-import { ROOT, SR, startServer, speakers, sleep, suite, fakeElevenLabs, pageRoutes, publicFiles } from './helpers.ts';
+import { ROOT, SR, startServer, speakers, sleep, suite, fakeElevenLabs, pageRoutes, publicFiles, calibrationTake } from './helpers.ts';
 import { fmtTime } from '../lib/session.ts';
 import { decodeWav } from '../lib/wav.ts';
 import { parseMarks } from '../lib/calibrate.ts';
@@ -170,6 +170,220 @@ try {
   for (const id of ['PROT-CAL-01', 'PROT-CAL-06', 'PROT-CAL-08'].filter((id) => !calRan.has(id))) t.check(id, 'the calibration routes\' checks ran', false, err.stack);
 } finally {
   await cal.stop();
+}
+
+// ---------- the calibration's analysis, and saving it as a profile (step 5 of the per-mic plan) ----------
+// On a server whose model is the ElevenLabs stand-in: a cloud model, so the analysis writes out no words (a calibration
+// never sends speech off the computer) and needs only the Silero detector. With a local model it is PROT-CAL-07, below.
+{
+  const fake = await fakeElevenLabs();
+  // The room's longest sentence 17 s, not the default: a profile saved from a calibration takes the room's.
+  const ana = await startServer({ model: 'elevenlabs-scribe-v2', env: { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: fake.url, VAD_MAX_SEGMENT_SEC: '17' } });
+  const ran = new Set<string>();
+  const check: typeof t.check = (id, ...rest) => (ran.add(id), t.check(id, ...rest));
+  try {
+    const take = calibrationTake();
+    const own = { Origin: ana.url };
+    const written = () => [ana.calibration, ana.transcripts].flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []));
+    /** POST /calibrate as the page sends it; the answer whole: its lines, or the refusal's body. */
+    const analyse = async ({ samples = take.samples as Float32Array | Uint8Array, marks = take.marks as object, headers = own as Record<string, string>, query = '' } = {}) => {
+      const t0 = Date.now();
+      const res = await fetch(`${ana.url}/calibrate${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(marks), ...headers }, body: samples });
+      const text = await res.text();
+      const lines: any[] = res.ok ? text.trim().split('\n').map((l) => JSON.parse(l)) : [];
+      return { status: res.status, type: res.headers.get('content-type') ?? '', lines, body: res.ok ? null : JSON.parse(text), ms: Date.now() - t0 };
+    };
+    /**
+     * POST /calibrate over a raw request, resolved at its first line: cancel() closes it as the page's Cancel does (a
+     * fetch aborted in Node may keep its socket for a while), ended gives every line once the server ends it.
+     */
+    const running = () => new Promise<{ first: any; cancel: () => void; ended: Promise<any[]> }>((resolve, reject) => {
+      const body = Buffer.from(take.samples.buffer, take.samples.byteOffset, take.samples.byteLength);
+      const req = http.request(`${ana.url}/calibrate`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks), 'Content-Length': String(body.length), ...own } }, (res) => {
+        let text = '';
+        let first = false;
+        const ended = new Promise<any[]>((done) => res.on('close', () => done(text.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)))));
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          text += chunk;
+          if (!first && text.includes('\n')) {
+            first = true;
+            resolve({ first: JSON.parse(text.slice(0, text.indexOf('\n'))), cancel: () => req.destroy(), ended });
+          }
+        });
+        res.on('error', () => {});
+      });
+      req.on('error', (err) => reject(err));
+      req.end(body);
+    });
+
+    // The analysis: progress lines as it goes, then the result.
+    const whole = await analyse();
+    const lines = whole.lines;
+    const start = lines[0];
+    const steps = lines.filter((l) => l.type === 'progress');
+    const stage = (name: string) => steps.filter((l) => l.stage === name);
+    const rising = (xs: any[]) => xs.length > 1 && xs.every((x, i) => x.total === xs[0].total && (i === 0 || x.done >= xs[i - 1].done)) && xs[0].done === 0 && xs.at(-1).done === xs[0].total;
+    const result = lines.at(-1);
+    const sum = result?.summary;
+    const shortRead = calibrationScript().filter((i) => i.kind === 'read' && i.short).length;
+    const atOk = sum && Date.parse(sum.at) > Date.now() - 120000 && Date.parse(sum.at) <= Date.now();
+    const toCloud = fake.connections.reduce((n, x) => n + x.audio.length, 0); // what the ElevenLabs stand-in heard (it may hold a connection open, ready)
+    check('PROT-CAL-02', 'POST /calibrate analyses a whole take (20 sentences, a minute of talk) and answers line by line (application/x-ndjson): the start (no model, the room\'s model a cloud one), the detector\'s and the 297 settings\' progress, each counting up to its total, then one result; the summary: the room\'s settings suit this clean take (nothing cut, run together or missed), 20 read and the script\'s short replies, no words measured (WER none, nothing written out, "cloud-model" among the findings), the levels near the take\'s (noise at −60 dBFS) and when; the ElevenLabs stand-in heard no audio; nothing written in the calibration or transcripts folder',
+      whole.status === 200 && whole.type.startsWith('application/x-ndjson') && start?.type === 'start' && start.model === null && start.cloud === true
+        && [...new Set(steps.map((l) => l.stage))].join() === 'detect,replay' && rising(stage('detect')) && rising(stage('replay')) && stage('replay')[0].total === 297
+        && result?.type === 'result' && lines.filter((l) => l.type === 'result' || l.type === 'error').length === 1
+        && sum.verdict === 'room' && sum.findings.some((f: any) => f.code === 'room-suits') && Object.values(sum.counts.room).every((n) => n === 0) && JSON.stringify(sum.pick) === JSON.stringify(sum.room)
+        && Object.keys(sum.pick).join() === 'vadThreshold,silenceMs,minSpeechMs' && sum.read === 20 && sum.shortRead === shortRead
+        && sum.tried === 297 && sum.transcribed === 0 && sum.model === null && sum.wer.room === null && sum.wer.pick === null && sum.language === null
+        && sum.findings.some((f: any) => f.code === 'cloud-model') && !sum.findings.some((f: any) => f.code === 'no-model')
+        && sum.levels.noiseDb > -64 && sum.levels.noiseDb < -56 && sum.levels.speechAboveNoiseDb > 20 && atOk && JSON.stringify(result).length < 4096
+        && written().length === 0 && /Calibration analysed in/.test(ana.log()) && toCloud === 0,
+      `${whole.status} ${whole.type} in ${whole.ms} ms; the ElevenLabs stand-in heard ${(toCloud / SR).toFixed(1)} s (${fake.connections.length} connections); ${lines.length} lines: start ${JSON.stringify(start)}, ${steps.length} progress (${stage('detect').length} detect to ${stage('detect').at(-1)?.done}/${stage('detect').at(-1)?.total}, ${stage('replay').length} replay to ${stage('replay').at(-1)?.done}/${stage('replay').at(-1)?.total}), then ${result?.type}; `
+        + `${sum?.verdict}, pick ${JSON.stringify(sum?.pick)}, room counts ${JSON.stringify(sum?.counts?.room)}, read ${sum?.read} (${sum?.shortRead} short), wer ${JSON.stringify(sum?.wer)}, findings ${sum?.findings?.map((f: any) => f.code).join(' ')}, levels ${JSON.stringify(sum?.levels)}; ${JSON.stringify(result).length} bytes; ${written().length} files written`);
+
+    // What it refuses, before analysing anything.
+    const tooFew = calibrationTake({ read: 14 });
+    const shortTalk = calibrationTake({ talkSec: 20 });
+    const refused = {
+      foreign: await analyse({ samples: new Float32Array(SR), headers: { Origin: 'http://evil.example' } }), // answered at once, the connection closed: a short body
+      fourteen: await analyse({ samples: tooFew.samples, marks: tooFew.marks }),
+      talk20: await analyse({ samples: shortTalk.samples, marks: shortTalk.marks }),
+      unknownMark: await analyse({ marks: [...take.marks, { id: 'X1', start: 1, end: 2 }] }),
+      oddBody: await analyse({ samples: new Uint8Array(3) }),
+    };
+    const declared = await new Promise<number>((resolve) => {
+      const req = http.request(`${ana.url}/calibrate`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks), 'Content-Length': String(MAX_BYTES + 4), ...own } }, (res) => {
+        res.resume();
+        resolve(res.statusCode as number);
+        req.destroy();
+      });
+      req.on('error', () => {});
+      setTimeout(() => resolve(0), 10000);
+      req.write(Buffer.alloc(64 * 1024));
+    });
+    // A meeting being recorded: refused; and a meeting that starts while it runs stops it with an error line.
+    const meeting = await connect(ana);
+    await meeting.audio([null], 1);
+    await sleep(300);
+    const duringMeeting = await analyse();
+    meeting.json({ type: 'flush' });
+    await sleep(300);
+    const late = await running();
+    await meeting.audio([null], 1);
+    const lateLines = await late.ended;
+    meeting.json({ type: 'flush' });
+    await sleep(300);
+    await meeting.close();
+    const analysed = (ana.log().match(/Calibration analysed in/g) ?? []).length;
+    const said = (r: { body: any }) => `${r.body?.error}: ${r.body?.message}`;
+    check('PROT-CAL-03', 'what POST /calibrate refuses, analysing nothing and writing nothing: another website (403 forbidden); 14 sentences read and 20 s of free talk (422 too-short, saying how many it needs: 15, and 30 s); a mark the script lacks and a body that is not Float32 (400); over 8 minutes (413, before the body is read); a meeting being recorded (409 busy, answered once the whole recording is in: a connection closed under the page\'s upload fails its fetch instead); a meeting that starts while it runs ends it with an error line (busy) and no result',
+      refused.foreign.status === 403 && refused.foreign.body.error === 'forbidden'
+        && refused.fourteen.status === 422 && refused.fourteen.body.error === 'too-short' && refused.fourteen.body.message === 'Only 14 of the sentences were read: a calibration needs 15.'
+        && refused.talk20.status === 422 && refused.talk20.body.error === 'too-short' && refused.talk20.body.message === 'The free talk lasted 20 s: a calibration needs 30 s of it.'
+        && refused.unknownMark.status === 400 && refused.oddBody.status === 400 && declared === 413
+        && duringMeeting.status === 409 && duringMeeting.body.error === 'busy'
+        && late.first.type === 'start' && lateLines.at(-1)?.type === 'error' && lateLines.at(-1)?.code === 'busy' && !lateLines.some((l) => l.type === 'result')
+        && analysed === 1 && !fs.existsSync(ana.calibration),
+      `another website ${refused.foreign.status} ${refused.foreign.body?.error}; 14 read ${refused.fourteen.status} ${said(refused.fourteen)}; 20 s talk ${refused.talk20.status} ${said(refused.talk20)}; X1 ${refused.unknownMark.status}; 3 bytes ${refused.oddBody.status}; over 8 min ${declared}; `
+        + `while a meeting records ${duringMeeting.status} ${duringMeeting.body?.error}; a meeting started mid-way: ${lateLines.map((l) => (l.type === 'progress' ? l.stage[0] : l.type === 'error' ? `error ${l.code}` : l.type)).join(' ')}; ${analysed} analysed in all`);
+
+    // One analysis at a time; Cancel (the request closed) frees it at once.
+    const first = await running();
+    const second = await analyse();
+    const t0 = Date.now();
+    first.cancel();
+    await first.ended;
+    await sleep(50);
+    const third = await analyse();
+    const freedMs = Date.now() - t0 - third.ms;
+    check('PROT-CAL-04', 'one analysis at a time: a second while one runs is refused (409 analysing, not busy, once its recording is in); the first cancelled (its request closed, as the page\'s Cancel does), its answer ends within 3 s, the server says so in its log and a new analysis 50 ms later runs to its result',
+      first.first.type === 'start' && second.status === 409 && second.body.error === 'analysing' && third.status === 200 && third.lines.at(-1)?.type === 'result'
+        && /Calibration analysis cancelled/.test(ana.log()) && freedMs < 3000,
+      `the second ${second.status} ${second.body?.error}; cancelled, its answer ended and the next one started ${freedMs} ms later, then ${third.status} → ${third.lines.at(-1)?.type} (${third.ms} ms); log ${/Calibration analysis cancelled/.test(ana.log()) ? 'says cancelled' : 'silent'}`);
+
+    // Saving it as a profile, given to Mic 2 (or to no mic).
+    const page = await connect(ana);
+    await sleep(300);
+    const saveProfile = (body: unknown, headers: Record<string, string> = own) => fetch(`${ana.url}/calibrate/profile`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) as any }));
+    const measured = { at: sum.at, mic: 1, noiseDb: -61.234, speechAboveNoiseDb: 27.46, verdict: sum.verdict, model: null };
+    const readJson = (file: string) => {
+      try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        return {}; // not written yet: a fresh server has no settings file
+      }
+    };
+    const shared = readJson(ana.settingsFile).micMode ?? 'shared';
+    const savedAna = await saveProfile({ name: '  Ana   Pop ', settings: sum.pick, mic: 1, calibration: measured });
+    await sleep(300);
+    const file1 = readJson(ana.profilesFile);
+    const settings1 = readJson(ana.settingsFile);
+    const told = page.last('micSettings');
+    const anaPop = file1.profiles.find((p: any) => p.id === savedAna.body?.id);
+    const noMic = await saveProfile({ name: 'Bogdan', settings: { vadThreshold: 0.3, silenceMs: 99999, minSpeechMs: 200 }, mic: null, calibration: { ...measured, verdict: 'great' } });
+    const onlyRecorded = await saveProfile({ name: 'Dana', settings: sum.pick, mic: null, calibration: { ...measured, mic: 2 } }); // recorded on Mic 3, given to none
+    const file2 = readJson(ana.profilesFile);
+    const settings2 = readJson(ana.settingsFile);
+    const bogdan = file2.profiles.find((p: any) => p.id === noMic.body?.id);
+    const dana = file2.profiles.find((p: any) => p.id === onlyRecorded.body?.id);
+    const big = 'x'.repeat(17 * 1024);
+    const bad = {
+      taken: await saveProfile({ name: 'ANA POP', settings: sum.pick, mic: null }),
+      empty: await saveProfile({ name: '   ', settings: sum.pick, mic: null }),
+      long: await saveProfile({ name: 'x'.repeat(61), settings: sum.pick, mic: null }),
+      noSettings: await saveProfile({ name: 'Carmen', settings: { vadThreshold: 0.5 }, mic: null }),
+      mic4: await saveProfile({ name: 'Carmen', settings: sum.pick, mic: 4 }),
+      micHalf: await saveProfile({ name: 'Carmen', settings: sum.pick, mic: 1.5 }),
+      notJson: await saveProfile('{"name": "Carmen",'),
+      foreign: await saveProfile({ name: 'Carmen', settings: sum.pick, mic: 0 }, { Origin: 'http://evil.example' }),
+      tooBig: await saveProfile({ name: 'Carmen', settings: sum.pick, mic: 0, pad: big }),
+    };
+    const file3 = readJson(ana.profilesFile);
+    // The room back to one setting while Mic 1 keeps Bogdan from before; a calibration given to Mic 3 during a meeting
+    // turns each mic its own on again, and the answer names the profiles that are back (Mic 1's and Mic 2's).
+    page.json({ type: 'assign', mic: 0, profile: noMic.body?.id });
+    page.json({ type: 'micMode', mode: 'shared' });
+    await sleep(300);
+    const sharedAgain = readJson(ana.settingsFile).micMode;
+    const meeting2 = await connect(ana);
+    await meeting2.audio([null, null], 1);
+    const back = await saveProfile({ name: 'Elena', settings: sum.pick, mic: 2, calibration: { ...measured, mic: 2 } });
+    await meeting2.audio([null, null], 1);
+    await sleep(300);
+    const settings4 = readJson(ana.settingsFile);
+    const told4 = page.last('micSettings');
+    const meetingTold = meeting2.msgs.filter((m) => m.type === 'micSettings').at(-1);
+    const again = await saveProfile({ name: 'Florin', settings: sum.pick, mic: 0 }); // each mic its own already: nothing comes back
+    meeting2.json({ type: 'flush' });
+    await sleep(300);
+    const meetingErrors = meeting2.msgs.filter((m) => m.type === 'error').length;
+    await meeting2.close();
+    await page.close();
+    const recent = (at: unknown) => typeof at === 'string' && new Date(at).toISOString() === at && Date.parse(at) > Date.now() - 300000 && Date.parse(at) <= Date.now();
+    check('PROT-CAL-05', 'POST /calibrate/profile saves the picked settings as a profile (the name tidied, the room\'s longest sentence, no model of its own) with the calibration rounded to 0.1 dB, gives it to Mic 2 and so turns each mic its own on, in profiles.json and the settings file, and tells the page (micSettings); with no mic it changes no mic, and the calibration keeps the mic it was recorded on; values out of range are brought into it; a calibration not whole is left out; refused, nothing saved: a name taken in other letters, empty or over 60 characters (400 with its code), settings missing, a mic that is not one (4 of 4, 1.5), not JSON (400 bad-request), another website (403), over 16 KB (413); the room\'s longest sentence is the room\'s own (17 s here), created and updated are the same ISO time; the room back to one setting with Mic 1 keeping a profile from before, a profile given to Mic 3 during a meeting turns each mic its own on again and the answer names the profiles that are back (Mic 1\'s and Mic 2\'s), the meeting is told and goes on; once each mic has its own, none are named',
+      savedAna.status === 200 && savedAna.body.name === 'Ana Pop' && savedAna.body.mic === 1 && shared === 'shared'
+        && anaPop?.name === 'Ana Pop' && anaPop.model === null && anaPop.tuning.vadThreshold === sum.pick.vadThreshold && anaPop.tuning.silenceMs === sum.pick.silenceMs && anaPop.tuning.minSpeechMs === sum.pick.minSpeechMs
+        && anaPop.tuning.maxSegmentSec === 17 && recent(anaPop.created) && anaPop.updated === anaPop.created && JSON.stringify(savedAna.body.alsoOwn) === '[]' && JSON.stringify(anaPop.calibration) === JSON.stringify({ ...measured, noiseDb: -61.2, speechAboveNoiseDb: 27.5 })
+        && settings1.micMode === 'perMic' && settings1.micProfiles?.[1] === anaPop.id && told?.mode === 'perMic' && told.assign[1] === anaPop.id && told.profiles.some((p: any) => p.id === anaPop.id && p.calibration?.mic === 1)
+        && noMic.status === 200 && noMic.body.mic === null && bogdan?.tuning.silenceMs === 3000 && !('calibration' in bogdan) && JSON.stringify(settings2.micProfiles) === JSON.stringify(settings1.micProfiles)
+        && onlyRecorded.status === 200 && dana?.calibration?.mic === 2
+        && bad.taken.status === 400 && bad.taken.body.error === 'name-taken' && bad.empty.body?.error === 'name-empty' && bad.long.body?.error === 'name-too-long'
+        && [bad.noSettings, bad.mic4, bad.micHalf, bad.notJson].every((r) => r.status === 400 && r.body?.error === 'bad-request') && bad.foreign.status === 403 && bad.tooBig.status === 413
+        && file3.profiles.length === 3 && !fs.existsSync(ana.calibration)
+        && sharedAgain === 'shared' && back.status === 200 && JSON.stringify(back.body.alsoOwn) === JSON.stringify([{ mic: 0, name: 'Bogdan' }, { mic: 1, name: 'Ana Pop' }])
+        && settings4.micMode === 'perMic' && settings4.micProfiles?.[0] === bogdan?.id && settings4.micProfiles?.[2] === back.body.id && told4?.mode === 'perMic' && meetingTold?.assign?.[2] === back.body.id
+        && meetingErrors === 0 && again.status === 200 && JSON.stringify(again.body.alsoOwn) === '[]',
+      `saved ${savedAna.status} ${JSON.stringify(savedAna.body)}: ${JSON.stringify(anaPop)}; settings ${shared} → ${settings1.micMode}, Mic 2 ${settings1.micProfiles?.[1] === anaPop?.id ? 'Ana Pop' : settings1.micProfiles?.[1]}; the page told ${told?.mode}, ${JSON.stringify(told?.assign)}; `
+        + `no mic: ${noMic.status}, pause ${bogdan?.tuning.silenceMs} ms, calibration ${bogdan && 'calibration' in bogdan ? 'kept' : 'left out'}; recorded on Mic 3, given to none: calibration on mic ${dana?.calibration?.mic};  refused: ${Object.entries(bad).map(([k, r]) => `${k} ${r.status} ${r.body?.error ?? ''}`).join(', ')}; ${file3.profiles.length} saved; `
+        + `back to one setting (${sharedAgain}), given to Mic 3 during a meeting: ${back.status}, back ${JSON.stringify(back.body?.alsoOwn)}, ${settings4.micMode} ${JSON.stringify(settings4.micProfiles)}, the meeting told ${JSON.stringify(meetingTold?.assign)}, ${meetingErrors} errors; once each its own: back ${JSON.stringify(again.body?.alsoOwn)}`);
+  } catch (err: any) {
+    for (const id of ['PROT-CAL-02', 'PROT-CAL-03', 'PROT-CAL-04', 'PROT-CAL-05'].filter((id) => !ran.has(id))) t.check(id, 'the calibration analysis checks ran', false, err.stack);
+  } finally {
+    await ana.stop();
+    await fake.close();
+  }
 }
 
 // ---------- per-mic settings and profiles ----------
@@ -480,6 +694,44 @@ try {
   clash.stderr.on('data', (d) => (clashOut += d));
   const clashCode = await new Promise((r) => clash.on('exit', r));
   t.check('PROT-RUN-01', 'a port in use gives a clear message and exit code 1', clashCode === 1 && clashOut.includes('already in use'));
+
+  // ---------- the calibration's analysis with the room's local model (step 5 of the per-mic plan) ----------
+  // The words are written out too: the take's voices are not the script's words (calibrationTake), so the WER is high
+  // and some sentences are "far"; this checks the flow, not the accuracy. Then a meeting: the model still transcribes.
+  const take = calibrationTake();
+  const calStart = Date.now();
+  const calRes = await fetch(`${server.url}/calibrate`, { method: 'POST', headers: { Origin: server.url, 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks) }, body: take.samples });
+  const calLines: any[] = calRes.ok ? (await calRes.text()).trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const calSec = (Date.now() - calStart) / 1000;
+  const calFirst = calLines[0];
+  const writing = calLines.filter((l) => l.type === 'progress' && l.stage === 'transcribe');
+  const calSum = calLines.at(-1)?.summary;
+  const afterCal = await connect(server);
+  await afterCal.audio([A], 8);
+  afterCal.json({ type: 'flush' });
+  await sleep(1500);
+  const heardAfter = afterCal.finals().length;
+  await afterCal.close();
+  t.check('PROT-CAL-07', 'POST /calibrate with the room\'s local model: the start names it (not a cloud one), the sentences written out count up to the total announced, and the summary has the words measured (a WER for both settings, the model, more than one setting written out) and no note that words were not measured; a meeting right after is transcribed as before',
+    calRes.status === 200 && calFirst?.type === 'start' && typeof calFirst.model === 'string' && calFirst.model.length > 0 && calFirst.cloud === false
+      && writing.length > 1 && writing.at(-1).done === writing[0].total && writing.every((l, i) => l.total === writing[0].total && (i === 0 || l.done >= writing[i - 1].done))
+      && calLines.at(-1)?.type === 'result' && typeof calSum?.wer.room === 'number' && typeof calSum?.wer.pick === 'number' && typeof calSum?.model === 'string' && calSum.transcribed > 1
+      && !calSum.findings.some((f: any) => f.code === 'cloud-model' || f.code === 'no-model') && heardAfter >= 1,
+    `${calRes.status} in ${calSec.toFixed(1)} s; start ${JSON.stringify(calFirst)}; written out ${writing.at(-1)?.done}/${writing[0]?.total}; ${calSum?.verdict}, WER ${JSON.stringify(calSum?.wer)}, ${calSum?.transcribed} settings written out with ${calSum?.model}, far ${calSum?.far?.join(' ') || 'none'}, findings ${calSum?.findings?.map((f: any) => f.code).join(' ')}; then a meeting: ${heardAfter} sentences`);
+
+  // A take with the mixed and English sentences (?mixed=1): the app has no language part, so only the read sentences go
+  // to the model; the bar's total is said before the first line and is where it ends (before #98's review, the mixed
+  // ones went too, past the total announced).
+  const mixedTake = calibrationTake({ mixed: true });
+  const mixRes = await fetch(`${server.url}/calibrate?mixed=1`, { method: 'POST', headers: { Origin: server.url, 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(mixedTake.marks) }, body: mixedTake.samples });
+  const mixLines: any[] = mixRes.ok ? (await mixRes.text()).trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const mixWriting = mixLines.filter((l) => l.type === 'progress' && l.stage === 'transcribe');
+  const mixSum = mixLines.at(-1)?.summary;
+  const mixedMarks = mixedTake.marks.filter((m) => /^[ME]\d/.test(m.id)).length;
+  t.check('PROT-CAL-09', 'POST /calibrate?mixed=1 with the room\'s local model, a take with the 15 mixed and English sentences: the sentences written out count 1 by 1 up to the total announced before the first, which never changes (the mixed and English ones are not sent: no language part in the app), no language step; the summary counts the 20 read ones, a WER for both settings, no language report',
+    mixRes.status === 200 && mixedMarks === 15 && mixWriting.length > 1 && mixWriting[0].done === 0 && mixWriting.every((l, i) => l.total === mixWriting[0].total && (i === 0 || l.done === mixWriting[i - 1].done + 1)) && mixWriting.at(-1).done === mixWriting[0].total
+      && !mixLines.some((l) => l.type === 'progress' && l.stage === 'language') && mixLines.at(-1)?.type === 'result' && mixSum.read === 20 && typeof mixSum.wer.room === 'number' && typeof mixSum.wer.pick === 'number' && mixSum.language === null,
+    `${mixRes.status}; ${mixedMarks} mixed and English marks; written out ${mixWriting.map((l) => l.done).join(',')} of ${[...new Set(mixWriting.map((l) => l.total))].join(' → ')}; ${mixLines.at(-1)?.type}: read ${mixSum?.read}, WER ${JSON.stringify(mixSum?.wer)}, language ${JSON.stringify(mixSum?.language)}`);
 } finally {
   await server.stop();
 }
@@ -678,6 +930,65 @@ try {
 } finally {
   await s5.stop();
   await fake.close();
+}
+
+// ---------- the room's model changed while a calibration is analysed (review of #98, finding 1) ----------
+// The room's local model, with the ElevenLabs stand-in offered: switching the room to it mid-analysis stops the analysis
+// before a sentence reaches it (or any other model); the stand-in hears nothing. Back on the local model, a new one runs.
+{
+  const fakeCal = await fakeElevenLabs();
+  const sw = await startServer({ env: { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: fakeCal.url } });
+  try {
+    const c = await connect(sw);
+    await waitFor(() => c.last('status')?.state === 'ready', 60000);
+    const local = c.last('models')?.active;
+    const take = calibrationTake();
+    // The analysis read as it streams; switched at its first sentence written out.
+    const lines: any[] = [];
+    let switchedAt: any = null;
+    const ended = new Promise<number>((resolve, reject) => {
+      const body = Buffer.from(take.samples.buffer, take.samples.byteOffset, take.samples.byteLength);
+      const req = http.request(`${sw.url}/calibrate`, { method: 'POST', headers: { Origin: sw.url, 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks), 'Content-Length': String(body.length) } }, (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          text += chunk;
+          for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n')) {
+            const msg = JSON.parse(text.slice(0, at));
+            text = text.slice(at + 1);
+            lines.push(msg);
+            if (!switchedAt && msg.type === 'progress' && msg.stage === 'transcribe' && msg.done >= 1) {
+              switchedAt = msg;
+              c.json({ type: 'select', id: 'elevenlabs-scribe-v2' });
+            }
+          }
+        });
+        res.on('end', () => resolve(res.statusCode as number));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    const status = await ended;
+    await sleep(500);
+    const heard = fakeCal.connections.reduce((n, x) => n + x.audio.length, 0);
+    const last = lines.at(-1);
+    const after = lines.slice(lines.indexOf(switchedAt) + 1).filter((l) => l.type === 'progress' && l.stage === 'transcribe');
+    c.json({ type: 'select', id: local });
+    await waitFor(() => c.last('status')?.model === local && c.last('status')?.state === 'ready', 60000);
+    const next = await fetch(`${sw.url}/calibrate`, { method: 'POST', headers: { Origin: sw.url, 'Content-Type': 'application/octet-stream', 'X-Marks': JSON.stringify(take.marks) }, body: take.samples });
+    const nextLines: any[] = next.ok ? (await next.text()).trim().split('\n').map((l) => JSON.parse(l)) : [];
+    await c.close();
+    t.check('PROT-CAL-10', 'the room\'s model switched to the cloud one while an analysis writes its sentences out with the local model: the analysis ends with one error line (model-changed: the model was changed, analyse again) and no result, at most two more sentences written out after the switch (those already with the local model when it came), the ElevenLabs stand-in hears nothing, the log says so; back on the local model, a new analysis runs to its result with it',
+      status === 200 && Boolean(switchedAt) && last?.type === 'error' && last.code === 'model-changed' && /model was changed/.test(last.message) && !lines.some((l) => l.type === 'result') && after.length <= 2
+        && heard === 0 && /model was changed/.test(sw.log()) && next.status === 200 && nextLines[0]?.type === 'start' && nextLines[0].cloud === false && typeof nextLines[0].model === 'string' && nextLines.at(-1)?.type === 'result',
+      `${status}; switched at ${switchedAt ? `${switchedAt.done}/${switchedAt.total}` : 'never'}, then ${after.length} more written out, ended ${last?.type} ${last?.code ?? ''}: ${last?.message ?? ''}; the stand-in heard ${(heard / SR).toFixed(1)} s; back on ${local}: ${next.status}, ${nextLines[0]?.model} → ${nextLines.at(-1)?.type}`);
+  } catch (err: any) {
+    t.check('PROT-CAL-10', 'the model switched during an analysis', false, err.stack);
+  } finally {
+    await sw.stop();
+    await fakeCal.close();
+  }
 }
 
 // ---------- a model per mic, with the ElevenLabs stand-in as the room's model ----------
