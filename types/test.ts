@@ -98,8 +98,15 @@ export interface FakeServer {
   connections(): number;
   /** Ends every WebSocket connection, as a server restarting would: the page connects again (and is greeted again). */
   drop(): void;
+  /**
+   * true: no more heartbeats (sent every 5 s, as server.ts does), so the stand-in says nothing unless the test sends
+   * something, as a frozen server whose connection stays open (D6); false: heartbeats again.
+   */
+  quiet(on: boolean): void;
   /** Every JSON message the pages sent (not their audio), oldest first. */
   received: any[];
+  /** What the pages sent, oldest first: 'audio' for each chunk of audio, else the JSON message's type. */
+  sequence: string[];
   /** Every POST /calibrate/recording (Keep, or a test of the route), in order. */
   posts: FakeCalibrationPost[];
   /** The answers to the next POSTs, first first, one with `held` sent once it settles; with none left, 200 and a SavedRecording at once. */

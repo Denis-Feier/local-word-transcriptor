@@ -735,8 +735,8 @@ async function net() {
     // session seconds: the connection that froze, and any the page opened after it by itself, up to the next kill. Its
     // alignment never mixes two clocks: after the 7-minute outage (NET-02) the page keeps the newest 5 minutes, so the
     // session clock runs some 2 minutes behind the loop there, and aligned on every line to the end of the run the
-    // 6-minute freeze lost about half its utterances to that clock (#100). Telling the person while it lasts needs a
-    // ping the page does not have yet: until D6 is decided, a freeze the page does not report is a known limit.
+    // 6-minute freeze lost about half its utterances to that clock (#100). The page tells the person while it lasts: the
+    // server's heartbeat stops (D6), and not saying so within 15 s is a failure.
     // A page that drops audio while frozen (D6: past its 5-minute backlog) makes the clock jump at `held`; the freeze is
     // then judged in two parts, each aligned on the lines on its own side of the jump, and the dropped audio not at all.
     const wrapped = (d: number) => ((((d + period / 2) % period) + period) % period) - period / 2;
@@ -780,9 +780,7 @@ async function net() {
     t.check('STRESS-NET-03', `(D6) the server frozen ${stops.length}× (it keeps the connection and answers nothing): the page says so within 15 s; after it, lines within 60 s, the frozen audio transcribed, nothing shown lost`,
       caughtUp && toldInTime,
       `${stops.map((f, k) => freezeWords(f, fj[k])).join('; ')}; `
-      + `frozen audio caught ${fc}/${fn} in all, ${fj.reduce((s, x) => s + x.wrong, 0)} wrong; ${frozenLost.length} shown line(s) missing from the .txt`
-      + (caughtUp && !toldInTime ? '; the page has no ping to notice a frozen server yet (D6, TESTING.md §14.6)' : ''),
-      { known: caughtUp && !toldInTime });
+      + `frozen audio caught ${fc}/${fn} in all, ${fj.reduce((s, x) => s + x.wrong, 0)} wrong; ${frozenLost.length} shown line(s) missing from the .txt`);
   } finally {
     if (frozen?.pid) await thaw(frozen.pid).catch(() => {}); // a frozen server cannot stop
     win.destroy();

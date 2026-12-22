@@ -173,6 +173,14 @@ export interface ProfileRefusedMessage {
   ref?: string;
 }
 
+/**
+ * Sent to every connection every 5 s (server.ts HEARTBEAT_MS), whatever else is going on: a page that hears nothing at
+ * all for a while knows the server has stopped answering although its connection is still open (D6, #101).
+ */
+export interface HeartbeatMessage {
+  type: 'heartbeat';
+}
+
 export type ServerMessage =
   | ModelsMessage
   | StatusMessage
@@ -189,7 +197,8 @@ export type ServerMessage =
   | MicSettingsMessage
   | MicModelsMessage
   | ProfileDoneMessage
-  | ProfileRefusedMessage;
+  | ProfileRefusedMessage
+  | HeartbeatMessage;
 
 // ---------- page → server ----------
 

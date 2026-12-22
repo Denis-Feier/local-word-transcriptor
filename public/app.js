@@ -42,6 +42,10 @@ const els = {
     privacy: $('privacy'),
 };
 const MAX_BACKLOG = 3000; // 100 ms chunks = the newest 5 minutes of audio kept while the server is unreachable
+// The server sends a heartbeat every 5 s (server.ts): this long without any message on an open connection, it is not
+// answering (its computer asleep, a hung process, a network that holds the socket; D6, #101). Two heartbeats missed and
+// room for a late one, and the page has said so within 15 s of the server's last word (STRESS-NET-03, UI-NET-03).
+const UNANSWERED_MS = 12000;
 const CHANNEL = 'transcriber-captions'; // main window -> caption windows (/?display), same browser
 const DISPLAY_ONLY = new URLSearchParams(location.search).has('display');
 /** /?calibrate: a speaker's calibration, the reading screens (web/calibrate.ts, #83) instead of the transcript. */
@@ -60,7 +64,15 @@ let models = [];
 let recording = false;
 let capture = null; // the open mics while recording (mics.ts)
 const backlog = createBacklog(MAX_BACKLOG);
+let newestKept = null; // the last chunk put in the backlog, until the backlog is sent
+const flushAfter = new WeakSet(); // Stop pressed while audio was kept: the flush goes after this chunk
 let lost = ''; // what an outage longer than the backlog cost, shown until the next Start
+// The connection is open but the server has said nothing for UNANSWERED_MS (D6): the audio is kept, as in an outage, and
+// sent on the same connection once it answers, so none of it is lost or said twice when a frozen server wakes up.
+let unanswered = false;
+// When the server last sent anything on this connection, by the wall clock (Date.now()): the page's performance.now()
+// is also its recording clock, which UI-LOOK-09 moves hours ahead.
+let heardAt = 0;
 // Where the transcript is, so a reconnect (server restarted, network dropped) carries it on (#10): the server's name for
 // it, and the audio sent per mic since the page opened (audio an outage dropped is not counted, as in the WAVs). A reload
 // starts again, as the page does.
@@ -115,28 +127,22 @@ function connect() {
     ws = new WebSocket(`ws://${location.host}/ws?mics`); // ?mics: audio frames start with the number of mics
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
+        heardAt = Date.now();
         generation++;
         profiles.connected();
         send({ type: 'options', saveAudio: els.saveAudio.checked, steadyLive: els.steadyLive.checked });
         if (resumeName || sentSamples)
             send({ type: 'resume', name: resumeName, samples: sentSamples });
-        // The audio kept meanwhile, each capture's after the list of its devices (the mics may have changed meanwhile).
-        const kept = backlog.take();
-        let listed = null;
-        for (const chunk of kept.chunks) {
-            const list = keptDevices.get(chunk) ?? listed;
-            if (list && list !== listed)
-                send({ type: 'devices', mics: (listed = list) });
-            sendAudio(chunk);
-        }
-        if (recording && captureDevices !== listed)
-            send({ type: 'devices', mics: captureDevices });
-        lost = lostNote(kept) || lost;
-        if (lost)
-            showError(lost);
+        sendKept();
     };
-    ws.onmessage = (e) => handle(JSON.parse(e.data));
+    ws.onmessage = (e) => {
+        heardAt = Date.now();
+        if (unanswered)
+            answered();
+        handle(JSON.parse(e.data));
+    };
     ws.onclose = () => {
+        unanswered = false; // closed: an outage now, which reconnects
         engine = { ...engine, state: 'error', message: recording ? 'Server unreachable; still recording, will catch up…' : 'Disconnected, retrying…' };
         for (const key of [...live])
             removeLine(key);
@@ -145,6 +151,41 @@ function connect() {
         setTimeout(connect, 1500);
     };
 }
+/**
+ * The audio kept while the server could not be reached or did not answer, each capture's after the list of its devices
+ * (the mics may have changed meanwhile), and a Stop pressed meanwhile after the audio recorded before it.
+ */
+function sendKept() {
+    const kept = backlog.take();
+    newestKept = null;
+    let listed = null;
+    for (const chunk of kept.chunks) {
+        const list = keptDevices.get(chunk) ?? listed;
+        if (list && list !== listed)
+            send({ type: 'devices', mics: (listed = list) });
+        sendAudio(chunk);
+        if (flushAfter.has(chunk))
+            send({ type: 'flush' });
+    }
+    if (recording && captureDevices !== listed)
+        send({ type: 'devices', mics: captureDevices });
+    lost = lostNote(kept) || lost;
+    if (lost)
+        showError(lost);
+}
+/** Nothing from the server for UNANSWERED_MS on an open connection (D6): say so, and keep the audio until it answers. */
+function checkAnswering() {
+    if (unanswered || ws?.readyState !== WebSocket.OPEN || Date.now() - heardAt < UNANSWERED_MS)
+        return;
+    unanswered = true;
+    render();
+}
+/** The server answers again: what was kept meanwhile goes now, on the same connection. */
+function answered() {
+    unanswered = false;
+    sendKept();
+    render();
+}
 /** One chunk: Uint32 number of mics, then each mic's samples. */
 function sendAudio(buffer) {
     ws.send(buffer); // called while connected
@@ -152,6 +193,8 @@ function sendAudio(buffer) {
     sentSamples += (buffer.byteLength - 4) / 4 / count;
 }
 function send(msg) {
+    if (unanswered && msg.type === 'devices')
+        return; // the kept audio carries its devices (sendKept)
     if (ws?.readyState === WebSocket.OPEN)
         ws.send(JSON.stringify(msg));
 }
@@ -235,6 +278,8 @@ function handle(msg) {
             if (msg.saveAudio !== undefined)
                 els.saveAudio.checked = msg.saveAudio;
             break;
+        case 'heartbeat':
+            break; // only to be heard: any message counts (connect, checkAnswering)
     }
 }
 // ---------- microphones ----------
@@ -509,15 +554,16 @@ async function openMics() {
 /** One chunk of the mics' audio: to the meters and to the server, or kept while the server cannot be reached. */
 function heard(buffer) {
     showLevels(buffer);
-    if (ws?.readyState === WebSocket.OPEN)
-        sendAudio(buffer);
-    else {
-        keptDevices.set(buffer, captureDevices);
-        backlog.push(buffer);
-        if (backlog.dropped === 1) {
+    checkAnswering(); // every 100 ms while recording, also where a hidden tab's timers are slowed down
+    if (ws?.readyState === WebSocket.OPEN && !unanswered)
+        return sendAudio(buffer);
+    keptDevices.set(buffer, captureDevices);
+    backlog.push(buffer);
+    newestKept = buffer;
+    if (backlog.dropped === 1) {
+        if (!unanswered)
             engine = { ...engine, message: 'Server unreachable; still recording, keeping the last 5 minutes…' };
-            render();
-        }
+        render();
     }
 }
 const isBluetooth = (mic) => /bluetooth|airpods/i.test(picks[mic]?.label ?? '');
@@ -601,7 +647,12 @@ function stop() {
     window.clearInterval(clockTimer);
     delete els.toggle.dataset.clock;
     closeCapture();
-    send({ type: 'flush' }); // finalise whatever was being said
+    // Finalise whatever was being said: after the audio still kept, if any, or the server would end the speech before
+    // it and leave the last of that audio waiting for the next Start.
+    if (newestKept)
+        flushAfter.add(newestKept);
+    else
+        send({ type: 'flush' });
     keepAwake(Boolean(speaker)); // the speaker plays on
     speaking.clear();
     renderLevels();
@@ -936,18 +987,24 @@ function chooseModel() {
 // ---------- UI state ----------
 function render() {
     const downloading = models.find((m) => m.progress !== null);
+    const usable = !unanswered && (engine.state === 'ready' || engine.state === 'loading');
     let text = engine.message;
     if (engine.state === 'ready') {
         // Where it runs: the GPU first, the CPU only when the GPU failed (hover for the device and the reason).
         const where = /^GPU/.test(engine.device ?? '') ? 'GPU' : engine.device === 'CPU' ? 'CPU' : '';
         text = `${models.find((m) => m.id === engine.model)?.label ?? engine.model} · ready${where ? ` on ${where}` : ''}`;
     }
-    els.status.title = engine.state === 'ready' && engine.device
+    els.status.title = !unanswered && engine.state === 'ready' && engine.device
         ? `Runs on ${engine.device}${engine.fallback ? `. The GPU could not run it: ${engine.fallback.split('\n')[0]}` : ''}`
         : '';
     if (downloading && engine.state !== 'loading')
         text = `Downloading ${downloading.label}… ${Math.floor(downloading.progress * 100)}%`;
-    els.status.dataset.state = downloading ? 'loading' : engine.state;
+    // Open but unanswered (D6): the server's last status no longer holds.
+    if (unanswered) {
+        text = !recording ? 'Server not answering…'
+            : backlog.dropped ? 'Server not answering; still recording, keeping the last 5 minutes…' : 'Server not answering; still recording…';
+    }
+    els.status.dataset.state = unanswered ? 'error' : downloading ? 'loading' : engine.state;
     els.statusText.textContent = text;
     const signature = JSON.stringify([engine.model, models.map(modelOptionLabel)]);
     if (signature !== modelSignature) {
@@ -985,7 +1042,6 @@ function render() {
                 ? `Every mic sends its speech to the internet (${away}) for transcription.`
                 : `${listMics(cloudMics)} ${cloudMics.length > 1 ? 'send their' : 'sends its'} speech to the internet (${away}) for transcription. The other mics stay on this computer.`;
     els.privacy.classList.toggle('cloud', cloudMics.length > 0);
-    const usable = engine.state === 'ready' || engine.state === 'loading';
     els.toggle.disabled = !recording && !usable;
     els.toggle.classList.toggle('recording', recording);
     els.toggleText.textContent = recording ? 'Stop' : 'Start';
@@ -1115,6 +1171,7 @@ function initMain() {
     renderSpeakerField();
     refreshDevices();
     connect();
+    window.setInterval(checkAnswering, 1000); // also while not recording
 }
 /** /?display: captions only, fed by the main window through a BroadcastChannel. Drag it to the projector. */
 function initDisplay() {

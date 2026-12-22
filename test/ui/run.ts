@@ -649,8 +649,51 @@ app.whenReady().then(async () => {
       String(order) === 'list 3,3 mics,list 4,4 mics' && count(3) >= 3 && count(4) >= 5 && mismatched(onNext) === 0
         && String(nextLists[0]) === String(nowThree) && String(nextLists[1]?.slice(0, 3)) === String(nowThree) && new Set(nextLists[1]).size === 4,
       `sent on the new connection: ${order.join(', ') || 'no audio'} (${count(3)} chunks of three mics, ${count(4)} of four); lists ${nextLists.map((l) => `[${l.join(', ')}]`).join(' → ') || 'none'}; ${mismatched(onNext)} chunks with another number of mics than their list`);
-    await js(`document.getElementById('toggle').click()`, tw);
-    await until(async () => (await button()).word === 'Start', 5000);
+
+    // The server stops answering but keeps its connection open (D6, #101): the stand-in sends no more heartbeats, as a
+    // server whose computer sleeps or whose process hangs. The page must say so and keep its audio instead of sending
+    // it into a connection nobody reads; Stop is pressed while it waits; when the server answers again, everything kept
+    // goes on the same connection, in order, and then the flush (sent at once, it would end the speech before that audio).
+    const serverNote = () => js(`({ state: document.getElementById('status').dataset.state, text: document.getElementById('statusText').textContent, start: document.getElementById('toggle').disabled })`, tw);
+    const quietFrom = Date.now();
+    const heardFrom = shelf.sequence.length;
+    const outFrom = (await sentOut()).length;
+    shelf.quiet(true);
+    await until(async () => /not answering/.test((await serverNote()).text), 17000);
+    const noticed = (Date.now() - quietFrom) / 1000;
+    const notice = await serverNote();
+    const noticeAt = await js('performance.now()', tw);
+    await sleep(1500); // a second and a half recorded while the server does not answer
+    await js(`document.getElementById('toggle').click()`, tw); // Stop
+    const stoppedAt = Date.now();
+    await sleep(300);
+    const waiting = await serverNote();
+    const quietOut = (await sentOut()).slice(outFrom);
+    const sentWhileQuiet = quietOut.filter((x) => x.at > noticeAt + 150).length; // a chunk in flight at the notice is fine
+    shelf.quiet(false);
+    shelf.send({ type: 'heartbeat' }); // it answers again
+    await sleep(800);
+    const answeredNow = await serverNote();
+    const heard = shelf.sequence.slice(heardFrom);
+    const chunks = heard.filter((x) => x === 'audio').length;
+    const expected = Math.round((stoppedAt - quietFrom) / 100); // ten chunks a second, from the quiet to Stop
+    const flushes = heard.flatMap((x, i) => (x === 'flush' ? [i] : []));
+    const runs = (list: string[]) => { // "audio ×12, devices, audio ×20, flush"
+      const out: [string, number][] = [];
+      for (const x of list) {
+        const last = out.at(-1);
+        if (last?.[0] === x) last[1]++;
+        else out.push([x, 1]);
+      }
+      return out.map(([x, n]) => (n > 1 ? `${x} ×${n}` : x)).join(', ');
+    };
+    t.check('UI-NET-03', 'the server stops answering but keeps the connection open (no heartbeat): within 15 s the page says "Server not answering; still recording…" and sends no audio; once the server answers, the audio kept is sent on the same connection, none lost, and the notice is gone',
+      noticed <= 15 && notice.text === 'Server not answering; still recording…' && notice.state === 'error' && sentWhileQuiet === 0
+        && chunks >= expected * 0.9 && chunks <= expected + 5 && answeredNow.state === 'ready' && !/not answering/.test(answeredNow.text) && (await sentOut()).slice(outFrom).every((x) => x.ws === quietOut[0]?.ws),
+      `said so after ${noticed.toFixed(1)} s: ${notice.state}, ${JSON.stringify(notice.text)}; ${sentWhileQuiet} message(s) or chunk(s) sent after it; the server got ${chunks} chunks of the ${expected} recorded from the quiet to Stop; then ${answeredNow.state}, ${JSON.stringify(answeredNow.text)}`);
+    t.check('UI-NET-04', 'Stop pressed while the server does not answer: Start waits (disabled, "Server not answering…"), and once the server answers the flush comes once, after the last of the audio kept',
+      waiting.text === 'Server not answering…' && waiting.start && flushes.length === 1 && flushes[0] > heard.lastIndexOf('audio') && !quietOut.some((x) => x.msg?.type === 'flush' && x.at < noticeAt + 1800),
+      `while waiting: ${JSON.stringify(waiting.text)}, Start ${waiting.start ? 'disabled' : 'enabled'}; what the server got after the quiet: ${runs(heard)}`);
 
     // A warning while Settings is open: the sheet covers the transcript and the warnings over it, so Settings shows them
     // too, in its head. A mic is unplugged while it records, then the server says it is behind.

@@ -395,6 +395,13 @@ const restartDir = fs.mkdtempSync(path.join(path.dirname(prof.dir), 'prof-restar
 try {
   const a = await connect(prof);
   const b = await connect(prof);
+  // The heartbeat (D6, #101), heard on both connections while the checks below run: the seconds after connecting.
+  const beatFrom = Date.now();
+  const beats = [a, b].map((x) => {
+    const at: number[] = [];
+    x.ws.on('message', (d) => JSON.parse(d.toString()).type === 'heartbeat' && at.push((Date.now() - beatFrom) / 1000));
+    return at;
+  });
   await sleep(300);
   const first = a.last('micSettings');
   const max = a.last('mics')?.max;
@@ -509,6 +516,11 @@ try {
     `${steps.join('; ')}; settings file ${followed}; another page's [7,8] → ${otherPage}`);
   for (const id of [ids[0], ids[2]]) a.json({ type: 'deleteProfile', id });
   await sleep(300);
+  await sleep(beatFrom + 11000 - Date.now()); // two heartbeats at least
+  const gaps = beats.map((at) => at.slice(1).map((sec, i) => sec - at[i]));
+  profCheck('PROT-WS-08', 'every connection gets a heartbeat every 5 s, whatever else goes on, so a page notices a server that stops answering but keeps the connection open (D6)',
+    beats.every((at) => at.length >= 2 && at[0] <= 5.5) && gaps.flat().every((gap) => gap >= 4.5 && gap <= 5.5),
+    beats.map((at, k) => `connection ${k + 1}: ${at.map((sec) => `${sec.toFixed(1)} s`).join(', ') || 'none'}`).join('; '));
   await a.close();
   await b.close();
 
@@ -525,7 +537,7 @@ try {
     await again.stop();
   }
 } catch (err: any) {
-  for (const id of ['PROT-PROF-01', 'PROT-PROF-02', 'PROT-PROF-03', 'PROT-PROF-04', 'PROT-PROF-05', 'PROT-PROF-06', 'PROT-PROF-07'].filter((id) => !profRan.has(id))) t.check(id, 'the per-mic settings\' checks ran', false, err.stack);
+  for (const id of ['PROT-PROF-01', 'PROT-PROF-02', 'PROT-PROF-03', 'PROT-PROF-04', 'PROT-PROF-05', 'PROT-PROF-06', 'PROT-PROF-07', 'PROT-WS-08'].filter((id) => !profRan.has(id))) t.check(id, 'the per-mic settings\' checks ran', false, err.stack);
 } finally {
   await prof.stop();
   fs.rmSync(restartDir, { recursive: true, force: true });
@@ -679,7 +691,7 @@ try {
   const n = c.msgs.length;
   c.json({ type: 'tuning', values: {} });
   await sleep(400);
-  t.check('PROT-ERR-01', 'broken frames and bad JSON neither crash the server nor close the connection', c.ws.readyState === WebSocket.OPEN && c.msgs.length > n);
+  t.check('PROT-ERR-01', 'broken frames and bad JSON neither crash the server nor close the connection', c.ws.readyState === WebSocket.OPEN && c.msgs.slice(n).some((m) => m.type === 'tuning')); // not a heartbeat
   await c.close();
   const mono = await connect(server, { mono: true });
   await mono.audio([A], 8);

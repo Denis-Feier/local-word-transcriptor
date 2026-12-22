@@ -642,6 +642,12 @@ wss.on('connection', (ws, req) => {
   });
 });
 
+// A heartbeat to every page (D6, #101): a server that stops answering but keeps its connections open (its computer
+// asleep, a hung process, a network that holds the socket) sends nothing at all, which the page notices (web/app.ts
+// SILENT_MS) and says so, keeping its audio until the server answers again.
+const HEARTBEAT_MS = 5000;
+setInterval(() => broadcast({ type: 'heartbeat' }), HEARTBEAT_MS).unref();
+
 transcriber.on('state', () => {
   broadcast(statusMessage());
   broadcast(micModelsMessage());

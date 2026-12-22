@@ -491,7 +491,7 @@ as it can; otherwise it says the room's settings suit this person. With `--mixed
 - **Put the laptop in the middle** of the group, screen up. The built-in mics face the keyboard area.
 - **An external USB conference or boundary mic** helps the most for people at the far end of the table. Pick it under **Microphone**.
 - **Noise suppression** is off by default because the browser's filter can swallow quiet, distant voices. Turn it on if there is steady background noise (air conditioning, traffic).
-- The page keeps the screen awake while recording or playing on a speaker. If the server restarts mid-meeting, the page keeps recording and sends the buffered audio once it reconnects, into the same transcript file. It keeps the newest 5 minutes: after a longer outage the oldest audio is dropped, and the page says how much was lost.
+- The page keeps the screen awake while recording or playing on a speaker. If the server restarts mid-meeting, the page keeps recording and sends the buffered audio once it reconnects, into the same transcript file. It keeps the newest 5 minutes: after a longer outage the oldest audio is dropped, and the page says how much was lost. If the server stops answering but its connection stays open (the computer running it goes to sleep, or the process hangs), the page notices within 15 s, says "Server not answering; still recording…" and keeps the audio the same way, sending it once the server answers again.
 - Overlapping speech (two people at once) is transcribed as one mixed sentence. Turn-taking works best, or give
   each speaker their own mic (see *Two microphones*).
 
