@@ -516,13 +516,23 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
   const wss = new WebSocketServer({ server, path: '/ws' });
   const pages: import('ws').WebSocket[] = []; // every connection, oldest first
   const received: object[] = []; // every JSON message a page sent, in order (the profiles checks of test/ui/run.ts)
+  const sequence: string[] = []; // what the pages sent, in order: 'audio' for each chunk, else the message's type
+  // A heartbeat every 5 s, as server.ts sends (D6): without it the page would take the stand-in for a frozen server.
+  let quiet = false;
+  const heartbeat = setInterval(() => {
+    if (quiet) return;
+    for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'heartbeat' }));
+  }, 5000);
+  heartbeat.unref();
   wss.on('connection', (ws) => {
     pages.push(ws);
     connections++;
     ws.on('message', (data, binary) => {
-      if (binary) return;
+      if (binary) return void sequence.push('audio');
       try {
-        received.push(JSON.parse(data.toString()));
+        const msg = JSON.parse(data.toString());
+        received.push(msg);
+        sequence.push(String(msg?.type));
       } catch {}
     });
     const send = (msg: object) => ws.send(JSON.stringify(msg));
@@ -540,7 +550,11 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     drop: () => {
       for (const ws of wss.clients) ws.terminate();
     },
+    quiet: (on) => {
+      quiet = on;
+    },
     received,
+    sequence,
     posts,
     answers,
     scriptDelays,
@@ -551,6 +565,7 @@ export async function fakeServer({ greet = [], calibrationMaxSec = MAX_SECONDS }
     profileAnswers,
     saves,
     close: () => new Promise((resolve) => {
+      clearInterval(heartbeat);
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       server.closeAllConnections(); // the page's keep-alive connections; close() alone waits for them
