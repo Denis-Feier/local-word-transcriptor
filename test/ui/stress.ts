@@ -13,7 +13,7 @@ import { MODELS, isInstalled, isAvailable } from '../../lib/models.ts';
 import { TUNING, tuningFrom } from '../../lib/tuning.ts';
 import { ROOT, SR, coolDown, cooledWords, fakeServer, freePort, outOfPlace, saveWav, scratch, serverMemory, settledMemory, silence, sleep, startServer, suite, thermalPressure } from '../helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, freeze, openFiles, thaw } from '../system.ts';
-import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, overlapAcross, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, table, voices, windowOffsets } from '../meeting.ts';
+import { SCRIPTS, Room, backlogCaught, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, overlapAcross, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, table, voices, windowOffsets } from '../meeting.ts';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -696,16 +696,18 @@ async function net() {
     // (0.1 s a chunk). Counted from the connection's own start here, as the meeting's loop is matched per connection.
     const since = (k) => conns.slice(0, k).reduce((sum, c) => sum + c.sent.length * 0.1, 0);
     const own = (k) => (conns[k]?.finals ?? []).map((f) => ({ mic: f.mic, start: f.start - since(k), end: f.end - since(k), text: f.text }));
+    // Where connection k's clock jumps, in its own seconds: a freeze on it that dropped audio (D6, past the page's
+    // 5-minute backlog) goes on at `held` with audio that much later in the meeting. The 6-minute freeze at 47 min lies
+    // on the connection opened after the kill at 40 min, so that kill's backlog is aligned on the lines before the jump
+    // (aligned on all of them it caught 45/76 on 2026-12-22, `f4fce81`, and 76/76 so), and the 7-minute outage's drop on
+    // the lines after it.
+    const JUMP = 2; // s of audio short of the wall clock that count as dropped (the clocks part by less than 0.1 s in 6 min)
+    const jumps = (k) => stops.filter((f) => f.conn === k && f.dropped > JUMP && f.held > f.from).map((f) => f.held - since(k));
     // The buffered audio: what the page recorded while the server was down is transcribed on the next connection.
     const buffered = (o) => {
       const c = conns[o.conn];
-      const lines = own(o.conn);
-      const offsets = [0, 1].map((mic) => loopOffset(m, lines, mic, period));
-      if (offsets.some((x) => x === null)) return { caught: 0, n: 1, offsets };
-      const window = Math.min(o.outage, 300);
-      const j = judge(loopTruth(m, offsets, window, period), lines.filter((l) => l.start < window + 5), { groups: [{ name: 'backlog', start: 0.5, end: window - 0.5 }] });
-      const g = j.groups[0];
-      return { caught: g.solo.caught + g.overlapped.caught, n: g.solo.n + g.overlapped.n, offsets, burst: c.sent.filter((w) => w - c.sent[0] < 2000).length };
+      const x = backlogCaught(m, own(o.conn), Math.min(o.outage, 300), period, Math.min(Infinity, ...jumps(o.conn)));
+      return { ...x, burst: c.sent.filter((w) => w - c.sent[0] < 2000).length };
     };
     const regular = outages.filter((o) => o.outage <= 300);
     const b = regular.map(buffered);
@@ -734,7 +736,7 @@ async function net() {
     if (long) {
       const x = buffered(long);
       const before = conns[long.conn - 1];
-      const prevLines = own(long.conn - 1);
+      const prevLines = own(long.conn - 1).filter((l) => l.start >= Math.max(-Infinity, ...jumps(long.conn - 1)));
       const prevOffset = loopOffset(m, prevLines, 0, period);
       const dropAt = ((before.sent.length * 0.1 + prevOffset) % period + period) % period;
       const keptFrom = x.offsets[0] === null ? NaN : (((x.offsets[0] - dropAt) % period) + period) % period;
@@ -753,7 +755,6 @@ async function net() {
     // A page that drops audio while frozen (D6: past its 5-minute backlog) makes the clock jump at `held`; the freeze is
     // then judged in two parts, each aligned on the lines on its own side of the jump, and the dropped audio not at all.
     const wrapped = (d: number) => ((((d + period / 2) % period) + period) % period) - period / 2;
-    const JUMP = 2; // s of audio short of the wall clock that count as dropped (the clocks part by less than 0.1 s in 6 min)
     const judgePart = (lines, start: number, end: number) => {
       const offsets = [0, 1].map((mic) => loopOffset(m, lines, mic, period));
       // The frozen audio's own lines aligned alone, against the whole: a clock that jumped while frozen shows here. Not
