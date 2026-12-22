@@ -903,6 +903,16 @@ export function finishedAfterDrop(txt: string[], finals: { mic: number, start: n
 /** 10-minute windows (or `sec`) over a session of `length` seconds. */
 export const windows = (length, sec = 600) => Array.from({ length: Math.ceil(length / sec) }, (_, i) => ({ name: `${fmt(i * sec)}–${fmt(Math.min(length, (i + 1) * sec))}`, start: i * sec, end: (i + 1) * sec }));
 
+/**
+ * The soak's parts (STRESS-SOAK-02, -03, -09): its 10-minute windows while the page was on screen, then the part with
+ * the window hidden as one. The last window on screen ends where the window was hidden: it ran on to its full 10
+ * minutes before, so up to 10 minutes of the hidden part were judged as on screen too (#103: "1:30:00–1:30:36" held
+ * the lines of 5400–6000 s, 53 of its 59 after 5436 s).
+ */
+export const soakParts = (length: number, hidden: { from: number, to: number } | null = null) => (hidden
+  ? [...windows(hidden.from).map((w) => ({ ...w, end: Math.min(w.end, hidden.from) })), { name: 'hidden', start: hidden.from, end: hidden.to }]
+  : windows(length));
+
 export function fmt(sec) {
   const s = Math.max(0, Math.round(sec));
   return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;

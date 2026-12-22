@@ -51,7 +51,7 @@ import { createBacklog, lostNote } from '../web/backlog.ts';
 import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
-import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, truth, windowOffsets, windows } from './meeting.ts';
+import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
@@ -3909,6 +3909,20 @@ if (!silero) {
       && md.includes('**7.8 s** · mic 1') && md.includes('sentence with no line') && (md.match(/said by person 2/g) ?? []).length >= 4,
     `first 10 min: ${a.n} lines, ${a.slow.length} listed, p95 ${a.p95.toFixed(2)} s: ${a.slow.map((l) => `${l.delay.toFixed(2)} s (mic ${l.mic + 1}, over ${l.waited.length} line(s), ${l.said.length} sentence(s) said)`).join('; ')}; `
       + `next 10 min: ${b.n} lines, ${b.slow.length} listed (${b.slow.map((l) => l.delay.toFixed(1)).join(', ')}), p95 ${b.p95.toFixed(1)} s`);
+}
+
+{
+  // The soak's parts (#103): its window hidden at 90.6 min of a 120.9-minute soak. The last window on screen ends there
+  // (it ran on to 100 min, so a line at 5537 s, hidden, was judged as on screen too); without hiding, the windows as before.
+  const parts = soakParts(7254, { from: 5436, to: 7248 });
+  const shown = parts.filter((g) => g.name !== 'hidden');
+  const at = (sec: number) => parts.filter((g) => sec >= g.start && sec < g.end).map((g) => g.name);
+  const plain = soakParts(7254);
+  t.check('UNIT-LOOP-03', 'the soak\'s parts: the last 10-minute window on screen ends where the window was hidden, so no part of the hidden time is judged as on screen; without hiding, the 10-minute windows as before',
+    shown.length === 10 && shown.at(-1)?.start === 5400 && shown.at(-1)?.end === 5436 && parts.at(-1)?.name === 'hidden'
+      && parts.every((g, i) => i === 0 || g.start === parts[i - 1].end) && at(5537).join() === 'hidden' && at(5420).length === 1
+      && JSON.stringify(plain) === JSON.stringify(windows(7254)),
+    `${parts.map((g) => `${g.name} ${g.start}–${g.end} s`).join(', ')}; 5537 s in ${at(5537).join(', ')}`);
 }
 
 {

@@ -13,7 +13,7 @@ import { MODELS, isInstalled, isAvailable } from '../../lib/models.ts';
 import { TUNING, tuningFrom } from '../../lib/tuning.ts';
 import { ROOT, SR, coolDown, cooledWords, fakeServer, freePort, outOfPlace, saveWav, scratch, serverMemory, settledMemory, silence, sleep, startServer, suite, thermalPressure } from '../helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, freeze, openFiles, thaw } from '../system.ts';
-import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, serverMemoryOk, slowOverlapping, slowOverlappingMd, table, voices, windowOffsets, windows } from '../meeting.ts';
+import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, table, voices, windowOffsets } from '../meeting.ts';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -482,7 +482,7 @@ async function soak() {
     const empty = conn.empty.map((f) => ({ mic: f.mic, start: f.start, end: f.end, text: '', ms: f.ms, arrival: f.arrival, delay: delayOf(f), empty: true }));
     // The 10-minute windows while the page was on screen (SOAK-02, 03), then the hidden part as one (SOAK-09).
     const wasHidden = !Number.isNaN(hidden.from) && hidden.states.length > 0 && hidden.states.every((x) => x === 'hidden');
-    const j = judge(truthItems, seen, { groups: wasHidden ? [...windows(hidden.from), { name: 'hidden', start: hidden.from, end: hidden.to }] : windows(length) });
+    const j = judge(truthItems, seen, { groups: soakParts(length, wasHidden ? hidden : null) });
     // A line said over someone else's speech waits for the other mic's sentence (decision #6), so it is held to a
     // looser limit; solo lines, most of a meeting where people take turns, must come within 2 s.
     const inWindow = (g) => (l) => (l.start + l.end) / 2 >= g.start && (l.start + l.end) / 2 < g.end;
