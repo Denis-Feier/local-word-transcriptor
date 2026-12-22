@@ -7,7 +7,7 @@
  * allocator was asked to give its free pages back (malloc_zone_pressure_relief on macOS, malloc_trim on Linux).
  *
  *   node --expose-gc test/switch-memory.ts [--base parakeet-ro-110m] [--models parakeet-redux,qwen3-asr-0.6b]
- *        [--cycles 4] [--sentences 6] [--vmmap dir]
+ *        [--cycles 4] [--sentences 6] [--vmmap dir] [--json]
  *
  * Reads the models folder only; writes nothing but the --vmmap files (macOS: `vmmap -summary` at the key points).
  */
@@ -32,6 +32,7 @@ const MODELS = arg('models', 'parakeet-redux,qwen3-asr-0.6b').split(',').filter(
 const CYCLES = Number(arg('cycles', '4'));
 const SENTENCES = Number(arg('sentences', '6'));
 const VMMAP = arg('vmmap', '');
+const JSON_OUT = process.argv.includes('--json'); // a last line `switch-memory-json {...}` for STRESS-ENG-04
 const MB = 1024 * 1024;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -154,10 +155,13 @@ for (const id of MODELS) {
   }
 }
 await transcriber.shutdown();
+await sleep(1000);
+await measure('shut down');
 
 const start = rows[0] as Row;
 console.log('\nsummary (MB above the start, after GC, on the base model):');
 for (const r of rows.filter((x) => x.step.includes('after GC') || x.step.includes('relief'))) {
   console.log(`  ${r.step.padEnd(44)} rss ${r.rss - start.rss >= 0 ? '+' : ''}${r.rss - start.rss}  footprint ${r.footprint === null || start.footprint === null ? '-' : `${r.footprint - start.footprint >= 0 ? '+' : ''}${r.footprint - start.footprint}`}  model processes ${r.models} (${r.children} MB)`);
 }
+if (JSON_OUT) console.log(`switch-memory-json ${JSON.stringify({ platform: process.platform, base: BASE, models: MODELS, cycles: CYCLES, rows })}`);
 process.exit(0);

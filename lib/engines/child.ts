@@ -111,7 +111,7 @@ export class ChildEngine implements Engine {
     if (!waiting) return;
     this.#waiting.delete(answer.id);
     if (answer.ok) waiting.resolve(answer);
-    else waiting.reject(Object.assign(new Error(answer.error.message), { name: answer.error.name }));
+    else waiting.reject(Object.assign(new Error(answer.error.message), answer.error.name ? { name: answer.error.name } : {}));
   }
 
   /** The process ended or could not start: a crash once loaded is reported first, then what waited for it fails. */
