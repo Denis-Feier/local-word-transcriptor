@@ -581,8 +581,18 @@ async function net() {
   const plan = short ? [[2, 5], [4, 30]] : [[10, 5], [25, 60], [40, 240], [58, 420]];
   // [minute, seconds frozen] (NET-03, D6): the server stops answering and keeps its connection open, as a server whose
   // computer sleeps, a process that hangs, or a network that holds the socket: SIGSTOP, then SIGCONT.
-  const freezes = short ? [[5, 20]] : [[17, 20], [32, 120], [47, 360]];
+  const freezes = short ? [[5, 20]] : [[13, 20], [32, 120], [47, 360]];
   const end = short ? 7 : 72;
+  // Each freeze lies where people talk, from its start to a minute after its thaw: the page plays the meeting in a loop
+  // from Start, so a minute of the run is that minute of the loop, within a few seconds. Frozen in the break (the 20 s
+  // at 17 min until #100), the frozen audio held no words and the first line after the thaw waited 2 min 43 s for the
+  // next pass, while the check waits 60 s.
+  const blockAt = (sec: number) => m.blocks.find((b) => b.start <= sec % period && sec % period < b.end)?.name ?? 'end of the loop';
+  for (const [minute, sec] of freezes) {
+    for (let s = minute * 60; s <= minute * 60 + sec + 60; s += 5) {
+      if (['break', 'end of the loop'].includes(blockAt(s))) throw new Error(`the freeze at ${minute} min for ${sec} s reaches the meeting's ${blockAt(s)} at ${p(s / 60, 1)} min: move it where people talk`);
+    }
+  }
   const events = [...plan.map(([minute, sec]) => ({ minute, sec, frozen: false })), ...freezes.map(([minute, sec]) => ({ minute, sec, frozen: true }))].sort((a, b) => a.minute - b.minute);
   let server = await startServer({ model: MODEL, env });
   const servers = [server];
@@ -597,7 +607,7 @@ async function net() {
     await click(win, 'toggle');
     const start = Date.now();
     const outages: any[] = []; // { minute, outage, shown, reconnect, conn, told }
-    const stops: any[] = []; // the freezes: { minute, sec, shown, conn, from, to, told, toldText, firstLine, pageMb }
+    const stops: any[] = []; // the freezes: { minute, sec, shown, conn, from, held, to, dropped, told, toldText, firstLine, pageMb }
     for (const { minute, sec, frozen: stop } of events) {
       await sleep(start + minute * 60000 - Date.now());
       const shown = await finalTexts(win);
@@ -605,6 +615,7 @@ async function net() {
         const conn = sockets().length - 1;
         const base = await told(win);
         const from = await sentSec(win);
+        const tFrom = Date.now();
         const pageMb = [processMb(win)];
         await freeze(server.pid as number);
         frozen = server;
@@ -618,7 +629,9 @@ async function net() {
           if (now.state !== 'ready' || (now.error && now.error !== base.error)) [noticed, words] = [(Date.now() - t0) / 1000, `${now.error} ${now.text}`.trim()];
         }
         pageMb.push(processMb(win));
-        const to = await sentSec(win);
+        // What the page had handed its socket by the thaw: all it recorded, or (D6) what it sent before it noticed the
+        // freeze and kept the rest in its backlog, for the first message after the thaw.
+        const held = await sentSec(win);
         const linesSince = () => sockets().slice(conn).reduce((sum, c) => sum + c.finals.length, 0); // a ping could reconnect
         const lines0 = linesSince();
         await thaw(server.pid as number);
@@ -628,8 +641,13 @@ async function net() {
         const firstLine = came ? (Date.now() - t1) / 1000 : Infinity;
         await sleep(30000);
         pageMb.push(processMb(win));
-        stops.push({ minute, sec, shown, conn, from, to, told: noticed, toldText: words, firstLine, pageMb, reconnected: sockets().length - 1 > conn });
-        console.log(`net: frozen at ${minute} min for ${sec} s; the page said so ${noticed === Infinity ? 'never' : `after ${p(noticed, 0)} s`}; a new line ${p(firstLine, 1)} s after the thaw`);
+        // The session second of the thaw: all the page has sent by now, its backlog included, less what it recorded since.
+        // Short of the wall clock by what the page dropped while frozen: a freeze longer than its 5-minute backlog keeps
+        // the newest 5 minutes (D3), and the dropped audio is not in the session clock, which jumps at `held` (D6).
+        const to = (await sentSec(win)) - (Date.now() - t1) / 1000;
+        const dropped = (t1 - tFrom) / 1000 - (to - from);
+        stops.push({ minute, sec, shown, conn, from, held, to, dropped, told: noticed, toldText: words, firstLine, pageMb, reconnected: sockets().length - 1 > conn });
+        console.log(`net: frozen at ${minute} min (the meeting's ${blockAt(minute * 60)}) for ${sec} s; the page said so ${noticed === Infinity ? 'never' : `after ${p(noticed, 0)} s`}; a new line ${p(firstLine, 1)} s after the thaw`);
         continue;
       }
       const outage = sec;
@@ -649,6 +667,15 @@ async function net() {
     await click(win, 'toggle');
     await sleep(8000);
     const conns = sockets();
+    // The lines each connection got and what happened when, next to the reports (the scratch folder goes): enough to
+    // judge the run again. Times in ms since Start; a line's start and end in session seconds.
+    const sinceStart = (wall: number | undefined) => (wall === undefined ? null : wall - start);
+    fs.writeFileSync(path.join(OUT, 'net.json'), JSON.stringify({
+      period,
+      outages: outages.map((o) => ({ ...o, shown: o.shown.length })),
+      freezes: stops.map((f) => ({ ...f, shown: f.shown.length })),
+      connections: conns.map((c) => ({ chunks: c.sent.length, first: sinceStart(c.sent[0]), last: sinceStart(c.sent.at(-1)), finals: c.finals.map((x) => ({ mic: x.mic, start: x.start, end: x.end, text: x.text, arrival: sinceStart(x.arrival) })) })),
+    }));
     const txt = fs.readdirSync(env.TRANSCRIPTS_DIR).filter((n) => n.endsWith('.txt')).sort().map((n) => fs.readFileSync(path.join(env.TRANSCRIPTS_DIR, n), 'utf8').split('\n').filter(Boolean));
     const saved = txt.flat();
     const lost = outages.flatMap((o) => o.shown.filter((text) => !saved.some((l) => l.endsWith(text))));
@@ -704,32 +731,64 @@ async function net() {
         `the page sent ${p((x.burst ?? 0) / 600, 1)} min of buffered audio, from ${p(keptFrom / 60, 1)} min after the drop (${newest ? 'the newest' : 'not the newest'} part); loss shown: ${shownLoss} (${JSON.stringify(long.told.trim().slice(0, 80))})`);
     } else t.skip('STRESS-NET-02', 'an outage longer than the page buffer', 'not in --short');
 
-    // NET-03 (D6): nothing is lost and the server catches up, judged on the connection that froze (session seconds,
-    // which carry on across connections). Telling the person while it lasts needs a ping the page does not have yet:
-    // until D6 is decided, a freeze the page does not report is a known limit, not a failure.
-    const judgeFreeze = (f) => {
-      const lines = conns.slice(f.conn).flatMap((c) => c.finals).map((x) => ({ mic: x.mic, start: x.start, end: x.end, text: x.text }));
+    // NET-03 (D6): nothing is lost and the server catches up. Each freeze is judged on its own stretch of the run, in
+    // session seconds: the connection that froze, and any the page opened after it by itself, up to the next kill. Its
+    // alignment never mixes two clocks: after the 7-minute outage (NET-02) the page keeps the newest 5 minutes, so the
+    // session clock runs some 2 minutes behind the loop there, and aligned on every line to the end of the run the
+    // 6-minute freeze lost about half its utterances to that clock (#100). Telling the person while it lasts needs a
+    // ping the page does not have yet: until D6 is decided, a freeze the page does not report is a known limit.
+    // A page that drops audio while frozen (D6: past its 5-minute backlog) makes the clock jump at `held`; the freeze is
+    // then judged in two parts, each aligned on the lines on its own side of the jump, and the dropped audio not at all.
+    const wrapped = (d: number) => ((((d + period / 2) % period) + period) % period) - period / 2;
+    const JUMP = 2; // s of audio short of the wall clock that count as dropped (the clocks part by less than 0.1 s in 6 min)
+    const judgePart = (lines, start: number, end: number) => {
       const offsets = [0, 1].map((mic) => loopOffset(m, lines, mic, period));
-      if (offsets.some((x) => x === null)) return { caught: 0, n: 1, wrong: 0 };
-      const j = judge(loopTruth(m, offsets, f.to + 30, period), lines.filter((l) => l.start < f.to + 30), { groups: [{ name: 'frozen', start: f.from + 0.5, end: f.to - 0.5 }] });
+      // The frozen audio's own lines aligned alone, against the whole: a clock that jumped while frozen shows here. Not
+      // on fewer than 5 lines of a mic, where a sentence the meeting says twice can win the vote.
+      const frozenLines = lines.filter((l) => l.start >= start && l.start < end);
+      const shift = offsets.map((o, mic) => {
+        if (frozenLines.filter((l) => l.mic === mic && contentWords(l.text) >= 4).length < 5) return null;
+        const own = loopOffset(m, frozenLines, mic, period);
+        return o === null || own === null ? null : wrapped(own - o);
+      });
+      const base = { lines: lines.length, offsets, shift };
+      if (offsets.some((x) => x === null)) return { ...base, caught: 0, n: 1, wrong: 0 };
+      const j = judge(loopTruth(m, offsets, end + 30, period), lines.filter((l) => l.start < end + 30), { groups: [{ name: 'frozen', start: start + 0.5, end: end - 0.5 }] });
       const g = j.groups[0];
-      return { caught: g.solo.caught + g.overlapped.caught, n: g.solo.n + g.overlapped.n, wrong: g.wrong };
+      return { ...base, caught: g.solo.caught + g.overlapped.caught, n: g.solo.n + g.overlapped.n, wrong: g.wrong };
+    };
+    const judgeFreeze = (f) => {
+      const next = outages.find((o) => o.minute > f.minute);
+      const lines = conns.slice(f.conn, next ? next.conn : conns.length).flatMap((c) => c.finals).map((x) => ({ mic: x.mic, start: x.start, end: x.end, text: x.text }));
+      const parts = f.dropped > JUMP && f.held > f.from && f.held < f.to
+        ? [judgePart(lines.filter((l) => l.start < f.held), f.from, f.held), judgePart(lines.filter((l) => l.start >= f.held), f.held, f.to)]
+        : [judgePart(lines, f.from, f.to)];
+      return { parts, caught: parts.reduce((s, x) => s + x.caught, 0), n: parts.reduce((s, x) => s + x.n, 0), wrong: parts.reduce((s, x) => s + x.wrong, 0) };
     };
     const frozenLost = stops.flatMap((f) => f.shown.filter((text) => !saved.some((l) => l.endsWith(text))));
     const fj = stops.map(judgeFreeze);
     const [fc, fn] = [fj.reduce((s, x) => s + x.caught, 0), fj.reduce((s, x) => s + x.n, 0)];
     const caughtUp = stops.every((f) => f.firstLine <= 60) && !frozenLost.length && (fn ? fc / fn : 1) >= 0.9 && fj.every((x) => x.wrong === 0);
     const toldInTime = stops.every((f) => f.told <= 15);
+    const signed = (x: number | null) => (x === null ? '—' : `${x < 0 ? '−' : '+'}${p(Math.abs(x), 2)}`);
+    const aligned = (x) => `on its ${x.lines} lines: mics ${x.offsets.map((o) => p(o, 2)).join(' / ')} s, the frozen lines alone ${x.shift.map(signed).join(' / ')} s from that`;
+    const freezeWords = (f, x) => `${f.sec} s at ${f.minute} min (${blockAt(f.minute * 60)}): caught ${x.caught}/${x.n}, ${x.wrong} wrong; `
+      + `said so ${f.told === Infinity ? 'never' : `after ${p(f.told, 0)} s (${JSON.stringify(f.toldText.slice(0, 60))})`}, a new line ${p(f.firstLine, 1)} s after the thaw${f.reconnected ? ' on a new connection' : ''}; `
+      + (x.parts.length === 1 ? `aligned ${aligned(x.parts[0])}`
+        : `the page dropped ${p(f.dropped, 0)} s, so judged in two parts: the ${p(f.held - f.from, 0)} s it sent before it held the audio (${x.parts[0].caught}/${x.parts[0].n}) aligned ${aligned(x.parts[0])}, the ${p(f.to - f.held, 0)} s it kept (${x.parts[1].caught}/${x.parts[1].n}) aligned ${aligned(x.parts[1])}`)
+      + `; page ${f.pageMb.join(' → ')} MB`;
     t.check('STRESS-NET-03', `(D6) the server frozen ${stops.length}× (it keeps the connection and answers nothing): the page says so within 15 s; after it, lines within 60 s, the frozen audio transcribed, nothing shown lost`,
       caughtUp && toldInTime,
-      `${stops.map((f) => `${f.sec} s at ${f.minute} min: said so ${f.told === Infinity ? 'never' : `after ${p(f.told, 0)} s (${JSON.stringify(f.toldText.slice(0, 60))})`}, a new line ${p(f.firstLine, 1)} s after the thaw${f.reconnected ? ' on a new connection' : ''}, page ${f.pageMb.join(' → ')} MB`).join('; ')}; `
-      + `frozen audio caught ${fc}/${fn}, ${fj.reduce((s, x) => s + x.wrong, 0)} wrong; ${frozenLost.length} shown line(s) missing from the .txt`
+      `${stops.map((f, k) => freezeWords(f, fj[k])).join('; ')}; `
+      + `frozen audio caught ${fc}/${fn} in all, ${fj.reduce((s, x) => s + x.wrong, 0)} wrong; ${frozenLost.length} shown line(s) missing from the .txt`
       + (caughtUp && !toldInTime ? '; the page has no ping to notice a frozen server yet (D6, TESTING.md §14.6)' : ''),
       { known: caughtUp && !toldInTime });
   } finally {
     if (frozen?.pid) await thaw(frozen.pid).catch(() => {}); // a frozen server cannot stop
     win.destroy();
     for (const s of servers) await s.stop().catch(() => {});
+    // Every server's DEBUG log, one after another, next to the reports, as test/stress.ts keeps its groups' logs.
+    fs.writeFileSync(path.join(OUT, 'net-server.log'), servers.map((s, i) => `===== server ${i + 1} of ${servers.length} =====\n${s.log()}`).join('\n'));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
