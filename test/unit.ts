@@ -34,11 +34,11 @@ import { ChildEngine } from '../lib/engines/child.ts';
 import { config, ROOT, modelFile } from '../lib/config.ts';
 import { MODELS, findModel, isAvailable, missingFiles, modelPath } from '../lib/models.ts';
 import { pythonShipped } from '../lib/python-env.ts';
-import { liveSteadiness, replacedWords, sumSteadiness } from '../lib/benchmark/metrics.ts';
+import { lcsPairs, liveSteadiness, replacedWords, sumSteadiness, wordDelays } from '../lib/benchmark/metrics.ts';
 import { withNoise, withGain, inRoom, silence as benchSilence, joinClips, rms, db, withVoice, medianPitch } from '../lib/benchmark/audio.ts';
 import { machineInfo, describeMachine } from '../lib/benchmark/machine.ts';
 import { loadClips, selectClips, clipSamples } from '../lib/benchmark/dataset.ts';
-import { runModel, planStages, liveSentenceStreamed, STAGES, CONDITIONS, SILENCE_INPUTS } from '../lib/benchmark/suite.ts';
+import { runModel, planStages, beforeFinal, liveSentenceStreamed, STAGES, CONDITIONS, SILENCE_INPUTS } from '../lib/benchmark/suite.ts';
 import { renderReport } from '../lib/benchmark/report.ts';
 import { parseArgs } from '../scripts/benchmark-suite.ts';
 import { LATENCIES } from '../scripts/live-stream-bench.ts';
@@ -1866,7 +1866,7 @@ http.createServer((req, res) => {
   const streaming = {
     backend: 'Metal', device: { deviceType: 'gpu', name: 'Metal' }, capabilities: { languages: ['ro', 'en'], supportsStreaming: true },
     supports: () => false, accepts: (f: { kind: string }) => f.kind === 'parakeet_buffered', dispose: () => modelDisposed++,
-    transcribe: async () => ({ text: 'Bună ziua.' }),
+    transcribe: async (_: Float32Array, options: object) => (asked.push(options), { text: 'Bună ziua.', words: [{ text: ' Bună', t1Ms: 400 }, { text: ' ziua.', t1Ms: 900 }] }),
     createSession: () => {
       sessions++;
       return {
@@ -1897,15 +1897,19 @@ http.createServer((req, res) => {
   s1.close();
   const s2 = await engine.openStream(geometry);
   s2.close();
+  const ends = await engine.wordEnds(new Float32Array(SR));
   const offline = new TranscribeCppEngine({ modelPath: 'canary-1b-v2-Q8_0.gguf', language: 'ro', load: async () => ({ ...streaming, capabilities: { languages: ['ro'] }, createSession: undefined }) as any });
   await offline.load();
   const refused = await offline.openStream(geometry).then(() => 'opened', (err) => err.message);
   await engine.unload();
   t.check('UNIT-ENG-09', 'a model transcribe.cpp streams (Nemotron unified, #109): told the language and the buffered geometry, append-only commits; each feed gives the committed and tentative text so far, finish() the whole; close() ends the stream once, the next stream reuses the session; unload() frees both; a model that cannot stream refuses',
     engine.device === 'GPU (Metal)' && JSON.stringify(asked[0]) === JSON.stringify({ language: 'ro', commitPolicy: 'stable_prefix', family: { kind: 'parakeet_buffered', ...geometry } })
-      && texts.join('|') === 'Bu|Bună zi|Bună ziua tu' && whole === 'Bună ziua tuturor.' && resets === 2 && sessions === 1 && asked.length === 2
+      && texts.join('|') === 'Bu|Bună zi|Bună ziua tu' && whole === 'Bună ziua tuturor.' && resets === 2 && sessions === 1 && asked.length === 3
       && sessionDisposed === 1 && modelDisposed === 1 && !offline.canStream && /cannot stream/.test(refused),
     `options ${JSON.stringify(asked[0])}; texts ${texts.join(' | ')}; finished "${whole}"; ${resets} resets, ${sessions} session(s), disposed session ${sessionDisposed} model ${modelDisposed}; offline: ${refused}`);
+  t.check('UNIT-ENG-09', 'the words of a whole sentence with when each ends, for the benchmark\'s delay per word: asked with the language and word times, in seconds, trimmed',
+    JSON.stringify(asked[2]) === JSON.stringify({ language: 'ro', timestamps: 'word' }) && JSON.stringify(ends) === JSON.stringify([{ text: 'Bună', end: 0.4 }, { text: 'ziua.', end: 0.9 }]),
+    `${JSON.stringify(asked[2])} → ${JSON.stringify(ends)}`);
 }
 
 // ---------- GPU first, CPU only as the fallback ----------
@@ -3430,6 +3434,12 @@ if (!silero) {
   t.check('UNIT-BENCH-09', 'the words on screen the final did not keep: one changed word, none when the final only adds, all when there is no common word; nothing on screen replaces nothing',
     replacedWords('Ana are pere', 'Ana are mere.') === 1 && replacedWords('Ana are', 'Ana are mere roșii.') === 0 && replacedWords('unu doi', 'trei patru') === 2 && replacedWords('', 'Ana are mere.') === 0 && replacedWords(undefined, 'x') === 0,
     `${replacedWords('Ana are pere', 'Ana are mere.')}, ${replacedWords('Ana are', 'Ana are mere roșii.')}, ${replacedWords('unu doi', 'trei patru')}, ${replacedWords('', 'Ana are mere.')}`);
+  // When each word was first on screen against when it was said (#109's delay per word); a live text after the final is never seen.
+  const delays = wordDelays([{ shownAt: 0.8, text: 'Ana' }, { shownAt: 1.5, text: 'Ana are pere' }], 'Ana are mere.', 2.2, [{ text: 'Ana', end: 0.5 }, { text: 'are', end: 0.9 }, { text: 'mere', end: 1.6 }, { text: 'azi', end: 1.9 }]);
+  const late = beforeFinal([{ shownAt: 1, text: 'a' }, { shownAt: 2, text: 'a b' }, { shownAt: 3, text: 'a b c' }], 2);
+  t.check('UNIT-BENCH-09', 'delay per word: from a word\'s end to its first moment on screen where the final has it, a word only the final brings from the final\'s arrival, a word the final lacks not counted; the common words of two lists in order; a live text after the final is dropped',
+    JSON.stringify(delays.map((d) => Number(d.toFixed(2)))) === '[0.3,0.6,0.6]' && JSON.stringify(lcsPairs(['a', 'b', 'c', 'd'], ['a', 'c', 'x', 'd'])) === '[[0,0],[2,1],[3,3]]' && late.length === 2,
+    `delays ${delays.map((d) => d.toFixed(2)).join(', ')}; pairs ${JSON.stringify(lcsPairs(['a', 'b', 'c', 'd'], ['a', 'c', 'x', 'd']))}; ${late.length} texts before the final`);
   const frames = Object.entries(LATENCIES).filter(([sec, g]) => Math.abs((g.chunkMs + g.rightMs) / 1000 - Number(sec)) < 1e-9 && [g.leftMs, g.chunkMs, g.rightMs].every((ms) => ms % 80 === 0));
   t.check('UNIT-BENCH-09', 'each look-ahead setting of the measurement is chunk + right, in whole 80 ms encoder frames, with NVIDIA\'s 5.6 s of context',
     frames.length === Object.keys(LATENCIES).length && Object.values(LATENCIES).every((g) => g.leftMs === 5600) && ['0.32', '0.56', '1.12'].every((k) => k in LATENCIES),

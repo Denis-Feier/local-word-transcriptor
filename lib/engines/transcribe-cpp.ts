@@ -10,7 +10,7 @@ import type { TranscribeOptions, TranscribeResult } from '../../types/engine.ts'
 
 /** What this engine needs from a loaded model: transcribe.cpp's TranscribeModel, or a test's stand-in. */
 export type LoadedModel = {
-  transcribe(samples: Float32Array, options: { language?: string; prompt?: string }): Promise<{ text?: string }>;
+  transcribe(samples: Float32Array, options: { language?: string; prompt?: string; timestamps?: 'word' }): Promise<{ text?: string; words?: { text: string; t1Ms: number }[] }>;
   dispose(): void;
   capabilities?: { languages?: readonly string[]; supportsStreaming?: boolean };
   supports?(feature: string): boolean;
@@ -142,6 +142,15 @@ export class TranscribeCppEngine {
       this.fallback = err.message;
       return result;
     }
+  }
+
+  /**
+   * The words of a whole sentence and when each one ends (s), for the benchmark's delay per word (#109); empty from a
+   * model that gives no word times.
+   */
+  async wordEnds(samples: Float32Array): Promise<{ text: string; end: number }[]> {
+    const result = await (this.model as LoadedModel).transcribe(samples, { ...(this.hint ? { language: this.hint } : {}), timestamps: 'word' });
+    return (result.words ?? []).map((w) => ({ text: w.text.trim(), end: w.t1Ms / 1000 })).filter((w) => w.text);
   }
 
   /** The model writes text while it hears it (Nemotron unified: buffered streaming, #109). */
