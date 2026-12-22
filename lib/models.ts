@@ -4,10 +4,12 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createHash } from 'node:crypto';
 import { MODELS_DIR, ROOT, config, modelFile } from './config.ts';
+import { PARAKEET_V3_LANGUAGES, convertNemoParakeet } from './convert-parakeet.ts';
 import { convertHfWhisper } from './convert-whisper.ts';
 import { ensurePythonEnv, pythonReady, pythonShipped } from './python-env.ts';
-import type { Model, ModelFile, OnProgress, WhisperConvert } from '../types/model.ts';
+import type { Model, ModelFile, OnProgress, ParakeetConvert, WhisperConvert } from '../types/model.ts';
 
 /** The voice detector's model file (lib/models.ts SILERO_VAD). */
 export interface SileroVadFile {
@@ -46,7 +48,9 @@ const MEL_FILTERS_URL = 'https://raw.githubusercontent.com/openai/whisper/main/w
  *   engine 'elevenlabs':     ElevenLabs' realtime speech-to-text, in the cloud (`cloud`): the audio leaves the
  *                            computer. Nothing to download; offered only with an API key (ELEVENLABS_API_KEY).
  * Models with `convert` are Hugging Face Whisper fine-tunes: the safetensors are downloaded,
- * converted to whisper.cpp's format and quantized once, then only the result is kept.
+ * converted to whisper.cpp's format and quantized once, then only the result is kept. Models with `parakeet` are NeMo
+ * Parakeet TDT checkpoints whose makers publish no GGUF transcribe.cpp reads: the .nemo is downloaded, checked against
+ * its SHA-256, converted to transcribe.cpp's GGUF and quantized to Q8_0 once (lib/convert-parakeet.ts), the same way.
  */
 export const MODELS: Model[] = [
   {
@@ -98,6 +102,35 @@ export const MODELS: Model[] = [
     file: 'ggml-large-v3-q5_0.bin',
     dockerSlow: true, // large Whisper decoders need the GPU; ~6 s per sentence on Docker's CPU
     url: `${HF_WHISPER}ggml-large-v3-q5_0.bin`,
+  },
+  {
+    id: 'transcribepsy2-0.6b',
+    label: 'TranscribePsy2 0.6B (Tether)',
+    tier: 'other',
+    reason: '9.1 % WER, better than Parakeet Ultra; not yet in the full suite',
+    engine: 'transcribe.cpp',
+    size: '740 MB',
+    downloadSize: '2.6 GB', // converted locally; only the 740 MB result is kept
+    notes: "Tether's fine-tune of Parakeet TDT 0.6B v3 (Dec 2026), the same 25 languages. FLEURS Romanian WER 8.7 % (measured here, without diacritics). Apache-2.0 (Tether); its base model CC-BY-4.0. Converted locally from its .nemo. GPU.",
+    file: 'transcribepsy2-0.6b-Q8_0.gguf',
+    // Its makers' own GGUF is for their engine (`parakeet-ctc`), which transcribe.cpp refuses (#113); the .nemo, at a
+    // fixed revision, converts into the file transcribe.cpp's own converter makes. Its optional clean mode is left out.
+    parakeet: {
+      url: `${HF}qvac/TranscribePsy2-0.6B/resolve/262713ce81f8284619a16847a53c98554b07ee4c/TranscribePsy2-0.6B.nemo`,
+      sha256: 'd6cf872099bfaab732c62c071d8efcda275ce46819d5a8e9c6c5f5030491bccc',
+      mb: 2498,
+      repo: 'qvac/TranscribePsy2-0.6B',
+      name: 'TranscribePsy2 0.6B',
+      variant: 'tdt-0.6b-transcribepsy2',
+      version: 'v2',
+      sizeLabel: '0.6B',
+      author: 'Tether AI Research',
+      organization: 'qvac',
+      license: 'apache-2.0',
+      licenseName: 'Apache License 2.0',
+      licenseLink: 'https://www.apache.org/licenses/LICENSE-2.0',
+      languages: PARAKEET_V3_LANGUAGES,
+    },
   },
   {
     id: 'orukeet',
@@ -322,6 +355,7 @@ export function installModel(model: Model, onProgress: OnProgress = () => {}): P
   if (!downloads.has(model.id)) {
     const install: (model: Model, onProgress: OnProgress) => Promise<void> = model.engine === 'apple-speech' ? buildAppleSpeech
       : model.convert ? installConverted
+      : model.parakeet ? installParakeet
       : model.files ? installFiles
       : (m, p) => download(m.url as string, modelPath(m), p); // the rest have a url
     const job = install(model, onProgress).finally(() => downloads.delete(model.id));
@@ -409,12 +443,53 @@ async function installConverted(model: Model, onProgress: OnProgress) {
     }
   }
   fs.renameSync(result, modelPath(model));
+  removeSources(sources);
+  onProgress(1);
+}
+
+function removeSources(sources: string) {
   fs.rmSync(sources, { recursive: true, force: true });
   try {
     fs.rmdirSync(path.dirname(sources)); // models/.sources, once nothing else is being converted
   } catch {
     // another conversion is still using it
   }
+}
+
+async function sha256File(file: string) {
+  const hash = createHash('sha256');
+  await pipeline(fs.createReadStream(file), hash);
+  return hash.digest('hex');
+}
+
+/**
+ * NeMo Parakeet TDT checkpoint -> transcribe.cpp GGUF, Q8_0 (lib/convert-parakeet.ts). The .nemo is kept until the end,
+ * so a retry after a failed conversion does not download it again; one that is not the expected file (its SHA-256) is
+ * deleted before anything is converted.
+ */
+async function installParakeet(model: Model, onProgress: OnProgress) {
+  const spec = model.parakeet as ParakeetConvert;
+  const sources = path.join(MODELS_DIR, '.sources', model.id);
+  fs.mkdirSync(sources, { recursive: true });
+  const nemo = path.join(sources, 'model.nemo');
+  if (!fs.existsSync(nemo)) await download(spec.url, nemo, (f) => onProgress(f * 0.8));
+  const sha256 = await sha256File(nemo);
+  if (sha256 !== spec.sha256) {
+    removeSources(sources);
+    throw new Error(`The downloaded checkpoint is not the expected file (SHA-256 ${sha256}, expected ${spec.sha256}); it was deleted, try again`);
+  }
+  onProgress(0.85);
+  const dest = modelPath(model);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.${process.pid}.part`;
+  try {
+    await convertNemoParakeet({ nemo, out: tmp, spec, onProgress: (f) => onProgress(0.85 + f * 0.15) });
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  fs.renameSync(tmp, dest);
+  removeSources(sources);
   onProgress(1);
 }
 
