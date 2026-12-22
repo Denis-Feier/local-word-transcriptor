@@ -53,7 +53,7 @@ import { createBacklog, lostNote } from '../web/backlog.ts';
 import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
-import { FOUR_MIC_ROOM, MICS, Room, backlogCaught, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, truth, windowOffsets, windows } from './meeting.ts';
+import { FOUR_MIC_ROOM, MICS, Room, backlogCaught, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, overlapAcross, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model, ParakeetConvert } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
@@ -246,13 +246,14 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
 
 // ---------- model list ----------
 // The ranking (#28): every model has a tier for the menu's two groups and a one-line reason; the recommended ones are
-// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5), and the catalogue is in ranking order.
+// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5; TranscribePsy2 in 2026-12-22_19-44_darwin), and the
+// catalogue is in ranking order.
 {
   const tiers = MODELS.map((m) => m.tier);
   const recommended = MODELS.filter((m) => m.tier === 'recommended').map((m) => m.id);
   const longReason = MODELS.filter((m) => !m.reason || m.reason.length > 70 || /\n/.test(m.reason));
-  t.check('UNIT-MODEL-02', 'every model has a tier (recommended/other) and a one-line reason of at most 70 characters; Canary and Parakeet Ultra are the recommended ones, listed first; the cloud model is never recommended',
-    tiers.every((x) => ['recommended', 'other'].includes(x)) && !longReason.length && JSON.stringify(recommended) === '["canary-1b-v2","parakeet-ultra"]'
+  t.check('UNIT-MODEL-02', 'every model has a tier (recommended/other) and a one-line reason of at most 70 characters; Canary and TranscribePsy2 are the recommended ones, listed first; the cloud model is never recommended',
+    tiers.every((x) => ['recommended', 'other'].includes(x)) && !longReason.length && JSON.stringify(recommended) === '["canary-1b-v2","transcribepsy2-0.6b"]'
       && MODELS.slice(0, recommended.length).every((m) => m.tier === 'recommended') && (MODELS.find((m) => m.cloud) as Model).tier === 'other',
     `recommended ${recommended.join(', ')}; ${longReason.length ? `reasons too long: ${longReason.map((m) => m.id).join(', ')}` : 'every reason fits'}`);
 }
@@ -400,14 +401,15 @@ const sha256Of = (file: string) => crypto.createHash('sha256').update(fs.readFil
   const psy2 = findModel('transcribepsy2-0.6b');
   const ids = MODELS.map((m) => m.id);
   const spec = psy2?.parakeet;
-  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, in Other after Whisper large-v3 and before Orukeet (by its measured WER), offered in the desktop app; its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
-    psy2?.engine === 'transcribe.cpp' && psy2.tier === 'other' && !psy2.url && !psy2.python && psy2.file === 'transcribepsy2-0.6b-Q8_0.gguf'
+  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, the recommended second after Canary, offered in the desktop app; Parakeet Ultra, which it beat in every measure, in Other between Whisper large-v3 and Orukeet (by its WER); its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
+    psy2?.engine === 'transcribe.cpp' && psy2.tier === 'recommended' && !psy2.url && !psy2.python && psy2.file === 'transcribepsy2-0.6b-Q8_0.gguf'
       && Boolean(psy2.downloadSize) && isAvailable(psy2, { python: false })
-      && ids.indexOf('transcribepsy2-0.6b') === ids.indexOf('whisper-large-v3') + 1 && ids.indexOf('orukeet') === ids.indexOf('transcribepsy2-0.6b') + 1
+      && ids.indexOf('transcribepsy2-0.6b') === 1 && findModel('parakeet-ultra')?.tier === 'other'
+      && ids.indexOf('parakeet-ultra') === ids.indexOf('whisper-large-v3') + 1 && ids.indexOf('orukeet') === ids.indexOf('parakeet-ultra') + 1
       && /^https:\/\/huggingface\.co\/qvac\/TranscribePsy2-0\.6B\/resolve\/[0-9a-f]{40}\/TranscribePsy2-0\.6B\.nemo$/.test(spec?.url ?? '')
       && /^[0-9a-f]{64}$/.test(spec?.sha256 ?? '') && spec?.repo === 'qvac/TranscribePsy2-0.6B' && spec.license === 'apache-2.0'
       && spec.languages.length === 25 && spec.languages.includes('ro'),
-    `${psy2?.engine} ${psy2?.tier} ${psy2?.file}, at ${ids.indexOf('transcribepsy2-0.6b')} (Whisper large-v3 ${ids.indexOf('whisper-large-v3')}, Orukeet ${ids.indexOf('orukeet')}); ${spec?.url}; ${spec?.license}, ${spec?.languages.length} languages`);
+    `${psy2?.engine} ${psy2?.tier} ${psy2?.file}, at ${ids.indexOf('transcribepsy2-0.6b')}; Parakeet Ultra ${findModel('parakeet-ultra')?.tier} at ${ids.indexOf('parakeet-ultra')} (Whisper large-v3 ${ids.indexOf('whisper-large-v3')}, Orukeet ${ids.indexOf('orukeet')}); ${spec?.url}; ${spec?.license}, ${spec?.languages.length} languages`);
 
   // The conversion against transcribe.cpp's own, and its rounding: half floats as ggml writes them (round to nearest
   // even, overflow to infinity, subnormals), and a Q8_0 block of 32 values, then an all-zero one (scale 0).
@@ -4086,6 +4088,32 @@ if (!silero) {
     after > lines.length / 2 && across.offsets.every((o) => o !== null && Math.abs(o - (OFF + DROPPED)) < 0.5) && across.caught / across.n < 0.5
       && before.offsets.every((o) => o !== null && Math.abs(o - OFF) < 0.5) && before.n === 10 && before.caught === before.n,
     `${lines.length} lines, ${after} after the jump at ${JUMP_AT} s; aligned on all (${off(across)} s): ${across.caught}/${across.n} caught; on the lines before the jump (${off(before)} s): ${before.caught}/${before.n}`);
+  // The soak's parts (#103): its window hidden at 90.6 min of a 120.9-minute soak. The last window on screen ends there
+  // (it ran on to 100 min, so a line at 5537 s, hidden, was judged as on screen too); without hiding, the windows as before.
+  const parts = soakParts(7254, { from: 5436, to: 7248 });
+  const shown = parts.filter((g) => g.name !== 'hidden');
+  const at = (sec: number) => parts.filter((g) => sec >= g.start && sec < g.end).map((g) => g.name);
+  const plain = soakParts(7254);
+  t.check('UNIT-LOOP-04', 'the soak\'s parts: the last 10-minute window on screen ends where the window was hidden, so no part of the hidden time is judged as on screen; without hiding, the 10-minute windows as before',
+    shown.length === 10 && shown.at(-1)?.start === 5400 && shown.at(-1)?.end === 5436 && parts.at(-1)?.name === 'hidden'
+      && parts.every((g, i) => i === 0 || g.start === parts[i - 1].end) && at(5537).join() === 'hidden' && at(5420).length === 1
+      && JSON.stringify(plain) === JSON.stringify(windows(7254)),
+    `${parts.map((g) => `${g.name} ${g.start}–${g.end} s`).join(', ')}; 5537 s in ${at(5537).join(', ')}`);
+}
+
+{
+  // SOAK-03's lines over other speech (#103, §14.5 #32): 9 windows of about 40 such lines, R (0.9–1.6 s) and debate
+  // (3.0–7.6 s) in turn; every debate window also has two lines that wait by design (13.4 and 10.4 s),
+  // and one of them a third (11.5 s). That window's own p95, the 3rd-slowest of its 41, is over 10 s; over the whole
+  // soak it is not. With every debate line 3 s later, the whole soak fails too.
+  const spread = (n: number, from: number, to: number) => Array.from({ length: n }, (_, i) => from + ((to - from) * i) / (n - 1));
+  const soak = (later: number) => Array.from({ length: 9 }, (_, w) => (w % 2 === 0 ? spread(40, 0.9, 1.6)
+    : [...spread(38, 3 + later, 7.6 + later), 13.4, 10.4, ...(w === 3 ? [11.5] : [])]));
+  const usual = overlapAcross(soak(0));
+  const slower = overlapAcross(soak(3));
+  t.check('UNIT-LOOP-05', 'SOAK-03 judges lines over other speech over the whole soak on screen: a window holding three of the lines that wait by design is over 10 s on its own but not over the soak; every such line 3 s later fails',
+    usual.n === 361 && usual.perWindow[3] > 10 && usual.perWindow.filter((x) => x > 10).length === 1 && usual.p95 <= 10 && usual.max === 13.4 && slower.p95 > 10,
+    `per window ${usual.perWindow.map((x) => x.toFixed(1)).join(', ')} s; over the soak p95 ${usual.p95.toFixed(2)} s of ${usual.n} lines, the slowest ${usual.max} s; 3 s later ${slower.p95.toFixed(2)} s`);
 }
 
 {
