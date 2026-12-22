@@ -19,6 +19,7 @@ import { promisify } from 'node:util';
 import { ROOT, config } from '../lib/config.ts';
 import { Transcriber } from '../lib/transcriber.ts';
 import { decodeWav } from '../lib/wav.ts';
+import { processRows } from './system.ts';
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -84,13 +85,15 @@ async function footprint(): Promise<number | null> {
   }
 }
 
-type Row = { step: string; rss: number; footprint: number | null; heap: number; external: number };
+type Row = { step: string; rss: number; footprint: number | null; heap: number; external: number; children: number; models: number };
 const rows: Row[] = [];
 async function measure(step: string): Promise<Row> {
   const { rss, heapTotal, external } = process.memoryUsage();
-  const row = { step, rss: Math.round(rss / MB), footprint: await footprint(), heap: Math.round(heapTotal / MB), external: Math.round(external / MB) };
+  // A model in a process of its own (lib/engines/child.ts, #102): its resident memory, and how many there are.
+  const kids = processRows().filter((r) => r.ppid === process.pid && !/\b(ps|top|vmmap)\b/.test(r.cmd));
+  const row = { step, rss: Math.round(rss / MB), footprint: await footprint(), heap: Math.round(heapTotal / MB), external: Math.round(external / MB), children: Math.round(kids.reduce((sum, r) => sum + r.rss, 0) / 1024), models: kids.length };
   rows.push(row);
-  console.log(`${step.padEnd(44)} rss ${String(row.rss).padStart(5)} MB  footprint ${String(row.footprint ?? '-').padStart(5)} MB  heap ${row.heap} MB  external ${row.external} MB`);
+  console.log(`${step.padEnd(44)} rss ${String(row.rss).padStart(5)} MB  footprint ${String(row.footprint ?? '-').padStart(5)} MB  heap ${row.heap} MB  external ${row.external} MB  model processes ${row.models} (${row.children} MB)`);
   return row;
 }
 
@@ -155,6 +158,6 @@ await transcriber.shutdown();
 const start = rows[0] as Row;
 console.log('\nsummary (MB above the start, after GC, on the base model):');
 for (const r of rows.filter((x) => x.step.includes('after GC') || x.step.includes('relief'))) {
-  console.log(`  ${r.step.padEnd(44)} rss ${r.rss - start.rss >= 0 ? '+' : ''}${r.rss - start.rss}  footprint ${r.footprint === null || start.footprint === null ? '-' : `${r.footprint - start.footprint >= 0 ? '+' : ''}${r.footprint - start.footprint}`}`);
+  console.log(`  ${r.step.padEnd(44)} rss ${r.rss - start.rss >= 0 ? '+' : ''}${r.rss - start.rss}  footprint ${r.footprint === null || start.footprint === null ? '-' : `${r.footprint - start.footprint >= 0 ? '+' : ''}${r.footprint - start.footprint}`}  model processes ${r.models} (${r.children} MB)`);
 }
 process.exit(0);
