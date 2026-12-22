@@ -133,12 +133,43 @@ Decided on 2026-11-02: every model that can use the GPU does, and the CPU is onl
 - Docker on a Mac cannot reach the Apple GPU, so everything runs on the CPU there: Canary 0.2–0.6 s a sentence (fine),
   Whisper large ~6.5 s (not live; marked "slow in Docker"). Transcripts are identical either way.
 
+## Added in December 2026: TranscribePsy2 0.6B
+
+Tether's [TranscribePsy2 0.6B](https://huggingface.co/qvac/TranscribePsy2-0.6B) ([#113](https://github.com/Denis-Feier/local-word-transcriptor/issues/113)):
+a fine-tune of Parakeet TDT 0.6B v3 for the same 25 languages, released in December 2026 with an optional "clean
+mode" that drops fillers. Apache-2.0 from Tether Data; its base model is NVIDIA's, CC-BY-4.0. The card has no
+research-only clause (some press said "for research and educational purposes"; the licence itself does not).
+
+- **First measured outside the app** (2026-12-22, NeMo on MPS, the 225 clips of the #75 run, diacritics ignored):
+  8.73 % clean against Canary's 5.57 % and Parakeet Ultra's 9.68 %; better than Parakeet Ultra in every condition,
+  and better than Canary with another person 10 dB under the speaker (9.68 % against 12.37 %) and at 10 dB SNR
+  (19.35 % against 20.07 %). Numbers written as words cost it most: 3 of the 13 clean clips that hold digits came out
+  in words in the app's engine ("patru sute trei" for 403), the other 10 kept digits.
+- **The GGUF that would not load.** Tether publishes GGUFs (`qvac/TranscribePsy2-0.6B-ggufs`), but for their own
+  engine, qvac-fabric-speech.cpp: `general.architecture = parakeet-ctc`, their tensor names and layout. transcribe.cpp
+  knows only `parakeet` and refuses the file as an unsupported architecture, in 0.4.1 and in 0.6.0 alike (checked in
+  its source). A GGUF is a container, not a format: two engines can disagree on everything inside it.
+- **Converted in the app instead.** The `.nemo` (2.6 GB, an uncompressed tar of the config, the SentencePiece
+  tokenizer and a PyTorch zip) holds the weights transcribe.cpp's own `scripts/convert-parakeet.py` reads. Its
+  `transcribepsy2:` config section and its `clean_mode.*` weights are why NeMo's plain `restore_from` fails; the
+  converter only needs the verbatim model and leaves the clean mode out. `lib/convert-parakeet.ts` ports that
+  converter and `transcribe-quantize --quant Q8_0` to TypeScript, as `lib/convert-whisper.ts` did for whisper.cpp,
+  so no Python is needed and the desktop app can offer the model: it downloads the `.nemo` at a fixed revision,
+  checks its SHA-256, converts it (~12 s on a cloud container's CPU) and keeps only the 740 MB GGUF. On the real checkpoint
+  the file is the same, byte for byte, as the Python converter and the quantizer make, and transcribe.cpp 0.4.1
+  scores it 8.73 % on the 100 clean clips, as NeMo did. The port reads only that layout (FastConformer without
+  biases, BatchNorm, full attention, an LSTM predictor, a TDT joint) and refuses any other.
+- **The benchmark suite on the M5:** not run yet; until then it is in *Other*, after Whisper large-v3 (its 9.14 %
+  with diacritics on the 100 clean clips).
+
 ## How a model gets added (the routine that worked)
 
 1. Read the card: licence first (ro-fast-conformer has none; Fun-ASR's two cards disagree), Romanian numbers and on
    which test set, runtime, size.
 2. Prefer a runtime the app already has, in this order: transcribe.cpp GGUF, whisper.cpp, sherpa-onnx, NeMo/Python.
-   Python models never reach the desktop app.
+   Python models never reach the desktop app. Check that a published GGUF is one transcribe.cpp reads
+   (`general.architecture`): TranscribePsy2's was not. A Parakeet TDT `.nemo` in the v3 layout can be converted in the
+   app instead (`parakeet` in `lib/models.ts`, `lib/convert-parakeet.ts`).
 3. Add it to `lib/models.ts` as *Other*, never the default, and `npm run setup -- <id>`.
 4. Run `npm run benchmark:suite -- --models canary-1b-v2,parakeet-ultra,<id>` and compare with the earlier runs
    (Canary and Parakeet Ultra re-scored identically on 11-02 and 11-08, so runs are comparable).
