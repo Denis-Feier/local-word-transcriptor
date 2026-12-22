@@ -851,6 +851,18 @@ export function slowOverlapping<L extends Heard & { solo: boolean, kind: string 
   });
 }
 
+/**
+ * STRESS-SOAK-03's lines said over someone else's speech, judged over the whole soak on screen (#103, TESTING.md §14.5
+ * #32): one p95 of every window's lines, against the windows' own. The p95 of a 10-minute window's ~40 such lines is
+ * its 3rd-slowest line, and the looped meeting has four lines that wait 10–13.5 s by design (D5), each the same in
+ * every pass it waits in; the windows move 3.6 s a pass against the loop, so which window they fall in changes, and a
+ * window with three of them failed while every wait was as usual. delays: each window's delays (s) of those lines.
+ */
+export function overlapAcross(delays: number[][]) {
+  const all = delays.flat().filter(Number.isFinite);
+  return { p95: quantile(all, 0.95), n: all.length, max: all.length ? Math.max(...all) : NaN, perWindow: delays.map((d) => quantile(d, 0.95)) };
+}
+
 /** slowOverlapping() as Markdown, for a report: per group a heading, then each line, what it waited for and what was said. */
 export function slowOverlappingMd(groups: ReturnType<typeof slowOverlapping>) {
   const s = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '—');
@@ -902,6 +914,16 @@ export function finishedAfterDrop(txt: string[], finals: { mic: number, start: n
 
 /** 10-minute windows (or `sec`) over a session of `length` seconds. */
 export const windows = (length, sec = 600) => Array.from({ length: Math.ceil(length / sec) }, (_, i) => ({ name: `${fmt(i * sec)}–${fmt(Math.min(length, (i + 1) * sec))}`, start: i * sec, end: (i + 1) * sec }));
+
+/**
+ * The soak's parts (STRESS-SOAK-02, -03, -09): its 10-minute windows while the page was on screen, then the part with
+ * the window hidden as one. The last window on screen ends where the window was hidden: it ran on to its full 10
+ * minutes before, so up to 10 minutes of the hidden part were judged as on screen too (#103: "1:30:00–1:30:36" held
+ * the lines of 5400–6000 s, 53 of its 59 after 5436 s).
+ */
+export const soakParts = (length: number, hidden: { from: number, to: number } | null = null) => (hidden
+  ? [...windows(hidden.from).map((w) => ({ ...w, end: Math.min(w.end, hidden.from) })), { name: 'hidden', start: hidden.from, end: hidden.to }]
+  : windows(length));
 
 export function fmt(sec) {
   const s = Math.max(0, Math.round(sec));
