@@ -72,4 +72,28 @@ declare module 'sherpa-onnx-node' {
     createStream(): OfflineStream;
     decodeAsync(stream: OfflineStream): Promise<{ text?: string }>;
   }
+
+  /**
+   * A speech denoiser's settings, as lib/benchmark/sherpa-denoise.ts builds them (the noise-removal measurement, #75):
+   * one of GTCRN, DPDFNet (attenuationLimitDb as DeepFilterNet's --atten-lim-db; 0, the default, is no limit) or
+   * VoxLock, which keeps one person's voice: the loudest 3 s of voiceSample (a WAV), or without one of the input's first 15 s.
+   */
+  export interface OfflineSpeechDenoiserConfig {
+    model: {
+      gtcrn?: { model: string };
+      dpdfnet?: { model: string; attenuationLimitDb?: number };
+      voxlock?: { enrollModel: string; chunkModel: string; voiceSample?: string };
+      numThreads: number;
+      provider?: string;
+      debug: number;
+    };
+  }
+
+  /** sherpa-onnx's offline denoiser (node_modules/sherpa-onnx-node/non-streaming-speech-denoiser.js); run() is synchronous. */
+  export class OfflineSpeechDenoiser {
+    constructor(config: OfflineSpeechDenoiserConfig);
+    /** The model's own rate; run() returns audio at it. */
+    readonly sampleRate: number;
+    run(audio: { samples: Float32Array; sampleRate: number }): { samples: Float32Array; sampleRate: number };
+  }
 }
