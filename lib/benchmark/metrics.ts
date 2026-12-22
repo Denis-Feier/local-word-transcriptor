@@ -69,6 +69,15 @@ export function liveSteadiness(displays: string[], final: string): Steadiness {
 }
 
 /**
+ * Words on the live line when the final arrived that the final did not keep, as words compare on the page: the
+ * words shown less the longest common subsequence with the final. 0 when the final only added words.
+ */
+export function replacedWords(lastDisplay: string | null | undefined, final: string) {
+  const last = keys(lastDisplay);
+  return last.length - lcs(last, keys(final));
+}
+
+/**
  * Sums per-sentence steadiness into the numbers reported per model:
  *   normalizedErasure  words taken back per word of final text (0 = never rewrites)
  *   rewriteShare       share of updates that took a word back

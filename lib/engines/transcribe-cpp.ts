@@ -12,11 +12,33 @@ import type { TranscribeOptions, TranscribeResult } from '../../types/engine.ts'
 export type LoadedModel = {
   transcribe(samples: Float32Array, options: { language?: string; prompt?: string }): Promise<{ text?: string }>;
   dispose(): void;
-  capabilities?: { languages?: readonly string[] };
+  capabilities?: { languages?: readonly string[]; supportsStreaming?: boolean };
   supports?(feature: string): boolean;
+  accepts?(family: { kind: string }): boolean;
+  createSession?(): NativeSession;
   device?: DeviceInfo | null;
   backend?: string;
 };
+/** What streaming needs of transcribe.cpp's Session and Stream (#109). */
+export type NativeSession = { stream(options: object): Promise<NativeStream>; dispose(): void };
+export type NativeStream = { feed(samples: Float32Array): Promise<unknown>; finalize(): Promise<unknown>; reset(): void; readonly text: { committed: string; tentative: string } };
+
+/**
+ * Buffered streaming (#109): every step the model hears `leftMs` of audio it has already written, a `chunkMs` chunk
+ * whose words it writes now, and `rightMs` of look-ahead, so a word appears chunk + right after it is said. Multiples
+ * of 80 ms. NVIDIA's settings for Nemotron unified: 5600/80/240 (0.32 s), 5600/160/400 (0.56 s), 5600/560/560 (1.12 s).
+ */
+export type BufferedStream = { leftMs: number; chunkMs: number; rightMs: number };
+
+/** One sentence streamed into the model while it is spoken. Words, once written, stay (append-only). */
+export interface LiveStream {
+  /** The next samples of the sentence; resolves to its text so far. */
+  feed(samples: Float32Array): Promise<string>;
+  /** Flushes the look-ahead held back and resolves to the whole text (the benchmark scores it; the app has its final). */
+  finish(): Promise<string>;
+  /** Ends the stream, so the model can take the next one. Idempotent. */
+  close(): void;
+}
 /** What transcribe.cpp says about the device a model runs on. */
 export type DeviceInfo = { kind?: string; deviceType?: string; name?: string };
 export type LoadModel = (file: string, options: { backend: 'auto' | 'cpu' }) => Promise<LoadedModel>;
@@ -40,6 +62,7 @@ export class TranscribeCppEngine {
   device: string | null;
   fallback: string | null;
   declare hint: string | undefined; // the language hint the model takes; load() sets it
+  #session: NativeSession | null = null; // the session streams run in (openStream), made once
 
   constructor({ modelPath, language, load }: { modelPath: string; language: string; load?: LoadModel }) {
     this.modelPath = modelPath;
@@ -112,7 +135,8 @@ export class TranscribeCppEngine {
         cpu?.dispose();
         throw err;
       }
-      loaded.dispose();
+      loaded.dispose(); // and its session with it
+      this.#session = null;
       this.model = cpu;
       this.device = 'CPU';
       this.fallback = err.message;
@@ -120,7 +144,43 @@ export class TranscribeCppEngine {
     }
   }
 
+  /** The model writes text while it hears it (Nemotron unified: buffered streaming, #109). */
+  get canStream() {
+    const model = this.model;
+    return Boolean(model?.capabilities?.supportsStreaming && model.createSession && model.accepts?.({ kind: 'parakeet_buffered' }));
+  }
+
+  /**
+   * A stream for one sentence, told the language like a whole sentence would be. transcribe.cpp lets a model hold one
+   * stream at a time: close() it before opening the next.
+   */
+  async openStream({ leftMs, chunkMs, rightMs }: BufferedStream): Promise<LiveStream> {
+    if (!this.canStream) throw new Error(`${path.basename(this.modelPath)} cannot stream`);
+    this.#session ??= (this.model as Required<LoadedModel>).createSession(); // canStream: it has sessions
+    const stream = await this.#session.stream({
+      language: this.hint,
+      commitPolicy: 'stable_prefix',
+      family: { kind: 'parakeet_buffered', leftMs, chunkMs, rightMs },
+    });
+    const text = () => {
+      const { committed, tentative } = stream.text;
+      return `${committed}${tentative}`.trim();
+    };
+    let closed = false;
+    return {
+      feed: async (samples) => (await stream.feed(samples), text()),
+      finish: async () => (await stream.finalize(), text()),
+      close: () => {
+        if (closed) return;
+        closed = true;
+        stream.reset();
+      },
+    };
+  }
+
   async unload() {
+    this.#session?.dispose();
+    this.#session = null;
     this.model?.dispose();
     this.model = null;
   }

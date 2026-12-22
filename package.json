@@ -25,6 +25,7 @@
     "benchmark": "node scripts/benchmark.ts",
     "benchmark:suite": "node scripts/benchmark-suite.ts",
     "benchmark:denoise": "node scripts/denoise-bench.ts",
+    "benchmark:live-stream": "node scripts/live-stream-bench.ts",
     "manual": "node scripts/manual.ts",
     "app": "electron .",
     "dist:mac": "node scripts/bundle.ts --mac && electron-builder --mac",
@@ -37,7 +38,7 @@
     "@elevenlabs/elevenlabs-js": "^2.75.0",
     "dotenv": "^18.0.9",
     "sherpa-onnx-node": "^2.0.1",
-    "transcribe-cpp": "^0.4.1",
+    "transcribe-cpp": "^0.6.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {

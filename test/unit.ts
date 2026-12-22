@@ -34,13 +34,14 @@ import { ChildEngine } from '../lib/engines/child.ts';
 import { config, ROOT, modelFile } from '../lib/config.ts';
 import { MODELS, findModel, isAvailable, missingFiles, modelPath } from '../lib/models.ts';
 import { pythonShipped } from '../lib/python-env.ts';
-import { liveSteadiness, sumSteadiness } from '../lib/benchmark/metrics.ts';
+import { liveSteadiness, replacedWords, sumSteadiness } from '../lib/benchmark/metrics.ts';
 import { withNoise, withGain, inRoom, silence as benchSilence, joinClips, rms, db, withVoice, medianPitch } from '../lib/benchmark/audio.ts';
 import { machineInfo, describeMachine } from '../lib/benchmark/machine.ts';
 import { loadClips, selectClips, clipSamples } from '../lib/benchmark/dataset.ts';
-import { runModel, planStages, STAGES, CONDITIONS, SILENCE_INPUTS } from '../lib/benchmark/suite.ts';
+import { runModel, planStages, liveSentenceStreamed, STAGES, CONDITIONS, SILENCE_INPUTS } from '../lib/benchmark/suite.ts';
 import { renderReport } from '../lib/benchmark/report.ts';
 import { parseArgs } from '../scripts/benchmark-suite.ts';
+import { LATENCIES } from '../scripts/live-stream-bench.ts';
 import { DEEP_FILTER, VARIANTS, audioDir, batches, cleanInputs, runProgram, deepFilterArgs, deepFilterBuild, ensureDeepFilter, exportInputs, judgeGate, parseTimings, pickVoices, renderDenoiseReport, scoreTranscripts, transcribeAll } from '../lib/benchmark/denoise.ts';
 import { parseArgs as denoiseArgs, GATE_MODELS, runSizes } from '../scripts/denoise-bench.ts';
 import { VC_RUNTIME_DLLS, bundledModelFiles, fileVersion, pickRuntime } from '../scripts/bundle.ts';
@@ -1853,6 +1854,60 @@ http.createServer((req, res) => {
     `tried ${tries.join(', ')}; killed during the GPU load: ${failed}; killed before: ${skipped}`);
 }
 
+// ---------- transcribe.cpp streams a sentence while it is spoken (#109) ----------
+{
+  // A stand-in for a model transcribe.cpp streams (Nemotron unified): each feed adds a word, the last one half-written
+  // (tentative) until the next feed.
+  const asked: any[] = [];
+  let sessions = 0;
+  let resets = 0;
+  let sessionDisposed = 0;
+  let modelDisposed = 0;
+  const streaming = {
+    backend: 'Metal', device: { deviceType: 'gpu', name: 'Metal' }, capabilities: { languages: ['ro', 'en'], supportsStreaming: true },
+    supports: () => false, accepts: (f: { kind: string }) => f.kind === 'parakeet_buffered', dispose: () => modelDisposed++,
+    transcribe: async () => ({ text: 'Bună ziua.' }),
+    createSession: () => {
+      sessions++;
+      return {
+        dispose: () => sessionDisposed++,
+        stream: async (options: object) => {
+          asked.push(options);
+          let fed = 0;
+          const words = ['Bună', 'ziua', 'tuturor.'];
+          return {
+            feed: async () => void fed++,
+            finalize: async () => void (fed = words.length + 1),
+            reset: () => void resets++,
+            get text() {
+              return { committed: ` ${words.slice(0, Math.max(0, fed - 1)).join(' ')}`, tentative: fed && fed <= words.length ? ` ${words[fed - 1].slice(0, 2)}` : '' };
+            },
+          };
+        },
+      };
+    },
+  };
+  const engine = new TranscribeCppEngine({ modelPath: 'nemotron-labs-unified-asr-0.6b-Q8_0.gguf', language: 'ro', load: async () => streaming as any });
+  await engine.load();
+  const geometry = { leftMs: 5600, chunkMs: 160, rightMs: 400 };
+  const s1 = await engine.openStream(geometry);
+  const texts = [await s1.feed(new Float32Array(1600)), await s1.feed(new Float32Array(1600)), await s1.feed(new Float32Array(1600))];
+  const whole = await s1.finish();
+  s1.close();
+  s1.close();
+  const s2 = await engine.openStream(geometry);
+  s2.close();
+  const offline = new TranscribeCppEngine({ modelPath: 'canary-1b-v2-Q8_0.gguf', language: 'ro', load: async () => ({ ...streaming, capabilities: { languages: ['ro'] }, createSession: undefined }) as any });
+  await offline.load();
+  const refused = await offline.openStream(geometry).then(() => 'opened', (err) => err.message);
+  await engine.unload();
+  t.check('UNIT-ENG-09', 'a model transcribe.cpp streams (Nemotron unified, #109): told the language and the buffered geometry, append-only commits; each feed gives the committed and tentative text so far, finish() the whole; close() ends the stream once, the next stream reuses the session; unload() frees both; a model that cannot stream refuses',
+    engine.device === 'GPU (Metal)' && JSON.stringify(asked[0]) === JSON.stringify({ language: 'ro', commitPolicy: 'stable_prefix', family: { kind: 'parakeet_buffered', ...geometry } })
+      && texts.join('|') === 'Bu|Bună zi|Bună ziua tu' && whole === 'Bună ziua tuturor.' && resets === 2 && sessions === 1 && asked.length === 2
+      && sessionDisposed === 1 && modelDisposed === 1 && !offline.canStream && /cannot stream/.test(refused),
+    `options ${JSON.stringify(asked[0])}; texts ${texts.join(' | ')}; finished "${whole}"; ${resets} resets, ${sessions} session(s), disposed session ${sessionDisposed} model ${modelDisposed}; offline: ${refused}`);
+}
+
 // ---------- GPU first, CPU only as the fallback ----------
 // Every local model that can use the GPU is on an engine that tries the GPU first (stand-ins for the GPU: none in tests).
 {
@@ -3336,6 +3391,49 @@ if (!silero) {
     ['## Accuracy and speed', '## Live text', '## Noise, a quiet speaker', '## Silence and noise alone', '## Models that could not run', model.label, describeMachine(info), 'side by side', 'cannot load'].every((x) => report.includes(x))
       && args.minutes === 120 && args.parallel === 1 && JSON.stringify(args.models) === '["a","b"]' && args.sizes.accuracy === 10 && args.sizes.live === STAGES.live.full && args.label === 'My-Laptop-1' && parseArgs([]).minutes === 60,
     `${report.length} chars; ${JSON.stringify({ minutes: args.minutes, parallel: args.parallel, label: args.label })}`);
+}
+
+// ---------- streaming live text (#109, scripts/live-stream-bench.ts): a sentence streamed, on the simulated clock ----------
+{
+  // UNIT-BENCH-09: a stand-in stream writes a word per 0.8 s of audio from 1.0 s on, its first 3 letters for 0.4 s; feeds
+  // take ~0 ms, so a text is on screen when its audio is there. The final model writes the sentence with one word
+  // changed, the way Canary corrects the streaming model.
+  const words = ['Astăzi', 'vorbim', 'despre', 'modelele', 'noi', 'azi'];
+  const seconds = 5.2;
+  const samples = new Float32Array(Math.round(seconds * SR));
+  let fedSec = 0;
+  let closes = 0;
+  const textAt = (sec: number) => {
+    const n = Math.max(0, Math.floor((sec - 1.0) / 0.4 + 1e-9) + 1);
+    const done = Math.floor(n / 2);
+    return [...words.slice(0, done), ...(n % 2 && done < words.length ? [words[done].slice(0, 3)] : [])].join(' ');
+  };
+  const open = async () => ({
+    feed: async (chunk: Float32Array) => ((fedSec += chunk.length / SR), textAt(fedSec)),
+    finish: async () => words.join(' '),
+    close: () => void closes++,
+  });
+  const finalModel = { transcribe: async () => ({ text: 'Astăzi vorbim despre modelele noastre azi.', ms: 5, model: 'stand-in' }) } as unknown as Transcriber;
+  const r = await liveSentenceStreamed(open, finalModel, samples);
+  const steadyShown: string[] = [];
+  const steadyText = new SteadyText();
+  for (const u of r.updates) {
+    const text = steadyText.update(u.text);
+    if (text) steadyShown.push(text);
+  }
+  const partial = steadyShown.some((text) => text.split(' ').some((w) => !words.includes(w)));
+  t.check('UNIT-BENCH-09', 'a streamed sentence (#109): fed 100 ms at a time, the text on screen when its audio is there; the raw line shows half-written words and so erases some, Steady live text keeps each word back until it is whole and erases only what the final changed; the final replaces one word on screen; the stream\'s own text, closed once, no wait for the final',
+    r.feeds === 52 && r.updates.length === 10 && Math.abs((r.firstLive.raw as number) - 1.0) < 0.06 && (r.firstAudio.raw as number) <= (r.firstLive.raw as number)
+      && (r.firstLive.steady as number) > (r.firstLive.raw as number) && !partial && r.raw.erased > r.steady.erased && r.steady.erased === 1
+      && r.replaced.steady === 1 && r.streamText === 'Astăzi vorbim despre modelele noi azi' && r.final.wait === 0 && r.final.text === 'Astăzi vorbim despre modelele noastre azi.' && closes === 1,
+    `${r.feeds} feeds, ${r.updates.length} updates (${r.updates.map((u) => `${u.at} s "${u.text}"`).join(', ')}); first words raw ${r.firstLive.raw} s, steady ${r.firstLive.steady} s, audio alone ${r.firstAudio.raw} s; erased raw ${r.raw.erased}, steady ${r.steady.erased}; replaced ${JSON.stringify(r.replaced)}; steady lines ${steadyShown.join(' | ')}`);
+  t.check('UNIT-BENCH-09', 'the words on screen the final did not keep: one changed word, none when the final only adds, all when there is no common word; nothing on screen replaces nothing',
+    replacedWords('Ana are pere', 'Ana are mere.') === 1 && replacedWords('Ana are', 'Ana are mere roșii.') === 0 && replacedWords('unu doi', 'trei patru') === 2 && replacedWords('', 'Ana are mere.') === 0 && replacedWords(undefined, 'x') === 0,
+    `${replacedWords('Ana are pere', 'Ana are mere.')}, ${replacedWords('Ana are', 'Ana are mere roșii.')}, ${replacedWords('unu doi', 'trei patru')}, ${replacedWords('', 'Ana are mere.')}`);
+  const frames = Object.entries(LATENCIES).filter(([sec, g]) => Math.abs((g.chunkMs + g.rightMs) / 1000 - Number(sec)) < 1e-9 && [g.leftMs, g.chunkMs, g.rightMs].every((ms) => ms % 80 === 0));
+  t.check('UNIT-BENCH-09', 'each look-ahead setting of the measurement is chunk + right, in whole 80 ms encoder frames, with NVIDIA\'s 5.6 s of context',
+    frames.length === Object.keys(LATENCIES).length && Object.values(LATENCIES).every((g) => g.leftMs === 5600) && ['0.32', '0.56', '1.12'].every((k) => k in LATENCIES),
+    Object.entries(LATENCIES).map(([k, g]) => `${k}: ${g.leftMs}/${g.chunkMs}/${g.rightMs}`).join(', '));
 }
 
 // ---------- the noise-removal measurement (#75, scripts/denoise-bench.ts): its audio, DeepFilterNet's build, a whole run on stand-ins ----------

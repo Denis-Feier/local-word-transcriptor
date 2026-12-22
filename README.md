@@ -417,6 +417,15 @@ with its attenuation limited to 12 dB; transcribes before and after with Canary 
 the plan's gate: noise at 10 dB down by a third, the clean clips unchanged, some gain with the other voice. About 10
 minutes on an M5; results in `benchmarks/denoise/<date>_<label>/report.md`. It ships nothing in the app.
 
+**Streaming live text ([#109](https://github.com/Denis-Feier/local-word-transcriptor/issues/109)).** `npm run
+benchmark:live-stream -- --stream models/nemotron-labs-unified-asr-0.6b-Q8_0.gguf` asks whether a streaming model should
+write the grey live line while Canary keeps writing every final line: Nemotron unified 0.6B
+([GGUF](https://huggingface.co/handy-computer/nemotron-labs-unified-asr-0.6b-gguf), Q8_0, 740 MB, into `models/`) streams
+each of the suite's 40 live-text sentences through transcribe.cpp at 0.32, 0.56 and 1.12 s of look-ahead, against
+today's live line (Canary's guesses with Steady live text): first words, erasure, coverage, the words the final
+replaces, the stream's own WER, model and CPU time, memory with both models loaded. Results in
+`benchmarks/runs/<date>_live-stream_<label>/report.md`. It ships nothing in the app.
+
 ## Comparing models on your own audio
 
 Published benchmarks are read speech recorded close to the mic. The only reliable test is your room, your voices, your vocabulary:
@@ -552,6 +561,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/setup-tests.ts`, `test/preflight.ts`, `test/system.ts` | Gets another computer ready for the benchmark and the stress tier (`npm run setup:tests`; `npm run benchmark-then-stress` also runs both, the benchmark first), the checks before a stress run (`STRESS-PRE`), and the tier's readings on macOS, Windows and Linux |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
 | `scripts/denoise-bench.ts`, `lib/benchmark/denoise.ts` | The noise-removal measurement of #75 (`npm run benchmark:denoise`): the benchmark's inputs before and after DeepFilterNet 3, and gate G75 |
+| `scripts/live-stream-bench.ts` | The streaming live text measurement of #109 (`npm run benchmark:live-stream`): Nemotron unified streaming the live line beside Canary's final, against Canary's guesses with Steady live text |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
 | `desktop/main.ts` | The desktop app (Electron): starts the server in the background, opens its page, sends the caption window to the projector, data folders per user; a window shows once painted, in the theme's colour |
 | `desktop/port.ts` | The desktop app's port: always 41721 while it is free, so the page keeps its theme, mics and projector settings |
