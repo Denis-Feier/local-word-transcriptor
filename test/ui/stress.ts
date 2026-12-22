@@ -13,7 +13,7 @@ import { MODELS, isInstalled, isAvailable } from '../../lib/models.ts';
 import { TUNING, tuningFrom } from '../../lib/tuning.ts';
 import { ROOT, SR, coolDown, cooledWords, fakeServer, freePort, outOfPlace, saveWav, scratch, serverMemory, settledMemory, silence, sleep, startServer, suite, thermalPressure } from '../helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, freeze, openFiles, thaw } from '../system.ts';
-import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, serverMemoryOk, table, voices, windowOffsets, windows } from '../meeting.ts';
+import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, serverMemoryOk, slowOverlapping, slowOverlappingMd, table, voices, windowOffsets, windows } from '../meeting.ts';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -108,10 +108,10 @@ async function devtools(w) {
     gc: () => d.sendCommand('HeapProfiler.collectGarbage'),
     /** Every WebSocket the page opened: frames sent (audio, wall time) and finals received (with wall time). */
     async sockets() {
-      const conns = new Map(); // requestId -> { sent: [wall], finals: [], opened }; failed retries never open
+      const conns = new Map(); // requestId -> { sent: [wall], finals: [], empty: [], opened }; failed retries never open
       let opened = 0;
       d.on('message', (e, method, params) => {
-        if (method === 'Network.webSocketCreated') conns.set(params.requestId, { sent: [], finals: [], opened: false });
+        if (method === 'Network.webSocketCreated') conns.set(params.requestId, { sent: [], finals: [], empty: [], opened: false });
         const c = conns.get(params.requestId);
         if (c && method === 'Network.webSocketHandshakeResponseReceived') Object.assign(c, { opened: true, index: opened++ });
         if (!c) return;
@@ -119,6 +119,9 @@ async function devtools(w) {
         if (method === 'Network.webSocketFrameReceived' && params.response.opcode === 1) {
           const msg = JSON.parse(params.response.payloadData);
           if (msg.type === 'final' && msg.text) c.finals.push({ ...msg, mic: msg.mic ?? 0, arrival: Date.now() });
+          // A sentence that got no text (a copy another mic heard more clearly, or nothing the model could read): a
+          // line on another mic may have waited for it all the same (the soak's slowest lines, #103).
+          else if (msg.type === 'final') c.empty.push({ ...msg, mic: msg.mic ?? 0, arrival: Date.now() });
         }
       });
       await d.sendCommand('Network.enable');
@@ -474,7 +477,9 @@ async function soak() {
       return xs.length ? Math.max(...xs) - Math.min(...xs) : NaN;
     };
     // The delay people see: from when the audio at a line's end was sent, to when the line arrived.
-    const seen = lines.map((l) => ({ ...l, sentSec: undefined, delay: (l.arrival - conn.sent[Math.min(conn.sent.length - 1, Math.max(0, Math.ceil(l.end * 10) - 1))]) / 1000 }));
+    const delayOf = (l: { end: number, arrival: number }) => (l.arrival - conn.sent[Math.min(conn.sent.length - 1, Math.max(0, Math.ceil(l.end * 10) - 1))]) / 1000;
+    const seen = lines.map((l) => ({ ...l, sentSec: undefined, delay: delayOf(l) }));
+    const empty = conn.empty.map((f) => ({ mic: f.mic, start: f.start, end: f.end, text: '', ms: f.ms, arrival: f.arrival, delay: delayOf(f), empty: true }));
     // The 10-minute windows while the page was on screen (SOAK-02, 03), then the hidden part as one (SOAK-09).
     const wasHidden = !Number.isNaN(hidden.from) && hidden.states.length > 0 && hidden.states.every((x) => x === 'hidden');
     const j = judge(truthItems, seen, { groups: wasHidden ? [...windows(hidden.from), { name: 'hidden', start: hidden.from, end: hidden.to }] : windows(length) });
@@ -496,7 +501,14 @@ async function soak() {
       // As in meeting.md and mic3.md (test/stress.ts): what SOAK-02 counts as wrong, to trace it (issue #46).
       '## Lines that are wrong', '',
       ...j.lines.filter((l) => l.kind !== 'ok').slice(0, 50).map((l) => `- ${l.kind} · mic ${l.mic + 1} · ${p(l.start, 1)}–${p(l.end, 1)} s · ${l.text.slice(0, 90)}`),
-      ...j.both.slice(0, 20).map(([a, b]) => `- both mics · ${p(a.start, 1)} s · mic ${a.mic + 1}: ${a.text.slice(0, 60)} · mic ${b.mic + 1}: ${b.text.slice(0, 60)}`), ''].join('\n'));
+      ...j.both.slice(0, 20).map(([a, b]) => `- both mics · ${p(a.start, 1)} s · mic ${a.mic + 1}: ${a.text.slice(0, 60)} · mic ${b.mic + 1}: ${b.text.slice(0, 60)}`), '',
+      // What SOAK-03 counts for lines over other speech, to trace a slow one (#103): each waits for the other mic's
+      // sentence (D5), so the line is listed with that mic's lines over it and what its people really said.
+      '## Lines over other speech that set the p95', '',
+      'In each part, the lines said over someone else\'s speech from the slowest down to the one that sets the part\'s p95 (at least 3). A line waits for the other mic\'s sentence over it (D5): '
+        + 'under it, that mic\'s lines as the server cut them (also a sentence that got no text), how much later each ended, when it arrived and its own delay; then who really spoke there (the script). '
+        + 'Times are seconds of the session; *in the meeting at* places the line in the looped meeting, so the same line can be found in another pass.', '',
+      ...slowOverlappingMd(slowOverlapping(j.lines, [...j.lines, ...empty], truthItems, j.groups))].join('\n'));
 
     const wavs = fs.readdirSync(server.transcripts).filter((n) => n.endsWith('.wav')).map((n) => ({ n, sec: (fs.statSync(path.join(server.transcripts, n)).size - 44) / 2 / SR }));
     const recorded = (stop - start) / 1000;
@@ -507,8 +519,9 @@ async function soak() {
     t.check('STRESS-SOAK-03', 'the delay people see: solo lines p95 ≤ 2 s in every 10 minutes, the last no more than 0.5 s above the first; lines over other speech p95 ≤ 10 s',
       p95.every((x) => x <= 2) && p95.at(-1) <= p95[0] + 0.5 && overlapP95.every((x) => x <= 10),
       `solo p95 per 10 min: ${p95.map((x) => p(x, 1)).join(', ')} s; overlapping: ${overlapP95.map((x) => p(x, 1)).join(', ') || '—'} s`);
-    // Every sample, to trace a failure (#48).
-    fs.writeFileSync(path.join(OUT, 'soak.json'), JSON.stringify({ samples }));
+    // Every sample, to trace a failure (#48), and every line the page got, judged, with its delay (#103).
+    fs.writeFileSync(path.join(OUT, 'soak.json'), JSON.stringify({ samples, offsets, perWindow: perWindow.map((w) => ({ start: w.start, offsets: w.offsets })),
+      lines: [...j.lines.map(({ mic, start, end, text, ms, arrival, delay, kind, solo }) => ({ mic, start, end, text, ms, arrival, delay, kind, solo })), ...empty] }));
     const warm = Math.min(1800, (minutes * 60) / 4);
     const series = (value) => samples.map((s) => ({ at: s.sec, value: value(s) }));
     // SOAK-04 (#48): judged on what the page's code controls. The process's own memory (its caches, fonts and drawing)
