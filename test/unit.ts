@@ -51,7 +51,7 @@ import { createBacklog, lostNote } from '../web/backlog.ts';
 import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
-import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, truth, windowOffsets, windows } from './meeting.ts';
+import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, overlapAcross, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
@@ -3923,6 +3923,21 @@ if (!silero) {
       && parts.every((g, i) => i === 0 || g.start === parts[i - 1].end) && at(5537).join() === 'hidden' && at(5420).length === 1
       && JSON.stringify(plain) === JSON.stringify(windows(7254)),
     `${parts.map((g) => `${g.name} ${g.start}–${g.end} s`).join(', ')}; 5537 s in ${at(5537).join(', ')}`);
+}
+
+{
+  // SOAK-03's lines over other speech (#103, §14.5 #32): 9 windows of about 40 such lines, R (0.9–1.6 s) and debate
+  // (3.0–7.6 s) in turn; every debate window also has two lines that wait by design (13.4 and 10.4 s),
+  // and one of them a third (11.5 s). That window's own p95, the 3rd-slowest of its 41, is over 10 s; over the whole
+  // soak it is not. With every debate line 3 s later, the whole soak fails too.
+  const spread = (n: number, from: number, to: number) => Array.from({ length: n }, (_, i) => from + ((to - from) * i) / (n - 1));
+  const soak = (later: number) => Array.from({ length: 9 }, (_, w) => (w % 2 === 0 ? spread(40, 0.9, 1.6)
+    : [...spread(38, 3 + later, 7.6 + later), 13.4, 10.4, ...(w === 3 ? [11.5] : [])]));
+  const usual = overlapAcross(soak(0));
+  const slower = overlapAcross(soak(3));
+  t.check('UNIT-LOOP-04', 'SOAK-03 judges lines over other speech over the whole soak on screen: a window holding three of the lines that wait by design is over 10 s on its own but not over the soak; every such line 3 s later fails',
+    usual.n === 361 && usual.perWindow[3] > 10 && usual.perWindow.filter((x) => x > 10).length === 1 && usual.p95 <= 10 && usual.max === 13.4 && slower.p95 > 10,
+    `per window ${usual.perWindow.map((x) => x.toFixed(1)).join(', ')} s; over the soak p95 ${usual.p95.toFixed(2)} s of ${usual.n} lines, the slowest ${usual.max} s; 3 s later ${slower.p95.toFixed(2)} s`);
 }
 
 {

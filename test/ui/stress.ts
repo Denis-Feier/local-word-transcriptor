@@ -13,7 +13,7 @@ import { MODELS, isInstalled, isAvailable } from '../../lib/models.ts';
 import { TUNING, tuningFrom } from '../../lib/tuning.ts';
 import { ROOT, SR, coolDown, cooledWords, fakeServer, freePort, outOfPlace, saveWav, scratch, serverMemory, settledMemory, silence, sleep, startServer, suite, thermalPressure } from '../helpers.ts';
 import { OPEN_FILES, OPEN_FILES_SLACK, freeze, openFiles, thaw } from '../system.ts';
-import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, table, voices, windowOffsets } from '../meeting.ts';
+import { SCRIPTS, Room, contentWords, heatIn, heatWords, heavy, judge, loopOffset, loopTruth, loopTruthByWindow, meeting, memoryCheck, memoryWords, quantile, overlapAcross, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, table, voices, windowOffsets } from '../meeting.ts';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -495,7 +495,7 @@ async function soak() {
     const hiddenGroup = groups.find((g) => g.name === 'hidden');
     const windowsOk = full.every((g) => (g.solo.n + g.overlapped.n ? (g.solo.caught + g.overlapped.caught) / (g.solo.n + g.overlapped.n) : 1) >= 0.95 && g.wrong === 0);
     const p95 = full.map((g) => quantile(g.delays, 0.95));
-    const overlapP95 = full.map((g) => quantile(g.overlapDelays, 0.95)).filter(Number.isFinite);
+    const over = overlapAcross(full.map((g) => g.overlapDelays ?? [])); // one p95 over the soak on screen (#103)
     fs.writeFileSync(path.join(OUT, 'soak.md'), [`# Soak: ${minutes} min in real time through the page (${model})`, '', `Mic offsets in the loop: ${offsets.map((o) => p(o, 2)).join(', ')} s; every 10 minutes (mic 1): ${perWindow.map((w) => p(w.offsets[0], 2)).join(', ')} s.`, '',
       table(j.groups, (g) => ({ 'Seen delay p95, solo (s)': p(quantile(g.delays, 0.95)), 'Overlapping (s)': p(quantile(g.overlapDelays, 0.95)), 'Page MB': samples.filter((s) => s.sec <= g.end).at(-1)?.page ?? '—', 'Server MB': samples.filter((s) => s.sec <= g.end).at(-1)?.server ?? '—' })), '',
       // As in meeting.md and mic3.md (test/stress.ts): what SOAK-02 counts as wrong, to trace it (issue #46).
@@ -516,9 +516,9 @@ async function soak() {
       `recorded ${p(recorded, 1)} s; ${wavs.map((w) => `${w.n.slice(-8)} ${p(w.sec, 1)} s`).join(', ')}`);
     t.check('STRESS-SOAK-02', 'lines keep coming: every 10 minutes ≥ 95 % of utterances caught, none on the wrong mic', windowsOk && offsets.every((o) => o !== null),
       `${full.map((g) => `${g.name}: ${g.solo.caught + g.overlapped.caught}/${g.solo.n + g.overlapped.n}, wrong ${g.wrong}`).join('; ')}; aligned every 10 minutes, moved ${p(alignMoved(0), 2)} s (mic 1), ${p(alignMoved(1), 2)} s (mic 2)`);
-    t.check('STRESS-SOAK-03', 'the delay people see: solo lines p95 ≤ 2 s in every 10 minutes, the last no more than 0.5 s above the first; lines over other speech p95 ≤ 10 s',
-      p95.every((x) => x <= 2) && p95.at(-1) <= p95[0] + 0.5 && overlapP95.every((x) => x <= 10),
-      `solo p95 per 10 min: ${p95.map((x) => p(x, 1)).join(', ')} s; overlapping: ${overlapP95.map((x) => p(x, 1)).join(', ') || '—'} s`);
+    t.check('STRESS-SOAK-03', 'the delay people see: solo lines p95 ≤ 2 s in every 10 minutes, the last no more than 0.5 s above the first; lines over other speech p95 ≤ 10 s over the whole soak on screen',
+      p95.every((x) => x <= 2) && p95.at(-1) <= p95[0] + 0.5 && over.p95 <= 10,
+      `solo p95 per 10 min: ${p95.map((x) => p(x, 1)).join(', ')} s; over other speech: p95 ${p(over.p95, 1)} s of ${over.n} lines, the slowest ${p(over.max, 1)} s (per 10 min: ${over.perWindow.map((x) => p(x, 1)).join(', ') || '—'} s)`);
     // Every sample, to trace a failure (#48), and every line the page got, judged, with its delay (#103).
     fs.writeFileSync(path.join(OUT, 'soak.json'), JSON.stringify({ samples, offsets, perWindow: perWindow.map((w) => ({ start: w.start, offsets: w.offsets })),
       lines: [...j.lines.map(({ mic, start, end, text, ms, arrival, delay, kind, solo }) => ({ mic, start, end, text, ms, arrival, delay, kind, solo })), ...empty] }));

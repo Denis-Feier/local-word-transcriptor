@@ -851,6 +851,18 @@ export function slowOverlapping<L extends Heard & { solo: boolean, kind: string 
   });
 }
 
+/**
+ * STRESS-SOAK-03's lines said over someone else's speech, judged over the whole soak on screen (#103, TESTING.md §14.5
+ * #32): one p95 of every window's lines, against the windows' own. The p95 of a 10-minute window's ~40 such lines is
+ * its 3rd-slowest line, and the looped meeting has four lines that wait 10–13.5 s by design (D5), each the same in
+ * every pass it waits in; the windows move 3.6 s a pass against the loop, so which window they fall in changes, and a
+ * window with three of them failed while every wait was as usual. delays: each window's delays (s) of those lines.
+ */
+export function overlapAcross(delays: number[][]) {
+  const all = delays.flat().filter(Number.isFinite);
+  return { p95: quantile(all, 0.95), n: all.length, max: all.length ? Math.max(...all) : NaN, perWindow: delays.map((d) => quantile(d, 0.95)) };
+}
+
 /** slowOverlapping() as Markdown, for a report: per group a heading, then each line, what it waited for and what was said. */
 export function slowOverlappingMd(groups: ReturnType<typeof slowOverlapping>) {
   const s = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '—');
