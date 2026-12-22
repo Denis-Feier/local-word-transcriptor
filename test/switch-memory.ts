@@ -56,7 +56,10 @@ function reliefFn(): (() => number) | null {
   }
   return null;
 }
-const relief = reliefFn();
+// Looked up on first use: transcribe-cpp sets Koffi's configuration when it is first imported, which Koffi refuses
+// once any library is loaded, so libSystem/libc is loaded only after the base model is up.
+let reliefCache: (() => number) | null | undefined;
+const relief = () => (reliefCache === undefined ? (reliefCache = reliefFn()) : reliefCache);
 
 /** Sentences to transcribe: FLEURS readings when the benchmark data is here, else the test fixture. */
 function sentences(): Float32Array[] {
@@ -122,8 +125,9 @@ async function afterUnload(label: string, last: boolean) {
   gc!();
   await sleep(1000);
   await measure(`${label}: after GC`);
-  if (last && relief) {
-    const freed = relief();
+  const give = last ? relief() : null;
+  if (give) {
+    const freed = give();
     await sleep(1000);
     await measure(`${label}: after relief (${typeof freed === 'number' ? freed.toFixed(0) : freed})`);
   }
