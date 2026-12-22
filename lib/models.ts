@@ -31,8 +31,8 @@ const MEL_FILTERS_URL = 'https://raw.githubusercontent.com/openai/whisper/main/w
  * Speech-to-text models the app can switch between, in ranking order. WER = word error rate on the FLEURS Romanian
  * benchmark (read speech; lower is better), from the sources noted in `notes`.
  * `tier` and `reason` (#28) come from the one-hour benchmark on an M5 (benchmarks/runs/2026-11-02_20-09_mac-m5, and
- * 2026-11-08_17-28_mac-m5 for the two models of #60: the same 100 FLEURS clips for every model; WER with diacritics,
- * speed, live-text steadiness, noise, silence):
+ * 2026-11-08_17-28_mac-m5 for the two models of #60, 2026-12-22_19-44_darwin for TranscribePsy2 (#113): the same 100
+ * FLEURS clips for every model; WER with diacritics, speed, live-text steadiness, noise, silence):
  *   'recommended'  within reach of the best local model, steady live text, fast enough to refresh it every 0.5 s,
  *                  a license that allows the use; the menu lists them first
  *   'other'        the rest, each with its reason in one line (less accurate, slow, no punctuation, a license, Python)
@@ -65,15 +65,33 @@ export const MODELS: Model[] = [
     url: `${HF}handy-computer/canary-1b-v2-gguf/resolve/main/canary-1b-v2-Q8_0.gguf`,
   },
   {
-    id: 'parakeet-ultra',
-    label: 'Parakeet Ultra 0.6B',
+    id: 'transcribepsy2-0.6b',
+    label: 'TranscribePsy2 0.6B (Tether)',
     tier: 'recommended',
-    reason: 'fast (72×), 10 % WER, CC-BY',
+    reason: '9.2 % WER, fast, steady live text, holds up with a voice behind',
     engine: 'transcribe.cpp',
     size: '740 MB',
-    notes: 'Moondream retrain of Parakeet v3. Romanian WER ~9–10 %. Very fast on the GPU.',
-    file: 'parakeet-ultra-Q8_0.gguf',
-    url: `${HF}handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q8_0.gguf`,
+    downloadSize: '2.6 GB', // converted locally; only the 740 MB result is kept
+    notes: "Tether's fine-tune of Parakeet TDT 0.6B v3 (Dec 2026), the same 25 languages. FLEURS Romanian WER 9.2 % (measured here; 8.8 % without diacritics). Apache-2.0 (Tether); its base model CC-BY-4.0. Converted locally from its .nemo. GPU.",
+    file: 'transcribepsy2-0.6b-Q8_0.gguf',
+    // Its makers' own GGUF is for their engine (`parakeet-ctc`), which transcribe.cpp refuses (#113); the .nemo, at a
+    // fixed revision, converts into the file transcribe.cpp's own converter makes. Its optional clean mode is left out.
+    parakeet: {
+      url: `${HF}qvac/TranscribePsy2-0.6B/resolve/262713ce81f8284619a16847a53c98554b07ee4c/TranscribePsy2-0.6B.nemo`,
+      sha256: 'd6cf872099bfaab732c62c071d8efcda275ce46819d5a8e9c6c5f5030491bccc',
+      mb: 2498,
+      repo: 'qvac/TranscribePsy2-0.6B',
+      name: 'TranscribePsy2 0.6B',
+      variant: 'tdt-0.6b-transcribepsy2',
+      version: 'v2',
+      sizeLabel: '0.6B',
+      author: 'Tether AI Research',
+      organization: 'qvac',
+      license: 'apache-2.0',
+      licenseName: 'Apache License 2.0',
+      licenseLink: 'https://www.apache.org/licenses/LICENSE-2.0',
+      languages: PARAKEET_V3_LANGUAGES,
+    },
   },
   {
     id: 'jackrabbit-110m-ro',
@@ -104,33 +122,15 @@ export const MODELS: Model[] = [
     url: `${HF_WHISPER}ggml-large-v3-q5_0.bin`,
   },
   {
-    id: 'transcribepsy2-0.6b',
-    label: 'TranscribePsy2 0.6B (Tether)',
+    id: 'parakeet-ultra',
+    label: 'Parakeet Ultra 0.6B',
     tier: 'other',
-    reason: '9.1 % WER, better than Parakeet Ultra; not yet in the full suite',
+    reason: '10 % WER, fast (72×); TranscribePsy2 is more accurate, CC-BY',
     engine: 'transcribe.cpp',
     size: '740 MB',
-    downloadSize: '2.6 GB', // converted locally; only the 740 MB result is kept
-    notes: "Tether's fine-tune of Parakeet TDT 0.6B v3 (Dec 2026), the same 25 languages. FLEURS Romanian WER 8.7 % (measured here, without diacritics). Apache-2.0 (Tether); its base model CC-BY-4.0. Converted locally from its .nemo. GPU.",
-    file: 'transcribepsy2-0.6b-Q8_0.gguf',
-    // Its makers' own GGUF is for their engine (`parakeet-ctc`), which transcribe.cpp refuses (#113); the .nemo, at a
-    // fixed revision, converts into the file transcribe.cpp's own converter makes. Its optional clean mode is left out.
-    parakeet: {
-      url: `${HF}qvac/TranscribePsy2-0.6B/resolve/262713ce81f8284619a16847a53c98554b07ee4c/TranscribePsy2-0.6B.nemo`,
-      sha256: 'd6cf872099bfaab732c62c071d8efcda275ce46819d5a8e9c6c5f5030491bccc',
-      mb: 2498,
-      repo: 'qvac/TranscribePsy2-0.6B',
-      name: 'TranscribePsy2 0.6B',
-      variant: 'tdt-0.6b-transcribepsy2',
-      version: 'v2',
-      sizeLabel: '0.6B',
-      author: 'Tether AI Research',
-      organization: 'qvac',
-      license: 'apache-2.0',
-      licenseName: 'Apache License 2.0',
-      licenseLink: 'https://www.apache.org/licenses/LICENSE-2.0',
-      languages: PARAKEET_V3_LANGUAGES,
-    },
+    notes: 'Moondream retrain of Parakeet v3. Romanian WER ~9–10 %. Very fast on the GPU.',
+    file: 'parakeet-ultra-Q8_0.gguf',
+    url: `${HF}handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q8_0.gguf`,
   },
   {
     id: 'orukeet',

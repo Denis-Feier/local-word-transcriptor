@@ -246,13 +246,14 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
 
 // ---------- model list ----------
 // The ranking (#28): every model has a tier for the menu's two groups and a one-line reason; the recommended ones are
-// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5), and the catalogue is in ranking order.
+// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5; TranscribePsy2 in 2026-12-22_19-44_darwin), and the
+// catalogue is in ranking order.
 {
   const tiers = MODELS.map((m) => m.tier);
   const recommended = MODELS.filter((m) => m.tier === 'recommended').map((m) => m.id);
   const longReason = MODELS.filter((m) => !m.reason || m.reason.length > 70 || /\n/.test(m.reason));
-  t.check('UNIT-MODEL-02', 'every model has a tier (recommended/other) and a one-line reason of at most 70 characters; Canary and Parakeet Ultra are the recommended ones, listed first; the cloud model is never recommended',
-    tiers.every((x) => ['recommended', 'other'].includes(x)) && !longReason.length && JSON.stringify(recommended) === '["canary-1b-v2","parakeet-ultra"]'
+  t.check('UNIT-MODEL-02', 'every model has a tier (recommended/other) and a one-line reason of at most 70 characters; Canary and TranscribePsy2 are the recommended ones, listed first; the cloud model is never recommended',
+    tiers.every((x) => ['recommended', 'other'].includes(x)) && !longReason.length && JSON.stringify(recommended) === '["canary-1b-v2","transcribepsy2-0.6b"]'
       && MODELS.slice(0, recommended.length).every((m) => m.tier === 'recommended') && (MODELS.find((m) => m.cloud) as Model).tier === 'other',
     `recommended ${recommended.join(', ')}; ${longReason.length ? `reasons too long: ${longReason.map((m) => m.id).join(', ')}` : 'every reason fits'}`);
 }
@@ -400,14 +401,15 @@ const sha256Of = (file: string) => crypto.createHash('sha256').update(fs.readFil
   const psy2 = findModel('transcribepsy2-0.6b');
   const ids = MODELS.map((m) => m.id);
   const spec = psy2?.parakeet;
-  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, in Other after Whisper large-v3 and before Orukeet (by its measured WER), offered in the desktop app; its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
-    psy2?.engine === 'transcribe.cpp' && psy2.tier === 'other' && !psy2.url && !psy2.python && psy2.file === 'transcribepsy2-0.6b-Q8_0.gguf'
+  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, the recommended second after Canary, offered in the desktop app; Parakeet Ultra, which it beat in every measure, in Other between Whisper large-v3 and Orukeet (by its WER); its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
+    psy2?.engine === 'transcribe.cpp' && psy2.tier === 'recommended' && !psy2.url && !psy2.python && psy2.file === 'transcribepsy2-0.6b-Q8_0.gguf'
       && Boolean(psy2.downloadSize) && isAvailable(psy2, { python: false })
-      && ids.indexOf('transcribepsy2-0.6b') === ids.indexOf('whisper-large-v3') + 1 && ids.indexOf('orukeet') === ids.indexOf('transcribepsy2-0.6b') + 1
+      && ids.indexOf('transcribepsy2-0.6b') === 1 && findModel('parakeet-ultra')?.tier === 'other'
+      && ids.indexOf('parakeet-ultra') === ids.indexOf('whisper-large-v3') + 1 && ids.indexOf('orukeet') === ids.indexOf('parakeet-ultra') + 1
       && /^https:\/\/huggingface\.co\/qvac\/TranscribePsy2-0\.6B\/resolve\/[0-9a-f]{40}\/TranscribePsy2-0\.6B\.nemo$/.test(spec?.url ?? '')
       && /^[0-9a-f]{64}$/.test(spec?.sha256 ?? '') && spec?.repo === 'qvac/TranscribePsy2-0.6B' && spec.license === 'apache-2.0'
       && spec.languages.length === 25 && spec.languages.includes('ro'),
-    `${psy2?.engine} ${psy2?.tier} ${psy2?.file}, at ${ids.indexOf('transcribepsy2-0.6b')} (Whisper large-v3 ${ids.indexOf('whisper-large-v3')}, Orukeet ${ids.indexOf('orukeet')}); ${spec?.url}; ${spec?.license}, ${spec?.languages.length} languages`);
+    `${psy2?.engine} ${psy2?.tier} ${psy2?.file}, at ${ids.indexOf('transcribepsy2-0.6b')}; Parakeet Ultra ${findModel('parakeet-ultra')?.tier} at ${ids.indexOf('parakeet-ultra')} (Whisper large-v3 ${ids.indexOf('whisper-large-v3')}, Orukeet ${ids.indexOf('orukeet')}); ${spec?.url}; ${spec?.license}, ${spec?.languages.length} languages`);
 
   // The conversion against transcribe.cpp's own, and its rounding: half floats as ggml writes them (round to nearest
   // even, overflow to infinity, subnormals), and a Q8_0 block of 32 values, then an all-zero one (scale 0).
