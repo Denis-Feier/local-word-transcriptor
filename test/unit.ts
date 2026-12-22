@@ -51,7 +51,7 @@ import { createBacklog, lostNote } from '../web/backlog.ts';
 import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
-import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, truth, windowOffsets, windows } from './meeting.ts';
+import { FOUR_MIC_ROOM, MICS, Room, backlogCaught, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
@@ -3909,6 +3909,51 @@ if (!silero) {
       && md.includes('**7.8 s** · mic 1') && md.includes('sentence with no line') && (md.match(/said by person 2/g) ?? []).length >= 4,
     `first 10 min: ${a.n} lines, ${a.slow.length} listed, p95 ${a.p95.toFixed(2)} s: ${a.slow.map((l) => `${l.delay.toFixed(2)} s (mic ${l.mic + 1}, over ${l.waited.length} line(s), ${l.said.length} sentence(s) said)`).join('; ')}; `
       + `next 10 min: ${b.n} lines, ${b.slow.length} listed (${b.slow.map((l) => l.delay.toFixed(1)).join(', ')}), p95 ${b.p95.toFixed(1)} s`);
+}
+
+{
+  // STRESS-NET-01's buffered audio on a connection whose clock jumps (2026-12-22, `f4fce81`). The page was away 240 s,
+  // and the connection it opened after holds those 240 s, then 420 s more, until a freeze that outlasts its 5-minute
+  // backlog drops 48 s (D6): from 420 s on, the session clock goes on with audio 48 s later in the meeting. The loop is
+  // UNIT-LOOP-01's meeting of 50 sentences (one every 20 s, each with a short reply), and the connection runs on to
+  // 1,500 s, so most of its lines come after the jump. Aligned on all of them, each mic takes the clock after the jump
+  // and the backlog is judged 48 s off; aligned on the lines before it, the backlog is caught whole.
+  const bank = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'meeting-ro.txt'), 'utf8').split('\n').map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && l.split(' ').length >= 5).slice(0, 50);
+  const replies = ['Exact.', 'Sigur.', 'De acord.', 'Mulțumesc!'];
+  const P = 1200;
+  const utterances: any[] = [];
+  bank.forEach((text, i) => {
+    const start = 60 + i * 20;
+    const end = start + Math.min(12, 0.4 * text.split(' ').length);
+    const person = i % 2;
+    utterances.push({ person, home: person, start, end, text, first: true, solo: false });
+    utterances.push({ person: 1 - person, home: 1 - person, start: end - 2, end: end - 1, text: replies[i % 4], first: true, solo: false, short: true });
+  });
+  const m = { utterances };
+  const OFF = 7.5; // the meeting's second at the connection's second 0
+  const JUMP_AT = 420;
+  const DROPPED = 48;
+  const lines: any[] = [];
+  for (let k = 0; k < 2; k++) {
+    for (const u of utterances) {
+      for (const shift of [0, DROPPED]) {
+        const lag = MICS[u.home].lag + k * P - OFF - shift;
+        const start = u.start + lag - 0.3;
+        if (start < 0 || start >= 1500 || (shift === 0) !== (start < JUMP_AT)) continue;
+        lines.push({ mic: u.home, start, end: u.end + lag + 0.2, text: u.text });
+      }
+    }
+  }
+  lines.sort((a, b) => a.start - b.start);
+  const across = backlogCaught(m, lines, 240, P);
+  const before = backlogCaught(m, lines, 240, P, JUMP_AT);
+  const after = lines.filter((l) => l.start >= JUMP_AT).length;
+  const off = (x) => x.offsets.map((o) => (o === null ? '—' : o.toFixed(2))).join(' / ');
+  t.check('UNIT-LOOP-03', 'STRESS-NET-01\'s buffered audio on a connection whose clock later jumps 48 s (a freeze past the page\'s backlog): aligned on all its lines it is judged 48 s off; aligned on the lines before the jump it is caught whole',
+    after > lines.length / 2 && across.offsets.every((o) => o !== null && Math.abs(o - (OFF + DROPPED)) < 0.5) && across.caught / across.n < 0.5
+      && before.offsets.every((o) => o !== null && Math.abs(o - OFF) < 0.5) && before.n === 10 && before.caught === before.n,
+    `${lines.length} lines, ${after} after the jump at ${JUMP_AT} s; aligned on all (${off(across)} s): ${across.caught}/${across.n} caught; on the lines before the jump (${off(before)} s): ${before.caught}/${before.n}`);
 }
 
 {
