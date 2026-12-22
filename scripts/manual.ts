@@ -94,7 +94,10 @@ async function screenshots() {
       additionalArguments: [`--ui-speakers=${voices}`],
     },
   });
-  const js = (code: string) => win.webContents.executeJavaScript(code);
+  // A script that throws in the page comes back as Electron's bare "Script failed to execute": say which one.
+  const js = (code: string) => win.webContents.executeJavaScript(code).catch((err) => {
+    throw new Error(`${err.message}: ${code.slice(0, 160)}`);
+  });
   const until = async (code: string, ms = 40000) => {
     const t0 = Date.now();
     while (!(await js(code))) {
@@ -165,10 +168,10 @@ async function screenshots() {
     await until(`${finals()} >= 2 && ${live}`);
     await fit();
     // #mics and #levels have no box of their own (display: contents): the marks go on Mic 1's menu and its meter. The
-    // three ticks' marks stand right of their labels, the status's left of it, the theme's right of the swatches.
+    // three ticks' marks stand right of their labels, the status's left of it, the theme's at the swatches' right end.
     await badges([['#toggle', 1], ['#projector', 2], ['#openSettings', 3], ['#mics .field:first-child select', 4], ['#levels .meter', 5, -11, -16],
       ['#model', 6], ['#speaker', 7], ['label:has(#noise)', 8, 150, 0], ['label:has(#saveAudio)', 9, 150, 0], ['label:has(#steadyLive)', 10, 150, 0],
-      ['#copy', 11], ['#status', 12, -30, -2], ['.bar .theme-pick', 13, 1, 1, 'r']]);
+      ['#copy', 11], ['#status', 12, -30, -2], ['.bar .theme-pick', 13, -4, 1, 'r']]);
     await shot('main', page);
     await click('toggle');
 
