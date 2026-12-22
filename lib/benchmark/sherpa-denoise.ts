@@ -9,13 +9,17 @@
 //   node lib/benchmark/sherpa-denoise.ts --denoiser voxlock --enroll enroll.onnx --chunk chunk_int8.onnx [--voice-samples <folder>] -o out a.wav
 //
 // One thread, as a live setting would run it. VoxLock keeps one person's voice: with --voice-samples, the file of the
-// same name in that folder (its loudest 3 s) is the voice to keep, so each file gets a denoiser of its own; without, it
-// takes the loudest 3 s of the input's first 15 s. A model's load is not timed (deep-filter's is not either).
+// same name in that folder (its loudest 3 s) is the voice to keep, so each file gets a denoiser of its own, and the one
+// before it is collected first: its native memory (~35 MB for VoxLock) is freed only when V8 collects its handle, which
+// on its own V8 did too late (12 files: 983 MB against 577 MB collected; four processes of the 70-file batch ran a 16 GB
+// computer out of memory). Without, it takes the loudest 3 s of the input's first 15 s. A model's load is not timed
+// (deep-filter's is not either).
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { decodeWav, encodeWav, SAMPLE_RATE } from '../wav.ts';
+import { exposeGc } from '../vad.ts';
 import type { OfflineSpeechDenoiserConfig } from 'sherpa-onnx-node';
 
 const require = createRequire(import.meta.url);
@@ -67,15 +71,22 @@ export function denoiserConfig(opts: SherpaOpts, voiceSample?: string): OfflineS
 /**
  * Cleans each file into opts.out under its own name, as 16 kHz WAVs, and returns one timing line per file. make(config)
  * gives a denoiser (sherpa-onnx's, or a test's stand-in): one for every file, or one per file when each has its own voice
- * sample. A denoiser whose audio comes back at another rate is refused: the models transcribe 16 kHz.
+ * sample, the one before it dropped and collect()ed first, and a turn of the event loop let go by (sherpa-onnx frees a
+ * collected handle's memory from a callback that runs after the collection's turn). A denoiser whose audio comes back
+ * at another rate is refused: the models transcribe 16 kHz.
  */
-export function denoiseFiles(opts: SherpaOpts, make: (config: OfflineSpeechDenoiserConfig) => DenoiserLike, log: (line: string) => void = console.log) {
+export async function denoiseFiles(opts: SherpaOpts, make: (config: OfflineSpeechDenoiserConfig) => DenoiserLike, log: (line: string) => void = console.log, collect: () => void = exposeGc()) {
   fs.mkdirSync(opts.out, { recursive: true });
   let shared: DenoiserLike | null = null;
   const lines: string[] = [];
-  for (const file of opts.files) {
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  for (const [i, file] of opts.files.entries()) {
     const sample = opts.voiceSamples ? path.join(opts.voiceSamples, path.basename(file)) : undefined;
     if (sample && !fs.existsSync(sample)) throw new Error(`No voice sample for ${path.basename(file)} in ${opts.voiceSamples}`);
+    if (sample && i > 0) {
+      collect(); // the last file's denoiser, out of reach now
+      await turn();
+    }
     const denoiser = sample ? make(denoiserConfig(opts, sample)) : (shared ??= make(denoiserConfig(opts)));
     const { samples, sampleRate } = decodeWav(fs.readFileSync(file));
     const t0 = performance.now();
@@ -98,10 +109,8 @@ export function sherpaDenoiser(config: OfflineSpeechDenoiserConfig): DenoiserLik
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    denoiseFiles(parseSherpaArgs(process.argv.slice(2)), sherpaDenoiser);
-  } catch (err: any) {
+  denoiseFiles(parseSherpaArgs(process.argv.slice(2)), sherpaDenoiser).catch((err) => {
     console.error(`✖ ${err.message}`);
     process.exit(1);
-  }
+  });
 }

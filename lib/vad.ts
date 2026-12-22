@@ -47,7 +47,8 @@ function collectSoon() {
   });
 }
 
-function exposeGc(): () => void {
+/** Node's gc(), turned on just long enough to get it (Node hides it unless started with --expose-gc); a no-op where it cannot be had. */
+export function exposeGc(): () => void {
   if (typeof globalThis.gc === 'function') return globalThis.gc;
   try {
     v8.setFlagsFromString('--expose-gc');
