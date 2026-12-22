@@ -13,7 +13,8 @@
   <p class="edition">Versiunea <span data-version>dev</span> · <span data-date></span></p>
   <p class="lead">Live Transcriber transformă vorbirea în limba română în text, chiar în timp ce oamenii vorbesc.
     Totul rulează pe calculatorul dumneavoastră: fără cont, fără internet după prima pornire, iar sunetul nu
-    părăsește niciodată calculatorul, cu excepția unui model opțional în cloud (secțiunea 8).</p>
+    părăsește niciodată calculatorul, cu excepția unui model opțional în cloud (secțiunea 9). Acest manual se găsește
+    și în aplicație: meniul <i>Help → User manual</i>.</p>
 </header>
 
 <h2><span class="n">1</span>Instalare și prima pornire</h2>
@@ -42,22 +43,23 @@
   provizorie, cât timp cineva vorbește. După o scurtă pauză (circa 0,7 s), propoziția este transcrisă din nou, în
   întregime, și devine <b>neagră</b>: acesta este textul final, care se salvează imediat. Apăsați
   <b class="ui">Stop</b> când ați terminat.</p>
-<figure class="w85">
+<figure class="w75">
   <img src="img/main.png" alt="Fereastra principală în timpul înregistrării, cu butoanele numerotate">
   <figcaption>Înregistrare cu un microfon: două propoziții finale și, dedesubt, varianta provizorie gri.</figcaption>
 </figure>
 <ol class="badges">
-  <li><b class="ui">Start</b> / <b class="ui">Stop</b>: pornește și oprește ascultarea.</li>
+  <li><b class="ui">Start</b> / <b class="ui">Stop</b>: pornește și oprește ascultarea. Cât înregistrează, arată de
+    cât timp.</li>
+  <li><b class="ui">Projector</b>: subtitrări mari pentru proiector sau televizor (secțiunea 6).</li>
+  <li><b class="ui">Settings</b>: tema, setările fiecărui microfon, detectarea vorbirii și afișarea pe proiector
+    (secțiunile 4 și 7).</li>
+  <li><b>Meniul microfonului</b>: ce microfon ascultă. <i>System default</i> este microfonul calculatorului. Sub el,
+    <b class="ui">Add a microphone</b> adaugă unul pentru următoarea persoană (secțiunea 3).</li>
   <li><b>Indicatorul de nivel</b>: se mișcă după sunetul pe care îl aude microfonul și afișează <i>speech</i> când
-    cineva vorbește. Dacă abia se mișcă, microfonul este prea departe.</li>
-  <li><b class="ui">Projector</b>: subtitrări mari pentru proiector sau televizor (secțiunea 5).</li>
-  <li><b class="ui">Settings</b>: detectarea vorbirii și afișarea pe proiector (secțiunea 6).</li>
-  <li><b class="ui">Copy</b>, <b class="ui">Download .txt</b>, <b class="ui">Clear</b>: copiază textul, salvează o
-    copie cu marcaje de timp sau golește ecranul și începe un fișier nou.</li>
-  <li><b class="ui">Model</b>: modelul de recunoaștere a vorbirii. Păstrați-l pe cel implicit (secțiunea 8).</li>
-  <li><b class="ui">Mic 1</b>, <b class="ui">Mic 2</b>: microfoanele care ascultă. <i>System default</i> este
-    microfonul calculatorului. O a doua persoană poate avea un al doilea microfon (secțiunea 3).</li>
-  <li><b class="ui">Speaker</b>: redă vocile pe o boxă din sală (secțiunea 4). <i>None</i> înseamnă oprit.</li>
+    cineva vorbește. Dacă abia se mișcă, microfonul este prea departe. <b class="ui">Mute</b> îl amuțește
+    (secțiunea 3).</li>
+  <li><b class="ui">Model</b>: modelul de recunoaștere a vorbirii. Păstrați-l pe cel implicit (secțiunea 9).</li>
+  <li><b class="ui">Speaker</b>: redă vocile pe o boxă din sală (secțiunea 5). <i>None</i> înseamnă oprit.</li>
   <li><b class="ui">Noise suppression</b>: filtrează zgomotul constant, de exemplu aerul condiționat sau traficul.
     Este oprit implicit, pentru că poate înghiți și vocile slabe sau îndepărtate.</li>
   <li><b class="ui">Save audio</b>: păstrează și înregistrarea, ca fișier audio lângă transcriere (circa 115 MB pe
@@ -65,65 +67,109 @@
   <li><b class="ui">Steady live text</b>: textul gri arată un cuvânt doar după ce modelul este sigur de el și nu mai
     schimbă un cuvânt deja afișat, așa că se citește ușor pe un proiector. Cuvintele apar cu circa jumătate de secundă
     mai târziu. Pornit implicit.</li>
+  <li><b class="ui">Copy</b>, <b class="ui">Download .txt</b>, <b class="ui">Clear</b>: copiază textul, salvează o
+    copie cu marcaje de timp sau golește ecranul și începe un fișier nou.</li>
   <li><b>Starea</b>: modelul folosit și <i>ready</i>; cât se descarcă un model ales, progresul descărcării.</li>
-  <li><b>Tema</b>: un singur clic schimbă aspectul aplicației și al proiectorului: <b class="ui">Simple dark</b>,
-    <b class="ui">Simple light</b>, <b class="ui">SENS dark</b> sau <b class="ui">SENS light</b>. Până alegeți una,
-    aplicația urmează aspectul luminos sau întunecat al calculatorului.</li>
+  <li><b>Tema</b>: un singur clic schimbă aspectul aplicației și al proiectorului. Până alegeți una, aplicația
+    urmează aspectul luminos sau întunecat al calculatorului.</li>
 </ol>
 <p>Transcrierile se salvează în <b>Documente → Live Transcriber</b> (meniul <i>File → Open transcripts folder</i>).
   <b class="ui">Stop</b> și <b class="ui">Start</b> continuă același fișier; <b class="ui">Clear</b> începe unul nou.
   Alegerea microfoanelor și a modelului este ținută minte pentru data viitoare.</p>
 
-<h2><span class="n">3</span>Două persoane, două microfoane</h2>
-<p>Pentru un interviu, un medic și un pacient sau o discuție în doi, dați fiecărei persoane propriul microfon,
-  aproape de ea, și alegeți-l pe al doilea la <b class="ui">Mic 2</b>. Merge orice microfon pe care îl vede
-  calculatorul: încorporat, USB, cu mufă jack, Bluetooth sau receptorul unui set wireless.</p>
-<figure class="w80">
+<h2><span class="n">3</span>Mai multe persoane, mai multe microfoane</h2>
+<p>Pentru un interviu, un medic și un pacient sau o discuție în grup, dați fiecărei persoane propriul microfon,
+  aproape de ea: cel mult patru. Alegeți-l pe următorul la <b class="ui">Add a microphone</b>; <i>None</i> în
+  meniul unui microfon îl scoate din nou. Merge orice microfon pe care îl vede calculatorul: încorporat, USB, cu mufă
+  jack, Bluetooth sau receptorul unui set wireless.</p>
+<figure class="w65">
   <img src="img/two-mics.png" alt="Două microfoane: rândurile colorate după microfon">
   <figcaption>Fiecare rând arată microfonul care l-a auzit, în culoarea acelui microfon.</figcaption>
 </figure>
 <ul>
-  <li>Fiecare rând spune cine l-a auzit: <span class="mic1">Mic 1</span> albastru, <span class="mic2">Mic 2</span>
-    portocaliu, la fel pe proiector și ca <code>Mic 1:</code> / <code>Mic 2:</code> în fișierul salvat. Rândurile
-    rostite în același timp sunt marcate cu ⇄.</li>
-  <li>Fiecare microfon o aude și pe cealaltă persoană, doar mai încet. Aplicația păstrează acele cuvinte doar la
-    microfonul care le-a auzit cel mai bine. Dacă tot apar la microfonul greșit, vedeți
-    <b class="ui">Mic separation</b> în secțiunea 7.</li>
+  <li>Fiecare rând spune cine l-a auzit, în culoarea microfonului: <span class="mic1">Mic 1</span> albastru,
+    <span class="mic2">Mic 2</span> portocaliu, <span class="mic3">Mic 3</span> verde, <span class="mic4">Mic 4</span>
+    mov, la fel pe proiector și ca <code>Mic 1:</code>, <code>Mic 2:</code>… în fișierul salvat. Rândurile rostite
+    în același timp sunt marcate cu ⇄.</li>
+  <li>Fiecare microfon îi aude și pe ceilalți, doar mai încet. Aplicația păstrează acele cuvinte doar la microfonul
+    care le-a auzit cel mai bine. Dacă tot apar la microfonul greșit, vedeți <b class="ui">Mic separation</b> în
+    secțiunea 8.</li>
+  <li>Apăsați <b class="ui">Mute</b> la un microfon care pârâie sau prinde ce nu trebuie; celelalte înregistrează în
+    continuare, iar <b class="ui">Unmute</b> îl readuce imediat.</li>
   <li>Un microfon care se deconectează (Bluetooth prea departe, baterie descărcată, cablu) afișează <i>not
-    connected</i>. Celălalt continuă să înregistreze, iar primul revine singur când este din nou disponibil.</li>
+    connected</i>. Celelalte continuă să înregistreze, iar el revine singur când este din nou disponibil.</li>
 </ul>
 
-<h2><span class="n">4</span>Redarea vocilor pe o boxă</h2>
-<p>Dacă publicul trebuie să-i audă pe vorbitori, conectați o boxă și alegeți-o la <b class="ui">Speaker</b>. Boxa
-  redă imediat, chiar înainte de <b class="ui">Start</b>, așa că puteți face o probă de sunet: vorbiți și urmăriți
-  indicatorul. <b class="ui">Start</b> și <b class="ui">Stop</b> nu o afectează; <i>None</i> o oprește. Aplicația
-  pornește mereu cu <i>None</i>, ca să nu înceapă să fluiere pe neașteptate. <b class="ui">Volume</b> este ținut
-  minte.</p>
-<figure>
-  <img src="img/speaker.png" alt="O boxă aleasă, cu glisorul Volume">
-  <figcaption>Boxă aleasă înainte de Start: apare glisorul de volum, iar indicatorul se mișcă.</figcaption>
-</figure>
+<h2><span class="n">4</span>Setări proprii pentru fiecare persoană</h2>
+<div class="side">
+  <div>
+    <p>La început, toate microfoanele folosesc setările sălii (secțiunea 7) și modelul ales la
+      <b class="ui">Model</b>. Când oamenii diferă, de exemplu unul vorbește încet, iar altul se oprește să se
+      gândească, dați fiecărui microfon un <b>profil</b>: un nume, cele patru setări proprii de detectare a vorbirii
+      și un model.</p>
+    <ol>
+      <li>În <b class="ui">Settings</b>, la <i>Microphones</i>, alegeți <b class="ui">Each mic its own</b>. Fiecare
+        microfon are acum un buton pătrat după meniul lui și, dedesubt, un rând cu profilul și modelul lui.</li>
+      <li>Butonul deschide meniul microfonului: <i>Room's settings</i> (setările sălii), fiecare profil,
+        <i>Calibrate Mic 1…</i> (mai jos) și <i>New profile for Mic 1…</i>.</li>
+      <li>La <i>Profiles</i> în Settings, <b class="ui">New profile</b> pornește de la setările sălii: dați-i un nume,
+        mutați glisoarele, alegeți un model sau păstrați-l pe al sălii și salvați. <b class="ui">Edit</b> îl
+        modifică, iar microfoanele care îl folosesc se schimbă imediat; <b class="ui">Delete</b> cere mai întâi
+        confirmarea.</li>
+    </ol>
+  </div>
+  <figure>
+    <img src="img/mic-menu.png" alt="Meniul de profil al unui microfon">
+  </figure>
+</div>
 <ul>
-  <li><b>Preferați o boxă cu cablu sau USB.</b> Boxele Bluetooth redau cu circa 0,2 s întârziere, iar vorbitorul aude
-    asta ca pe un ecou.</li>
-  <li><b>Fluieratul (microfonia)</b> înseamnă că un microfon aude boxa. Puneți boxa în fața microfoanelor, întoarsă
-    spre public, cu spatele la ele, și dați <b class="ui">Volume</b> mai încet. Difuzoarele unui laptop fluieră
-    aproape întotdeauna împreună cu microfonul lui încorporat.</li>
-  <li>Cu două microfoane, țineți boxa departe de amândouă, altfel unele rânduri pot apărea la microfonul
+  <li>Un profil își urmează microfonul: scoateți Mic 2, iar Mic 3 devine Mic 2, cu profilul lui. Când profilurile
+    folosesc modele diferite, aplicația avertizează că modelele își împart calculatorul.</li>
+  <li><b class="ui">Same settings for all mics</b> readuce setările sălii; profilurile rămân păstrate.</li>
+</ul>
+<h3>Calibrarea unei persoane</h3>
+<p>În loc să mutați glisoarele, lăsați aplicația să măsoare persoana: <i>Calibrate Mic 1…</i> în meniul unui
+  microfon, <b class="ui">Calibrate a person…</b> la <i>Profiles</i> sau meniul <i>Help → Calibrate a speaker…</i>.
+  Durează circa 3 minute, la microfonul pe care persoana îl folosește în ședințe: 10 secunde de liniște, 20 de
+  propoziții scurte citite cu voce tare, apoi un minut de vorbire liberă (bifați <i>Amestecă engleza cu
+  româna</i> pentru încă un minut). Apoi aplicația vă spune dacă persoana este auzită mai bine cu setări proprii, și de ce, sau că
+  setările sălii i se potrivesc. Apăsați <b class="ui">Save profile</b> cu un nume nou și, dacă doriți, dați-l imediat
+  microfonului. Nimic nu părăsește calculatorul, iar înregistrarea este ștearsă, dacă nu alegeți să o păstrați.</p>
+
+<h2><span class="n">5</span>Redarea vocilor pe o boxă</h2>
+<div class="side">
+  <div>
+    <p>Dacă publicul trebuie să-i audă pe vorbitori, conectați o boxă și alegeți-o la <b class="ui">Speaker</b>.
+      Boxa redă imediat, chiar înainte de <b class="ui">Start</b>, așa că puteți face o probă de sunet: vorbiți și
+      urmăriți indicatorul. <b class="ui">Start</b> și <b class="ui">Stop</b> nu o afectează; <i>None</i> o oprește.
+      Aplicația pornește mereu cu <i>None</i>, ca să nu înceapă să fluiere pe neașteptate. <b class="ui">Volume</b>
+      este ținut minte.</p>
+    <ul>
+      <li><b>Preferați o boxă cu cablu sau USB.</b> Boxele Bluetooth redau cu circa 0,2 s întârziere, iar vorbitorul
+        aude asta ca pe un ecou.</li>
+      <li><b>Fluieratul (microfonia)</b> înseamnă că un microfon aude boxa. Puneți boxa în fața microfoanelor,
+        întoarsă spre public, cu spatele la ele, și dați <b class="ui">Volume</b> mai încet. Difuzoarele unui laptop
+        fluieră aproape întotdeauna împreună cu microfonul lui încorporat.</li>
+    </ul>
+  </div>
+  <figure>
+    <img src="img/speaker.png" alt="O boxă aleasă, cu glisorul Volume">
+  </figure>
+</div>
+<ul>
+  <li>Cu mai multe microfoane, țineți boxa departe de toate, altfel unele rânduri pot apărea la microfonul
     greșit.</li>
-  <li>O boxă Bluetooth cu microfon propriu (multe boxe de karaoke): alegeți microfoanele adevărate la
-    <b class="ui">Mic 1</b> și <b class="ui">Mic 2</b> în loc de <i>System default</i>; altfel calculatorul poate
-    înregistra de la microfonul boxei, iar sunetul și textul devin mai slabe.</li>
-  <li>O boxă care se deconectează afișează <i>not connected</i> și tace; sunetul nu trece pe laptop. Redă din nou
-    când revine.</li>
+  <li>O boxă Bluetooth cu microfon propriu (multe boxe de karaoke): alegeți microfoanele adevărate în meniurile
+    microfoanelor, în loc de <i>System default</i>; altfel calculatorul poate înregistra de la microfonul boxei, iar
+    sunetul și textul devin mai slabe.</li>
 </ul>
 
-<h2><span class="n">5</span>Subtitrări pe proiector sau televizor</h2>
+<h2><span class="n">6</span>Subtitrări pe proiector sau televizor</h2>
 <p>Apăsați <b class="ui">Projector</b> (sau <kbd>P</kbd>): fereastra se umple cu subtitrări mari, iar propoziția cea
   mai nouă este cea mai luminoasă. Mișcați mouse-ul ca să apară butoanele; ele dispar din nou după câteva secunde,
-  ca publicul să vadă doar textul. Subtitrările iau culorile temei; cu două microfoane, textul fiecărei persoane are
-  culoarea microfonului ei. Lumina din colțul din stânga jos arată microfonul: gri oprit, verde ascultă, portocaliu
-  cineva vorbește (în temele SENS stă în banda de jos).</p>
+  ca publicul să vadă doar textul. Subtitrările iau culorile temei; cu mai multe microfoane, textul fiecărei persoane
+  are culoarea microfonului ei. Lumina din colțul din stânga jos arată microfonul: gri oprit, verde ascultă,
+  portocaliu cineva vorbește (în temele SENS stă în banda de jos).</p>
 <div class="side">
   <table>
     <tr><th>Tastă</th><th>În modul proiector</th></tr>
@@ -143,37 +189,32 @@
   publicului. <b class="ui">Text size</b> și <b class="ui">Sentences shown</b> se găsesc și în
   Settings, la <i>Projector display</i>; tema este sus în Settings, la <i>Theme</i>, și se aplică ambelor ferestre.</p>
 
-<h2><span class="n">6</span>Setările pentru detectarea vorbirii</h2>
-<div class="side">
-  <div>
-    <p>Valorile implicite se potrivesc majorității sălilor. Dacă ceva nu merge bine, schimbați <b>câte o setare pe
-      rând, în timp ce cineva vorbește</b>, și urmăriți textul. Modificările se aplică imediat și sunt ținute minte.
-      Un punct ● marchează o setare schimbată; <b class="ui">Reset to defaults</b> le anulează pe toate.</p>
-    <table>
-      <tr><th>Setare</th><th>Ce face</th></tr>
-      <tr><td><b class="ui">Speech detection threshold</b><br>implicit 0,50</td>
-        <td>Cât de sigură trebuie să fie aplicația că un sunet este vorbire. Mai mic prinde vocile slabe sau
-          îndepărtate; mai mare ignoră zgomotul de fond.</td></tr>
-      <tr><td><b class="ui">Pause that ends a sentence</b><br>implicit 0,7 s</td>
-        <td>Liniștea care încheie o propoziție. Mai mare se potrivește celor care vorbesc rar sau fac pauze în
-          mijlocul propoziției.</td></tr>
-      <tr><td><b class="ui">Ignore sounds shorter than</b><br>implicit 250 ms</td>
-        <td>Elimină tusea, clicurile și scaunele mutate.</td></tr>
-      <tr><td><b class="ui">Longest sentence</b><br>implicit 20 s</td>
-        <td>Vorbirea mai lungă este împărțită în momentul cel mai liniștit.</td></tr>
-      <tr><td><b class="ui">Live text refresh</b><br>implicit 0,5 s</td>
-        <td>Cât de des se actualizează textul gri provizoriu.</td></tr>
-      <tr><td><b class="ui">Mic separation</b><br>implicit 8 dB</td>
-        <td>Doar cu două microfoane. Mai mic ignoră mai mult din cealaltă persoană; mai mare le păstrează pe
-          amândouă când vorbesc în același timp.</td></tr>
-    </table>
-  </div>
-  <figure>
-    <img src="img/settings.png" alt="Panoul Settings, cu glisoarele pentru detectarea vorbirii">
-  </figure>
-</div>
+<h2><span class="n">7</span>Setările pentru detectarea vorbirii</h2>
+<p>Valorile implicite se potrivesc majorității sălilor. Dacă ceva nu merge bine, schimbați <b>câte o setare pe
+  rând, în timp ce cineva vorbește</b>, și urmăriți textul. Modificările se aplică imediat și sunt ținute minte.
+  Un punct ● marchează o setare schimbată; <b class="ui">Reset to defaults</b> le anulează pe toate. Acestea sunt
+  setările sălii: cu <b class="ui">Each mic its own</b>, un microfon cu profil folosește în locul primelor patru
+  valorile profilului (secțiunea 4).</p>
+<table>
+  <tr><th>Setare</th><th>Ce face</th></tr>
+  <tr><td><b class="ui">Speech detection threshold</b><br>implicit 0,50</td>
+    <td>Cât de sigură trebuie să fie aplicația că un sunet este vorbire. Mai mic prinde vocile slabe sau
+      îndepărtate; mai mare ignoră zgomotul de fond.</td></tr>
+  <tr><td><b class="ui">Pause that ends a sentence</b><br>implicit 0,7 s</td>
+    <td>Liniștea care încheie o propoziție. Mai mare se potrivește celor care vorbesc rar sau fac pauze în
+      mijlocul propoziției.</td></tr>
+  <tr><td><b class="ui">Ignore sounds shorter than</b><br>implicit 250 ms</td>
+    <td>Elimină tusea, clicurile și scaunele mutate.</td></tr>
+  <tr><td><b class="ui">Longest sentence</b><br>implicit 20 s</td>
+    <td>Vorbirea mai lungă este împărțită în momentul cel mai liniștit.</td></tr>
+  <tr><td><b class="ui">Live text refresh</b><br>implicit 0,5 s</td>
+    <td>Cât de des se actualizează textul gri provizoriu.</td></tr>
+  <tr><td><b class="ui">Mic separation</b><br>implicit 8 dB</td>
+    <td>Doar cu mai multe microfoane. Mai mic ignoră mai mult din ceilalți; mai mare îi păstrează pe amândoi când
+      vorbesc în același timp.</td></tr>
+</table>
 
-<h2><span class="n">7</span>Ajustări pentru diferiți vorbitori și săli</h2>
+<h2><span class="n">8</span>Ajustări pentru diferiți vorbitori și săli</h2>
 <p>Găsiți ce vedeți, faceți modificarea și verificați-o cât timp persoana vorbește.</p>
 <table>
   <tr><th style="width: 46%">Ce vedeți</th><th>Ce faceți</th></tr>
@@ -193,36 +234,36 @@
     <td><b class="ui">Ignore sounds shorter than</b>: 300–400 ms.</td></tr>
   <tr><td>Răspunsurile foarte scurte („Da.”, „Nu.”) se pierd</td>
     <td><b class="ui">Ignore sounds shorter than</b>: 150 ms.</td></tr>
-  <tr><td>Două microfoane: cuvintele unei persoane apar și la celălalt microfon</td>
+  <tr><td>Câte un microfon de persoană, iar o schimbare care ajută pe cineva strică textul altcuiva</td>
+    <td>Dați-i acelei persoane un profil cu schimbarea (secțiunea 4) sau calibrați-o.</td></tr>
+  <tr><td>Mai multe microfoane: cuvintele unei persoane apar și la alt microfon</td>
     <td><b class="ui">Mic separation</b>: 5 dB și depărtați microfoanele.</td></tr>
-  <tr><td>Două microfoane: când vorbesc amândoi deodată, unul dintre ei se pierde</td>
+  <tr><td>Mai multe microfoane: când vorbesc doi deodată, unul dintre ei se pierde</td>
     <td><b class="ui">Mic separation</b>: 12 dB.</td></tr>
-  <tr><td>Un prezentator care se plimbă</td>
-    <td>Un microfon wireless cu clips (lavalieră) ca <b class="ui">Mic 1</b>.</td></tr>
   <tr><td>Două căști Bluetooth: una dintre ele afișează <i>no sound</i></td>
     <td>Un Mac preia sunetul de la un singur microfon de cască Bluetooth odată. Conectați-o pe cealaltă prin
       receptorul ei USB sau prin cablu.</td></tr>
   <tr><td>Un grup în jurul unei mese</td>
     <td>Laptopul la mijloc, deschis. La o masă lungă, un microfon USB de conferință.</td></tr>
   <tr><td>Textul apare târziu pe un calculator mai vechi</td>
-    <td><b class="ui">Model</b>: <i>Parakeet Romanian 110M</i> (secțiunea 8) și
+    <td><b class="ui">Model</b>: <i>Parakeet Romanian 110M</i> (secțiunea 9) și
       <b class="ui">Live text refresh</b>: 1 s.</td></tr>
   <tr><td>Accente puternice, regionalisme, vorbire neclară</td>
     <td>Nicio setare nu le rezolvă; cel mai mult ajută un microfon aproape de gură.</td></tr>
 </table>
 
-<h2><span class="n">8</span>Alegerea modelului</h2>
+<h2><span class="n">9</span>Alegerea modelului</h2>
 <p>Lista are două grupuri. <i>Recommended</i> (recomandate): <i>NVIDIA Canary 1B v2</i>, modelul implicit și cel mai
   precis, și <i>Parakeet Ultra 0.6B</i>, mai rapid pentru un calculator mai vechi. <i>Other models</i> (celelalte):
-  restul, fiecare cu un motiv scurt după nume (mai puțin precis, lent, fără punctuație, o licență care îi limitează
-  folosirea), măsurate pe aceleași înregistrări. Modelele încă nedescărcate își arată mărimea; când alegeți unul,
-  aplicația întreabă mai întâi, îl descarcă și trece la el când este gata. Alegerea este ținută minte.</p>
+  restul, fiecare cu un motiv scurt după nume. Modelele încă nedescărcate își arată mărimea; când alegeți unul,
+  aplicația întreabă mai întâi, îl descarcă și trece la el când este gata. Alegerea este ținută minte. Un profil
+  poate da și unui singur microfon un model propriu (secțiunea 4).</p>
 <p><i>ElevenLabs Scribe v2 Realtime (cloud)</i> apare în listă doar după ce a fost adăugată o cheie API ElevenLabs
   (pagina proiectului de pe GitHub explică cum). Este singurul model care trimite vorbirea prin internet, la
-  ElevenLabs, care taxează fiecare oră de vorbire. Cât timp este ales, nota din partea de jos a ferestrei devine
-  portocalie și spune acest lucru. Alegeți alt model pentru tot ce trebuie să rămână pe acest calculator.</p>
+  ElevenLabs, care taxează fiecare oră de vorbire; cât timp este ales, nota din partea de jos a ferestrei devine
+  portocalie și spune acest lucru.</p>
 
-<h2><span class="n">9</span>Când ceva nu merge</h2>
+<h2><span class="n">10</span>Când ceva nu merge</h2>
 <table>
   <tr><th style="width: 38%">Problemă</th><th>Ce faceți</th></tr>
   <tr><td><b class="ui">Start</b> nu face nimic sau apare „Microphone access was blocked”</td>
@@ -230,12 +271,17 @@
       <i>Settings → Privacy &amp; security → Microphone</i>, permiteți aplicațiile desktop. Apoi reporniți
       aplicația.</td></tr>
   <tr><td>Un microfon sau boxa afișează <i>not connected</i></td>
-    <td>Conectați-l, porniți-l sau asociați-l din nou. Revine singur.</td></tr>
+    <td>Conectați-l, porniți-l sau asociați-l din nou. Revine singur (între timp, sunetul unei boxe nu trece pe
+      laptop).</td></tr>
   <tr><td>Un microfon afișează <i>no sound</i></td>
-    <td>Este conectat, dar trimite doar liniște: are sunetul oprit sau este a doua cască Bluetooth (secțiunea 7).</td></tr>
+    <td>Este conectat, dar trimite doar liniște: are sunetul oprit sau este a doua cască Bluetooth (secțiunea 8).</td></tr>
   <tr><td>Indicatorul se mișcă, dar nu apare text</td>
-    <td>Verificați că este ales microfonul potrivit; coborâți <b class="ui">Speech detection threshold</b>.</td></tr>
-  <tr><td>Boxa fluieră</td><td>Vedeți secțiunea 4.</td></tr>
+    <td>Verificați că este ales microfonul potrivit și că nu e amuțit; coborâți
+      <b class="ui">Speech detection threshold</b>.</td></tr>
+  <tr><td>Starea afișează <i>Server not answering; still recording…</i></td>
+    <td>Partea aplicației care scrie textul s-a blocat. Vorbiți în continuare: sunetul este păstrat și transcris când
+      răspunde din nou. După mai mult de 5 minute, sunetul cel mai vechi se pierde, iar aplicația spune cât. Dacă
+      durează, reporniți aplicația.</td></tr>
   <tr><td>„Could not save audio”</td>
     <td>Discul este plin sau unitatea a fost scoasă. Textul se salvează în continuare; eliberați spațiu, apoi debifați
       și bifați din nou <b class="ui">Save audio</b>.</td></tr>
@@ -246,8 +292,6 @@
     <td>Meniul <i>Help → Open logs folder</i>: trimiteți fișierul <code>server.log</code>, cu o scurtă descriere, pe
       pagina proiectului de pe GitHub (<i>Issues</i>).</td></tr>
 </table>
-
-<footer>Acest manual se găsește și în aplicație: meniul <i>Help → User manual</i>.</footer>
 
 </body>
 </html>

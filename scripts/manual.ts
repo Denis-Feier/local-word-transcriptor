@@ -66,10 +66,21 @@ async function screenshots() {
   const voices = scratch('manual-voices');
   const { A, B } = speakers();
   const voice = (file: string, samples: Float32Array) => saveWav(path.join(voices, `${file}.wav`), samples);
-  voice('a', loadWav(FIXTURE));
+  // The test voice twice, so a slower computer still shows a live line under two final ones.
+  voice('a', concat(loadWav(FIXTURE), silence(1), loadWav(FIXTURE)));
   voice('b', B);
   voice('c', A);
-  const server = await startServer({ model: MODEL });
+  // Two made-up profiles for section 4, in the server's own scratch files: Ana, calibrated on Mic 2 and given to it,
+  // and Mihai. The room stays on the same settings for every mic until the mic-menu shot turns on each mic its own.
+  const seed = scratch('manual-profiles');
+  const at = '2026-12-20T10:00:00.000Z';
+  fs.writeFileSync(path.join(seed, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
+    { id: 'p-ana', name: 'Ana', tuning: { vadThreshold: 0.35, silenceMs: 1200, minSpeechMs: 150, maxSegmentSec: 20 }, model: null, created: at, updated: at,
+      calibration: { at, mic: 1, noiseDb: -62, speechAboveNoiseDb: 28, verdict: 'own', model: MODEL } },
+    { id: 'p-mihai', name: 'Mihai', tuning: { vadThreshold: 0.5, silenceMs: 700, minSpeechMs: 250, maxSegmentSec: 15 }, model: null, created: at, updated: at },
+  ] }));
+  fs.writeFileSync(path.join(seed, 'settings.json'), JSON.stringify({ micProfiles: [null, 'p-ana'] }));
+  const server = await startServer({ model: MODEL, env: { PROFILES_FILE: path.join(seed, 'profiles.json'), SETTINGS_FILE: path.join(seed, 'settings.json') } });
   const width = 1200; // the desktop window's size
   const win = new BrowserWindow({
     width,
@@ -98,21 +109,25 @@ async function screenshots() {
     await until(`document.getElementById('status').dataset.state === 'ready' && document.querySelectorAll('#mics select').length > 1`);
     // The projector view asks for real full screen, which would take over this computer's display.
     await js(`document.documentElement.requestFullscreen = () => Promise.reject(new Error('not in the manual')); true`);
+    // The footer names the transcript's file, in the test server's scratch folder: not for the manual.
+    await js(`document.getElementById('file').style.visibility = 'hidden'`);
     await sleep(300);
   };
   const choose = (sel: string, value: string) => js(`(() => { const s = document.querySelector(${JSON.stringify(sel)}); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); })()`);
   const click = (id: string) => js(`document.getElementById('${id}').click()`);
   const finals = (mic?: number) => `document.querySelectorAll('#transcript .line:not(.partial)${mic ? `[data-mic="${mic}"]` : ''}').length`;
   const live = `document.querySelector('#transcript .line.partial')`;
-  // Numbered markers on the controls the manual's list explains: [selector, number, dx, dy from the top-left corner].
+  // Numbered markers on the controls the manual's list explains: [selector, number, dx, dy from the top-left corner],
+  // or with 'r' after them, dx from the right edge.
   const badges = (marks: (string | number)[][]) => js(`(() => {
-    for (const [sel, n, dx = -11, dy = -11] of ${JSON.stringify(marks)}) {
+    for (const [sel, n, dx = -11, dy = -11, from = 'l'] of ${JSON.stringify(marks)}) {
       const r = document.querySelector(sel).getBoundingClientRect();
+      const left = (from === 'r' ? r.right : r.left) + dx;
       const b = document.createElement('span');
       b.textContent = n;
       b.style.cssText = 'position:fixed;z-index:9999;width:22px;height:22px;border-radius:50%;background:#7c3aed;color:#fff;'
         + 'font:700 13px/22px system-ui,sans-serif;text-align:center;box-shadow:0 0 0 2px #fff;'
-        + 'top:' + (r.top + dy) + 'px;left:' + (r.left + dx) + 'px';
+        + 'top:' + (r.top + dy) + 'px;left:' + left + 'px';
       document.body.append(b);
     }
   })()`);
@@ -133,7 +148,7 @@ async function screenshots() {
     fs.writeFileSync(path.join(IMG, `${name}.png`), image.toPNG());
     log(`  img/${name}.png`);
   };
-  const page = '.bar, .controls, .settings, .transcript'; // everything but the footer with the transcript's path
+  const page = '.bar, .controls, .settings, .transcript'; // the header, the controls' column and the transcript
   /** The window as tall as the controls' column, so a picture shows all of it and the transcript has little empty space. */
   const fit = async () => {
     win.setContentSize(width, 540);
@@ -149,15 +164,15 @@ async function screenshots() {
     await click('toggle');
     await until(`${finals()} >= 2 && ${live}`);
     await fit();
-    // #mics and #levels have no box of their own (display: contents): the marks go on a mic's menu and on its Mute, at
-    // the column's edge. The three ticks' marks stand in a column right of their labels; the theme's left of its swatches.
-    await badges([['#toggle', 1], ['#levels .mute', 2, 68, -11], ['#projector', 3], ['#openSettings', 4], ['#copy', 5], ['#model', 6], ['#mics select', 7],
-      ['#speaker', 8], ['label:has(#noise)', 9, 150, 0], ['label:has(#saveAudio)', 10, 150, 0], ['label:has(#steadyLive)', 11, 150, 0], ['#status', 12, -30, -2],
-      ['.bar .theme-pick', 13, -25, 1]]);
+    // #mics and #levels have no box of their own (display: contents): the marks go on Mic 1's menu and its meter. The
+    // three ticks' marks stand right of their labels, the status's left of it, the theme's right of the swatches.
+    await badges([['#toggle', 1], ['#projector', 2], ['#openSettings', 3], ['#mics .field:first-child select', 4], ['#levels .meter', 5, -11, -16],
+      ['#model', 6], ['#speaker', 7], ['label:has(#noise)', 8, 150, 0], ['label:has(#saveAudio)', 9, 150, 0], ['label:has(#steadyLive)', 10, 150, 0],
+      ['#copy', 11], ['#status', 12, -30, -2], ['.bar .theme-pick', 13, 1, 1, 'r']]);
     await shot('main', page);
     await click('toggle');
 
-    // Two people taking turns, one mic each.
+    // Two people taking turns, one mic each: the buttons, the mics' rows and the lines, without the options.
     voice('a', A);
     voice('b', concat(silence(7.5), B));
     await open();
@@ -165,7 +180,7 @@ async function screenshots() {
     await click('toggle');
     await until(`${finals(1)} >= 1 && ${finals(2)} >= 2 && !${live}`);
     await fit();
-    await shot('two-mics', page);
+    await shot('two-mics', '.controls, .mic-list, .work-head, #transcript .line', 12); // 12: none of the header
 
     // The same lines as captions.
     await js(`document.documentElement.style.overflow = 'hidden'`); // no page scrollbar behind the captions
@@ -178,31 +193,36 @@ async function screenshots() {
     win.setContentSize(width, 540);
     await click('toggle');
 
-    // Settings with two mics, so Mic separation is active: the window grows to show the whole drawer.
+    // Each mic its own, chosen in Settings: Mic 2 gets Ana (the seeded settings), and its profile button opens the
+    // mic's menu.
     await click('openSettings');
-    await js('document.activeElement.blur()');
-    // From the main window Settings is a sheet under the header, as high as the window lets it be: its own height plus
-    // where it starts. Measured again once the window has grown, because the sheet's height follows the window's.
-    const tall = `(() => { const d = document.getElementById('settings'); return Math.ceil(d.getBoundingClientRect().top + d.scrollHeight); })()`;
-    win.setContentSize(width, await js(tall));
-    await sleep(300);
-    win.setContentSize(width, await js(tall));
-    await sleep(500);
-    await shot('settings', '#settings section:has(#tuningFields)'); // Speech detection; the Theme section comes first
+    await js(`document.querySelector('[data-mic-mode="perMic"]').click()`);
+    await until(`document.querySelector('#mics .field[data-slot="2"] .mic-prof')`, 8000);
     await click('settingsClose');
+    await fit();
+    await js(`document.querySelector('#mics .field[data-slot="2"] .mic-prof').click()`);
+    await until(`document.querySelector('.mic-menu')`, 4000);
+    await shot('mic-menu', '#mics .field[data-slot="2"], .mic-menu', 1); // 1: none of the options under the menu
+    await js(`document.querySelector('.mic-menu').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     win.setContentSize(width, 540);
 
-    // A speaker chosen before Start: the volume slider appears and the meter moves for a sound check.
+    // A speaker chosen before Start: the volume slider appears (and the meter moves, for a sound check). Back to the same
+    // settings for every mic first, so the mic's row looks as it does for most people.
+    await click('openSettings');
+    await js(`document.querySelector('[data-mic-mode="shared"]').click()`);
+    await until(`!document.querySelector('#mics .mic-prof')`, 8000);
+    await click('settingsClose');
     voice('a', loadWav(FIXTURE));
     await open();
     await choose('#speaker', 'out-bt');
     await until(`parseFloat(document.querySelector('#levels .meter-fill').style.width) > 5`, 8000);
     await fit();
-    await shot('speaker', '.controls, .settings'); // the controls' column, from Start to the last option
+    await shot('speaker', '.field-speaker, #speakerVolumeField'); // the speaker and its volume
   } finally {
     win.destroy();
     await server.stop();
     fs.rmSync(voices, { recursive: true, force: true });
+    fs.rmSync(seed, { recursive: true, force: true });
   }
 }
 
