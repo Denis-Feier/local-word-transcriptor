@@ -3,7 +3,7 @@ import { findModel, isInstalled, modelPath } from './models.ts';
 import { WhisperCppEngine } from './engines/whisper-cpp.ts';
 import { TranscribeCppEngine } from './engines/transcribe-cpp.ts';
 import { PythonNemoEngine } from './engines/python-nemo.ts';
-import { SherpaOnnxEngine } from './engines/sherpa-onnx.ts';
+import { ChildEngine } from './engines/child.ts';
 import { AppleSpeechEngine } from './engines/apple-speech.ts';
 import { ElevenLabsEngine } from './engines/elevenlabs.ts';
 import type { Config } from '../types/config.ts';
@@ -287,7 +287,10 @@ export class Transcriber extends EventEmitter {
       });
     }
     if (model.engine === 'sherpa-onnx') {
-      return new SherpaOnnxEngine({ modelDir: modelPath(model), sherpa: model.sherpa, threads: config.threads });
+      // In a process of its own (#102): the recognizer's ~3 GB and what ONNX Runtime leaves with the allocator go
+      // back to the system when the model is unloaded, instead of staying with the server.
+      const options = { modelDir: modelPath(model), sherpa: model.sherpa, threads: config.threads };
+      return new ChildEngine({ name: model.label, spec: { module: './sherpa-onnx.ts', exported: 'SherpaOnnxEngine', options }, onCrash });
     }
     if (model.engine === 'apple-speech') {
       return new AppleSpeechEngine({

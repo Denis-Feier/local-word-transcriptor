@@ -30,6 +30,7 @@ import { SidecarEngine } from '../lib/engines/sidecar.ts';
 import { WhisperCppEngine } from '../lib/engines/whisper-cpp.ts';
 import { PythonNemoEngine } from '../lib/engines/python-nemo.ts';
 import { SherpaOnnxEngine } from '../lib/engines/sherpa-onnx.ts';
+import { ChildEngine } from '../lib/engines/child.ts';
 import { config, ROOT, modelFile } from '../lib/config.ts';
 import { MODELS, findModel, isAvailable, missingFiles, modelPath } from '../lib/models.ts';
 import { pythonShipped } from '../lib/python-env.ts';
@@ -1982,7 +1983,9 @@ http.createServer((req, res) => res.end(JSON.stringify({ status: 'ok' }))).liste
   // sherpa-onnx (#60, Parakeet Redux): the engine the transcriber builds for it, with a stand-in recognizer.
   {
     const redux = findModel('parakeet-redux') as Model;
-    const built = new Transcriber(config).createEngine(redux, () => {}) as SherpaOnnxEngine;
+    // The transcriber runs it in a process of its own (#102), on the engine it would have built in this one.
+    const child = new Transcriber(config).createEngine(redux, () => {}) as ChildEngine;
+    const built = new SherpaOnnxEngine(child.spec.options as ConstructorParameters<typeof SherpaOnnxEngine>[0]);
     const configs: any[] = [];
     const heard: { samples: number; sampleRate: number }[] = [];
     const engine = new SherpaOnnxEngine({
@@ -1998,21 +2001,159 @@ http.createServer((req, res) => res.end(JSON.stringify({ status: 'ok' }))).liste
     const killed = new SherpaOnnxEngine({ modelDir: 'd', sherpa: redux.sherpa as NonNullable<Model['sherpa']>, threads: 4, create: async () => { configs.push('never'); return null as any; } });
     killed.kill();
     const refused = await killed.load().then(() => 'loaded', (err) => err.message);
-    t.check('UNIT-SHERPA-01', 'sherpa-onnx (Parakeet Redux): the transcriber builds its engine from the model folder; the recognizer gets the encoder, decoder, joiner and tokens from that folder as a NeMo transducer on the CPU with THREADS threads; a sentence goes in whole at 16 kHz and its text comes back trimmed; it runs on the CPU and takes no prompt; killed before it loads, it never loads',
-      built instanceof SherpaOnnxEngine && built.config.modelConfig.transducer.encoder === path.join(modelPath(redux), 'encoder.onnx') && built.config.modelConfig.numThreads === config.threads
+    t.check('UNIT-SHERPA-01', 'sherpa-onnx (Parakeet Redux): the transcriber builds its engine from the model folder, in a process of its own (#102); the recognizer gets the encoder, decoder, joiner and tokens from that folder as a NeMo transducer on the CPU with THREADS threads; a sentence goes in whole at 16 kHz and its text comes back trimmed; it runs on the CPU and takes no prompt; killed before it loads, it never loads',
+      child instanceof ChildEngine && child.spec.module === './sherpa-onnx.ts' && child.spec.exported === 'SherpaOnnxEngine' && child.name === redux.label
+        && built.config.modelConfig.transducer.encoder === path.join(modelPath(redux), 'encoder.onnx') && built.config.modelConfig.numThreads === config.threads
         && mc.transducer?.encoder === '/m/parakeet-redux/encoder.onnx' && mc.transducer?.decoder === '/m/parakeet-redux/decoder.onnx' && mc.transducer?.joiner === '/m/parakeet-redux/joiner.onnx'
         && mc.tokens === '/m/parakeet-redux/tokens.txt' && mc.modelType === 'nemo_transducer' && mc.provider === 'cpu' && mc.numThreads === 4
         && configs[0]?.featConfig?.sampleRate === SR && heard.length === 1 && heard[0].samples === SR * 2 && heard[0].sampleRate === SR
         && result.text === 'Bună ziua.' && engine.device === 'CPU' && !engine.supportsPrompt && /not loaded: the server is stopping/.test(refused) && configs.length === 1,
-      `built ${built.constructor.name} from ${path.relative(ROOT, built.config.modelConfig.transducer.encoder)}; ${mc.modelType} on ${mc.provider}, ${mc.numThreads} threads; heard ${heard.map((h) => `${h.samples} samples at ${h.sampleRate} Hz`).join()}; "${result.text}" on ${engine.device}; killed: ${refused}`);
+      `built ${child.constructor.name} running ${child.spec.exported} from ${path.relative(ROOT, built.config.modelConfig.transducer.encoder)}; ${mc.modelType} on ${mc.provider}, ${mc.numThreads} threads; heard ${heard.map((h) => `${h.samples} samples at ${h.sampleRate} Hz`).join()}; "${result.text}" on ${engine.device}; killed: ${refused}`);
 
     // The real sherpa-onnx with the model's files missing (a download cut short, a folder emptied by hand): the load
     // fails with an error the page can show, and the server, which runs the recognizer in its own process, goes on.
     const empty = scratch('sherpa-missing');
     const missing = new SherpaOnnxEngine({ modelDir: empty, sherpa: redux.sherpa as NonNullable<Model['sherpa']>, threads: 1 });
     const failed = await missing.load().then(() => 'loaded', (err) => err.message);
-    t.check('UNIT-SHERPA-02', 'the real sherpa-onnx with Parakeet Redux\'s files missing: the load fails with an error, this process goes on, nothing is loaded',
-      failed !== 'loaded' && missing.recognizer === null && missing.device === null, `load: ${failed}`);
+    // The same in its own process, as the transcriber runs it: the error comes back from there, and the process ends.
+    const away = new ChildEngine({ name: redux.label, spec: { module: './sherpa-onnx.ts', exported: 'SherpaOnnxEngine', options: { modelDir: empty, sherpa: redux.sherpa, threads: 1 } } });
+    const failedAway = await away.load().then(() => 'loaded', (err) => err.message);
+    t.check('UNIT-SHERPA-02', 'the real sherpa-onnx with Parakeet Redux\'s files missing: the load fails with an error, this process goes on, nothing is loaded; in its own process the same error comes back and no process is left',
+      failed !== 'loaded' && missing.recognizer === null && missing.device === null && failedAway === failed && away.child === null && away.device === null,
+      `load: ${failed}; in its own process: ${failedAway}, process ${away.child ? 'left running' : 'gone'}`);
+  }
+
+  // An in-process engine in a process of its own (#102): ChildEngine with a stand-in engine module (`spec.module` may be
+  // absolute), 120 ms a sentence. It says where the model runs and whether it takes a prompt, a sentence's samples and
+  // prompt reach it, an error the engine throws comes back with its name, a move to the CPU is seen after the sentence
+  // it happened on; unload() ends the process; a failed load leaves none; kill() during a load ends it at once (#62); a
+  // crash mid-sentence is reported (onCrash) before the sentence fails (#45); the server dying takes the process along.
+  {
+    const standIn = path.join(dir, 'stand-in-engine.mjs');
+    fs.writeFileSync(standIn, `export class StandIn {
+  constructor(o) { this.o = o; this.device = null; this.fallback = null; this.supportsPrompt = false; }
+  async load() {
+    await new Promise((r) => setTimeout(r, this.o.loadMs ?? 0));
+    if (this.o.fail) throw new Error('no such model file');
+    this.device = 'GPU (stand-in)';
+    this.supportsPrompt = true;
+  }
+  async transcribe(samples, opts = {}) {
+    if (samples.length === 7) throw Object.assign(new Error('bad audio'), { name: 'BadAudio' });
+    if (samples.length === 5) Object.assign(this, { device: 'CPU', fallback: 'GPU lost' });
+    await new Promise((r) => setTimeout(r, this.o.ms ?? 0));
+    return { text: process.pid + ' ' + (samples instanceof Float32Array ? samples.length : 'not samples') + (opts.prompt ? ' ' + opts.prompt : '') };
+  }
+  async unload() {}
+  kill() {}
+}
+`);
+    const alive = (pid: number | undefined) => {
+      try {
+        return Boolean(pid) && process.kill(pid as number, 0);
+      } catch {
+        return false;
+      }
+    };
+    const gone = async (pid: number | undefined, ms = 3000) => {
+      for (const t0 = Date.now(); alive(pid) && Date.now() - t0 < ms; ) await sleep(20);
+      return !alive(pid);
+    };
+    const spec = (options: Record<string, unknown> = {}) => ({ module: standIn, exported: 'StandIn', options: { ms: 120, ...options } });
+    const crashes: string[] = [];
+    const engine = new ChildEngine({ name: 'Stand-in', spec: spec(), onCrash: (m) => crashes.push(m) });
+    await engine.load();
+    const pid = engine.child?.pid;
+    const loaded = `${engine.device}, prompt ${engine.supportsPrompt}`;
+    const said = (await engine.transcribe(new Float32Array(SR), { prompt: 'textul de dinainte' })).text;
+    const threw = await engine.transcribe(new Float32Array(7)).then(() => 'no error', (err) => `${err.name}: ${err.message}`);
+    await engine.transcribe(new Float32Array(5));
+    const moved = `${engine.device}, ${engine.fallback}`;
+    await engine.unload();
+    const unloaded = await gone(pid);
+    t.check('UNIT-ENG-07', 'an engine in a process of its own (#102): its device and prompt support come from there, a sentence and its prompt reach it and its text comes back, an engine error keeps its name, a move to the CPU is seen; unload() ends the process',
+      loaded === 'GPU (stand-in), prompt true' && pid !== process.pid && said === `${pid} ${SR} textul de dinainte` && threw === 'BadAudio: bad audio'
+        && moved === 'CPU, GPU lost' && unloaded && engine.child === null && crashes.length === 0,
+      `loaded on ${loaded} in process ${pid}; "${said}"; ${threw}; then ${moved}; after unload the process is ${unloaded ? 'gone' : 'still running'}; ${crashes.length} crashes reported`);
+
+    const failing = new ChildEngine({ name: 'Stand-in', spec: spec({ fail: true }) });
+    const failedLoad = await failing.load().then(() => 'loaded', (err) => err.message);
+    const slow = new ChildEngine({ name: 'Stand-in', spec: spec({ loadMs: 5000 }) });
+    const t0 = Date.now();
+    const slowLoad = slow.load().then(() => 'loaded', (err) => err.message);
+    await sleep(300);
+    const slowPid = slow.child?.pid;
+    slow.kill();
+    const killedLoad = await slowLoad;
+    const killedMs = Date.now() - t0;
+    const refused = await slow.load().then(() => 'loaded', (err) => err.message);
+    t.check('UNIT-ENG-07', 'a load that fails there comes back with its error and leaves no process; kill() during a load ends the process and the load at once, and nothing is started after it',
+      failedLoad === 'no such model file' && failing.child === null && /stopped \(SIGKILL\)/.test(killedLoad) && killedMs < 1500 && await gone(slowPid) && /not loaded: the server is stopping/.test(refused),
+      `failed load: ${failedLoad}, process ${failing.child ? 'left' : 'gone'}; killed 300 ms into a 5 s load: "${killedLoad}" after ${killedMs} ms; then: ${refused}`);
+
+    const crashing = new ChildEngine({ name: 'Stand-in', spec: spec(), onCrash: (m) => crashes.push(`${m} (${order.length} answers before)`) });
+    const order: string[] = [];
+    await crashing.load();
+    const sentence = crashing.transcribe(new Float32Array(SR)).then(() => order.push('answered'), (err) => order.push(`failed: ${err.message}`));
+    await sleep(40);
+    process.kill(crashing.child?.pid as number, 'SIGKILL');
+    await sentence;
+    t.check('UNIT-ENG-07', 'its process killed mid-sentence: the crash is reported once, before the sentence fails, as a model process\'s is (#45)',
+      crashes.length === 1 && /stopped \(SIGKILL\)\. \(0 answers before\)/.test(crashes[0] as string) && order.length === 1 && /^failed: Stand-in stopped/.test(order[0] as string) && crashing.child === null,
+      `reported: ${crashes.join(' | ')}; the sentence: ${order.join()}`);
+
+    // A server that dies without unloading (killed): its model's process ends with it, as the channel to it closes.
+    const server = path.join(dir, 'dying-server.ts');
+    fs.writeFileSync(server, `import { ChildEngine } from ${JSON.stringify(path.join(ROOT, 'lib', 'engines', 'child.ts'))};
+const engine = new ChildEngine({ name: 'Stand-in', spec: ${JSON.stringify(spec())} });
+await engine.load();
+console.log('model process', engine.child.pid);
+setInterval(() => {}, 1000);
+`);
+    const dying = (await import('node:child_process')).spawn(process.execPath, [server], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    dying.stdout.on('data', (d) => (out += d));
+    for (const t1 = Date.now(); !/model process \d+/.test(out) && Date.now() - t1 < 10000; ) await sleep(20);
+    const orphan = Number(out.match(/model process (\d+)/)?.[1]);
+    dying.kill('SIGKILL');
+    const orphanGone = await gone(orphan);
+    if (!orphanGone && orphan) process.kill(orphan, 'SIGKILL');
+    t.check('UNIT-ENG-07', 'a server killed with its model loaded: the model\'s process ends too, within 3 s',
+      orphan > 0 && orphanGone, `model process ${orphan || 'never started'} ${orphanGone ? 'ended with the server' : 'still running 3 s after the server died'}`);
+
+    // The real transcriber on it: the process killed mid-sentence, two sentences waiting (UNIT-ENG-02's case, #45).
+    const keepKey = config.elevenlabs.apiKey;
+    config.elevenlabs.apiKey = 'stand-in'; // makes the cloud model count as installed; the engine is the stand-in
+    const engines: ChildEngine[] = [];
+    class InItsOwnProcess extends Transcriber {
+      createEngine(model: Model, onCrash: OnCrash) {
+        const e = new ChildEngine({ name: model.label, spec: spec({ ms: 200 }), onCrash });
+        engines.push(e);
+        return e;
+      }
+    }
+    const tr = new InItsOwnProcess(structuredClone(config));
+    const logError = console.error;
+    console.error = () => {};
+    try {
+      await tr.select('elevenlabs-scribe-v2');
+      const first = engines[0]?.child?.pid;
+      const sentences = [1, 2, 3].map((k) => tr.transcribe(new Float32Array(k * 1000)));
+      await sleep(80);
+      process.kill(first as number, 'SIGKILL');
+      const results = await Promise.allSettled(sentences);
+      const texts = results.map((x) => (x.status === 'fulfilled' ? x.value.text : `failed: ${x.reason.message}`));
+      const second = engines[1]?.child?.pid;
+      await tr.shutdown();
+      const left = await gone(second);
+      t.check('UNIT-ENG-08', 'the transcriber on an engine in its own process, killed mid-sentence with two sentences waiting: it is started again, all three are transcribed by the new process, none fails; after shutdown() no process is left',
+        engines.length === 2 && second !== undefined && second !== first && texts.join() === [1000, 2000, 3000].map((n) => `${second} ${n}`).join() && tr.pending === 0 && left,
+        `${engines.length} processes (killed ${first}, then ${second}); ${texts.join(' | ')}; after shutdown ${left ? 'none left' : `${second} still running`}`);
+    } finally {
+      console.error = logError;
+      await tr.shutdown();
+      config.elevenlabs.apiKey = keepKey;
+    }
   }
 
   // The page is told where the model runs, and when it moves to the CPU mid-meeting (a stand-in engine).

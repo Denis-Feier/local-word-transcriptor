@@ -8,6 +8,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import type { Model } from '../types/model.ts';
@@ -48,6 +49,8 @@ fs.mkdirSync(OUT, { recursive: true });
 const t = suite(`stress (${groups.join(', ')}${short ? ', short' : ''})`);
 const run = promisify(execFile);
 const STEP = CHUNK / SR;
+// STRESS-ENG-04: an in-process model let go of leaves at most this much behind (MB, the footprint on macOS).
+const SWITCH_MB = 100; // ENG-03's allowance for a whole meeting of switches
 
 // ---------- the server, from outside ----------
 
@@ -67,7 +70,7 @@ const usable = (id) => {
   return m && isInstalled(m) && isAvailable(m, { whisperBin: config.whisper.bin });
 };
 
-/** The server and its descendants (a model's own process: whisper-server, Python, the Apple speech helper), with their memory in KB. */
+/** The server and its descendants (a model's own process: whisper-server, Python, the Apple speech helper, Node for Parakeet Redux), with their memory in KB. */
 function family(serverPid) {
   const rows = processRows();
   const members = new Set([serverPid]);
@@ -943,6 +946,27 @@ async function engines() {
       + `memory (server + model processes) ${mem0} → ${mem1} MB; ${left} model process(es) left running`);
   } finally {
     await server.stop();
+  }
+
+  // STRESS-ENG-04 (#102): ENG-03's memory, model by model and switch by switch. test/switch-memory.ts drives the real
+  // transcriber in a process of its own: Parakeet Redux (sherpa-onnx, its own process) and Qwen3-ASR 0.6B (transcribe.cpp
+  // in-process, an audio-LLM) each loaded 4 times with the tier's model between, 6 FLEURS readings on each. After every
+  // unload the process's memory as it is (no forced GC: as the server lives): before the fix +2.5 GB after the second
+  // Redux (its recognizer waited for a GC), +786 MB once collected, +126 MB at the end.
+  const tried = ['parakeet-redux', 'qwen3-asr-0.6b'].filter((id) => usable(id));
+  if (!tried.length || !usable(MODEL)) t.skip('STRESS-ENG-04', 'the in-process models\' memory back after each switch', 'neither Parakeet Redux nor Qwen3-ASR 0.6B is installed');
+  else {
+    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'switch-memory.ts');
+    const { stdout } = await run(process.execPath, ['--expose-gc', script, '--base', MODEL, '--models', tried.join(','), '--cycles', '4', '--sentences', '6', '--json'], { timeout: 1800000, maxBuffer: 1 << 26 });
+    const data = JSON.parse(stdout.match(/^switch-memory-json (.*)$/m)?.[1] ?? '{"rows":[]}') as { rows: { step: string; rss: number; footprint: number | null; models: number }[] };
+    const mem = (r: { rss: number; footprint: number | null }) => r.footprint ?? r.rss; // the footprint on macOS, as the tier reads it
+    const [start] = data.rows;
+    const after = data.rows.filter((r) => r.step.endsWith(': as it is'));
+    const over = after.map((r) => mem(r) - mem(start as (typeof data.rows)[number]));
+    const end = data.rows.at(-1);
+    t.check('STRESS-ENG-04', `${tried.join(' and ')} loaded and unloaded 4 times each beside ${MODEL}: after every unload the memory is back within ${SWITCH_MB} MB of the start, no model process is left`,
+      Boolean(start) && after.length === 4 * tried.length && Math.max(...over) <= SWITCH_MB && after.every((r) => r.models === 0) && end?.models === 0,
+      `start ${start ? mem(start) : '?'} MB; after each unload ${after.map((r, k) => `${r.step.replace('back after ', '').replace(': as it is', '')} ${(over[k] as number) >= 0 ? '+' : ''}${over[k]}`).join(', ')} MB; model processes after the unloads ${after.map((r) => r.models).join('')}, at the end ${end?.models ?? '?'}`);
   }
 }
 

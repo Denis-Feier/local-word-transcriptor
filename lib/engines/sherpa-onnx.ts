@@ -1,7 +1,9 @@
 /**
- * Runs a NeMo transducer exported to ONNX (Parakeet Redux) in-process with sherpa-onnx, on the CPU: the one engine
- * without a GPU path. sherpa-onnx-node already ships with the app for the voice detector, so nothing else is needed.
- * It came back for #60 after #38 had moved Parakeet v3 from it to transcribe.cpp.
+ * Runs a NeMo transducer exported to ONNX (Parakeet Redux) with sherpa-onnx, on the CPU: the one engine without a GPU
+ * path. sherpa-onnx-node already ships with the app for the voice detector, so nothing else is needed. It came back for
+ * #60 after #38 had moved Parakeet v3 from it to transcribe.cpp. The transcriber runs it in a process of its own
+ * (lib/engines/child.ts, #102): in the server's process the recognizer's memory waited for a garbage collection, and
+ * ~700 MB of what it freed stayed with macOS's allocator, ~90 MB of it for good.
  */
 import { createRequire } from 'node:module';
 import path from 'node:path';
