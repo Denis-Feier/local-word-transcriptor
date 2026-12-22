@@ -1000,3 +1000,20 @@ export function loopTruthByWindow(m, global: number[], perWindow: { start: numbe
     return { ...u, at: offs.map((off, mic) => [u.start + MICS[mic].lag + u.loop * period - off, u.end + MICS[mic].lag + u.loop * period - off]) };
   });
 }
+
+/**
+ * STRESS-NET-01's buffered audio (D2): what the page recorded while the server was down, `window` seconds of it, sent
+ * on the connection it opened after, judged against a looped meeting. `lines` are that connection's, in its own
+ * seconds. Aligned only on the lines before `cut`, the first second at which the connection's clock jumps: a freeze
+ * later on it that outlasts the page's 5-minute backlog drops its oldest audio (D3, D6), and the session clock goes on
+ * from there with audio that is that much later in the meeting. Aligned across the jump, a mic whose lines come mostly
+ * after it takes its offset from there, and the backlog is judged that far off (2026-12-22, `f4fce81`: 45/76).
+ */
+export function backlogCaught(m, lines: { mic: number, start: number, end: number, text: string }[], window: number, period: number, cut = Infinity) {
+  const before = lines.filter((l) => l.start < cut);
+  const offsets = [0, 1].map((mic) => loopOffset(m, before, mic, period));
+  if (offsets.some((x) => x === null)) return { caught: 0, n: 1, offsets };
+  const j = judge(loopTruth(m, offsets, window, period), before.filter((l) => l.start < window + 5), { groups: [{ name: 'backlog', start: 0.5, end: window - 0.5 }] });
+  const g = j.groups[0];
+  return { caught: g.solo.caught + g.overlapped.caught, n: g.solo.n + g.overlapped.n, offsets };
+}
