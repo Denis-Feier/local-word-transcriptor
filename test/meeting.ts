@@ -813,6 +813,62 @@ export function judge(items: any[], lines: any[], { groups = [], partials = [] }
   return { lines: judged, both, utterances, all, groups: groups.map((g) => ({ ...g, ...stats(g.start, g.end) })) };
 }
 
+type Heard = { mic: number, start: number, end: number, text: string, delay: number, arrival: number, ms?: number };
+
+/**
+ * The lines said over someone else's speech that set a group's p95 (STRESS-SOAK-03, #103), and what each waited for.
+ * In each group, judge()'s lines that are not solo, placed by their middle as judge() does, from the slowest down to
+ * the one that sets the p95 (quantile()), and at least `least` of them (so the same lines can be compared from one
+ * pass of a looped meeting to the next). Each comes with:
+ * - own: the utterance it says (the truth's on its mic, the most of its time), which places it in the meeting (`start`,
+ *   meeting seconds) and in the loop (`loop`, for loopTruth()'s items);
+ * - waited: the other mics' lines over its time, as the server cut them (`others`, also the sentences that got no
+ *   text): a line waits for them (D5, `#waiting` in lib/session.ts), so the last of them to end is what it waited
+ *   for; each with `before`, the seconds it arrived before this line (negative: after);
+ * - said: what the other mics' people really said over this line and over those lines (the truth), so a stretch the
+ *   server cut as one sentence, where two turns were said, shows.
+ * lines: judge()'s lines, each with `delay` (s) and `arrival` (ms); others: lines of any mic, each with `delay` and
+ * `arrival`; items: the truth judge() got; groups: [{ name, start, end }] in session seconds.
+ */
+export function slowOverlapping<L extends Heard & { solo: boolean, kind: string }>(lines: L[], others: (Heard & { empty?: boolean })[], items: any[], groups: { name: string, start: number, end: number }[], { least = 3 } = {}) {
+  const mid = (l: { start: number, end: number }) => (l.start + l.end) / 2;
+  return groups.map((g) => {
+    const over = lines.filter((l) => !l.solo && Number.isFinite(l.delay) && mid(l) >= g.start && mid(l) < g.end).sort((a, b) => b.delay - a.delay);
+    const n = over.length;
+    const count = n ? Math.max(Math.min(least, n), n - Math.floor(0.95 * (n - 1))) : 0;
+    const slow = over.slice(0, count).map((l) => {
+      const own = items.filter((u) => (u.home === l.mic || u.orphan) && u.at[l.mic])
+        .map((u) => ({ u, o: overlap(l.start, l.end, u.at[l.mic][0], u.at[l.mic][1]) })).filter((x) => x.o > 0).sort((a, b) => b.o - a.o)[0]?.u ?? null;
+      const waited = others.filter((o) => o.mic !== l.mic && overlap(l.start, l.end, o.start, o.end) > 0).sort((a, b) => a.start - b.start)
+        .map((o) => ({ ...o, before: (l.arrival - o.arrival) / 1000 }));
+      const from = Math.min(l.start, ...waited.map((o) => o.start));
+      const to = Math.max(l.end, ...waited.map((o) => o.end));
+      const said = items.filter((u) => u.home !== l.mic && u.at[u.home] && overlap(from, to, u.at[u.home][0], u.at[u.home][1]) > 0)
+        .sort((a, b) => a.at[a.home][0] - b.at[b.home][0]);
+      return { ...l, own, waited, said };
+    });
+    return { name: g.name, start: g.start, end: g.end, n, p95: quantile(over.map((l) => l.delay), 0.95), slow };
+  });
+}
+
+/** slowOverlapping() as Markdown, for a report: per group a heading, then each line, what it waited for and what was said. */
+export function slowOverlappingMd(groups: ReturnType<typeof slowOverlapping>) {
+  const s = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '—');
+  const span = (a: number, b: number) => `${s(a)}–${s(b)} s (${s(b - a)} s)`;
+  const quote = (text: string, n = 80) => `“${text.length > n ? `${text.slice(0, n - 1)}…` : text}”`;
+  return groups.filter((g) => g.n).flatMap((g) => [
+    `### ${g.name}: p95 ${s(g.p95)} s over ${g.n} lines`, '',
+    ...g.slow.flatMap((l) => [
+      `- **${s(l.delay)} s** · mic ${l.mic + 1} · ${span(l.start, l.end)}${l.kind === 'ok' ? '' : ` · ${l.kind}`}${Number.isFinite(l.ms) ? ` · model ${s(l.ms as number, 0)} ms` : ''}`
+        + `${l.own ? ` · in the meeting at ${fmt(l.own.start)}${l.own.loop !== undefined ? `, pass ${l.own.loop + 1}` : ''}` : ''} · ${quote(l.text)}`,
+      ...(l.waited.length ? l.waited.map((o) => `  - over mic ${o.mic + 1}'s ${o.empty ? 'sentence with no line' : 'line'} ${span(o.start, o.end)}, ending ${o.end >= l.end ? `${s(o.end - l.end)} s after` : `${s(l.end - o.end)} s before`} it; `
+        + `arrived ${o.before >= 0 ? `${s(o.before)} s before` : `${s(-o.before)} s after`} it, its own delay ${s(o.delay)} s${Number.isFinite(o.ms) ? `, model ${s(o.ms as number, 0)} ms` : ''}${o.text ? ` · ${quote(o.text, 60)}` : ''}`)
+        : ['  - over no line on another mic']),
+      ...l.said.map((u) => `  - said by person ${u.person + 1} (mic ${u.home + 1}): ${span(u.at[u.home][0], u.at[u.home][1])} · ${quote(u.text ?? '', 60)}`),
+    ]), '',
+  ]);
+}
+
 /**
  * The lines a connection finished after it dropped (#10, D2): the old connection finishes the sentence it was hearing,
  * so its line is in the .txt but no page ever gets it. A line often holds two or three sentences said one after the

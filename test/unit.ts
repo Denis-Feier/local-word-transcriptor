@@ -50,7 +50,7 @@ import { createBacklog, lostNote } from '../web/backlog.ts';
 import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
-import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, truth, windowOffsets, windows } from './meeting.ts';
+import { FOUR_MIC_ROOM, MICS, Room, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, serverMemoryOk, slowOverlapping, slowOverlappingMd, truth, windowOffsets, windows } from './meeting.ts';
 import type { Model } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
@@ -3726,6 +3726,48 @@ if (!silero) {
       && perWindow.slice(0, 4).every((w) => Math.abs((w.offsets[0] as number) - (OFF - 1.3)) < 0.05) && perWindow.slice(4).every((w) => Math.abs((w.offsets[0] as number) - OFF) < 0.05),
     `one alignment (${global.map((x) => x.toFixed(2)).join(', ')} s): ${once.all.wrong} wrong (${wrongIn(once).join(', ')} per 10 min), ${once.all.overlapped.caught}/${once.all.overlapped.n} caught; every 10 minutes (${perWindow.map(off).join(', ')} s): ${followed.all.wrong} wrong, `
       + `${followed.all.overlapped.caught}/${followed.all.overlapped.n} caught`);
+}
+
+{
+  // The soak's slowest lines over other speech (#103, STRESS-SOAK-03). In the first 10 minutes person 1 (mic 1) says
+  // 20 sentences, each overlapped at its end by person 2's turn of two sentences 0.3 s apart. Mic 2's lines usually cut
+  // that turn in two, and mic 1's line waits only for the first (3.8 s); once (sentence 8) the turn is one line and the
+  // line waits for both (7.8 s). Once (sentence 20) mic 2 also had a sentence that got no text. Person 2's replies
+  // nobody spoke over are solo and slower (9 s) but not listed. Mic 2's 39 lines over mic 1's sentences come at once
+  // (0.8 s), so 59 lines: the p95 is the 4th-slowest. The next 10 minutes hold 60 lines over other speech, 0.1–6.0 s,
+  // whose 4th-slowest sets it too; never fewer than 3 are listed.
+  const items: any[] = [];
+  const lines: any[] = [];
+  const empty: any[] = [];
+  const say = (person: number, start: number, end: number, text: string) => items.push({ person, home: person, start, end, text, at: [[start, end], [start, end]], orphan: false, solo: false });
+  const heard = (mic: number, start: number, end: number, text: string, delay: number, solo: boolean) => lines.push({ mic, start, end, text, delay, arrival: (end + delay) * 1000, ms: 50, kind: 'ok', solo });
+  for (let i = 0; i < 20; i++) {
+    const t = 20 + 25 * i;
+    say(0, t, t + 6, `prima propoziție numărul ${i + 1}`);
+    say(1, t + 5, t + 9, `a doua persoană începe ${i + 1}`);
+    say(1, t + 9.3, t + 13, `a doua persoană continuă ${i + 1}`);
+    say(1, t + 18, t + 19, 'Exact.');
+    const once = i === 7;
+    heard(0, t, t + 6, `prima propoziție numărul ${i + 1}`, once ? 7.8 : 3.8 + 0.01 * i, false);
+    if (once) heard(1, t + 5, t + 13, `a doua persoană începe ${i + 1} a doua persoană continuă ${i + 1}`, 0.8, false);
+    else heard(1, t + 5, t + 9, `a doua persoană începe ${i + 1}`, 0.8, false), heard(1, t + 9.3, t + 13, `a doua persoană continuă ${i + 1}`, 0.8, false);
+    heard(1, t + 18, t + 19, 'Exact.', 9, true);
+    if (i === 19) empty.push({ mic: 1, start: t + 1, end: t + 2, text: '', delay: 1, arrival: (t + 3) * 1000, empty: true });
+  }
+  for (let i = 0; i < 60; i++) heard(i % 2, 610 + 9 * i, 614 + 9 * i, `în a doua parte ${i + 1}`, 0.1 * (i + 1), false);
+  const groups = slowOverlapping(lines, [...lines, ...empty], items, windows(1200));
+  const [a, b] = groups;
+  const first = a.slow[0];
+  const second = a.slow[1];
+  const md = slowOverlappingMd(groups).join('\n');
+  t.check('UNIT-LOOP-02', 'the soak\'s slowest lines over other speech: from the slowest down to the one that sets the p95 (at least 3), each with the other mic\'s lines it waited for and what was said there; a turn cut as one line shows its two sentences; solo lines are not listed',
+    a.n === 59 && a.slow.length === 4 && a.slow[3].delay === a.p95 && first.delay === 7.8 && first.own?.start === 195
+      && first.waited.length === 1 && first.waited[0].end === 208 && Math.abs(first.waited[0].before) < 1e-9 && first.said.length === 2
+      && second.mic === 0 && Math.abs(second.delay - 3.99) < 1e-9 && second.waited.length === 2 && second.waited[0].empty === true && second.said.length === 1
+      && a.slow.every((l) => !l.solo) && b.n === 60 && b.slow.length === 4 && b.slow[3].delay === b.p95
+      && md.includes('**7.8 s** · mic 1') && md.includes('sentence with no line') && (md.match(/said by person 2/g) ?? []).length >= 4,
+    `first 10 min: ${a.n} lines, ${a.slow.length} listed, p95 ${a.p95.toFixed(2)} s: ${a.slow.map((l) => `${l.delay.toFixed(2)} s (mic ${l.mic + 1}, over ${l.waited.length} line(s), ${l.said.length} sentence(s) said)`).join('; ')}; `
+      + `next 10 min: ${b.n} lines, ${b.slow.length} listed (${b.slow.map((l) => l.delay.toFixed(1)).join(', ')}), p95 ${b.p95.toFixed(1)} s`);
 }
 
 {
