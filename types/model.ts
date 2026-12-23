@@ -23,6 +23,33 @@ export interface WhisperConvert {
   quantize?: string;
 }
 
+/**
+ * A NeMo Parakeet TDT checkpoint (.nemo): downloaded, converted to transcribe.cpp's GGUF and quantized to Q8_0 once
+ * (lib/convert-parakeet.ts); only the result is kept. The rest is what the GGUF says about the model (general.*).
+ */
+export interface ParakeetConvert {
+  /** The .nemo, at a fixed revision. */
+  url: string;
+  /** Its SHA-256: the download is checked against it before it is converted. */
+  sha256: string;
+  /** Its size, for the progress bar. */
+  mb: number;
+  /** The Hugging Face repository (general.repo_url). */
+  repo: string;
+  name: string;
+  /** stt.variant, e.g. 'tdt-0.6b-transcribepsy2'. */
+  variant: string;
+  version: string;
+  sizeLabel: string;
+  author: string;
+  organization: string;
+  /** SPDX id, name and link. */
+  license: string;
+  licenseName: string;
+  licenseLink: string;
+  languages: string[];
+}
+
 /** What python/nemo_server.py is started with. */
 export interface NemoSpec {
   /** The .nemo file inside the model's folder. */
@@ -77,6 +104,7 @@ export interface ModelBase {
   url?: string;
   files?: ModelFile[];
   convert?: WhisperConvert;
+  parakeet?: ParakeetConvert;
   nemo?: NemoSpec;
   sherpa?: SherpaSpec;
   /** Needs python/.venv (set up by npm run setup). */
@@ -96,11 +124,10 @@ export interface ModelBase {
   noPrompt?: boolean;
 }
 
-/** A GGUF file run in-process by transcribe.cpp. */
+/** A GGUF file run in-process by transcribe.cpp; downloaded (`url`) or converted locally from a .nemo (`parakeet`). */
 export interface TranscribeCppModel extends ModelBase {
   engine: 'transcribe.cpp';
   file: string;
-  url: string;
 }
 
 /** A ggml file run by whisper-server; downloaded (`url`) or converted locally (`convert`). */

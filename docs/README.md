@@ -22,8 +22,8 @@ rediscover it. The how-to for users is the top-level [README](../README.md); the
   (one per speaker), projector captions, a speaker for the room, transcripts saved as you go. Mac (Apple silicon) and
   Windows installers that work offline from the first start.
 - **The model:** NVIDIA Canary 1B v2 on transcribe.cpp, on the GPU, is still the best for Romanian: 6.0 % WER on our
-  FLEURS suite, ~175 ms a sentence on an M5. Nothing measured since October has beaten it locally. Parakeet Ultra is the
-  recommended second. ElevenLabs Scribe v2 Realtime is the only cloud option, opt-in with the user's own key.
+  FLEURS suite, ~175 ms a sentence on an M5. Nothing measured since October has beaten it locally. TranscribePsy2 0.6B (Tether,
+  converted in the app from its checkpoint) is the recommended second since 2026-12-22, in place of Parakeet Ultra. ElevenLabs Scribe v2 Realtime is the only cloud option, opt-in with the user's own key.
 - **Measure, don't trust cards.** Published numbers on a model's own test set are not comparable; FLEURS through the
   app's own transcriber is. Steadiness of live text, noise, silence and speed matter as much as WER.
 - **Two mics were the hardest part.** Each mic hears the other person; Bluetooth is late and loud. The gate compares
