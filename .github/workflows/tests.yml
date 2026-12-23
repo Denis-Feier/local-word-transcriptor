@@ -32,7 +32,7 @@ jobs:
             models: parakeet-ro-110m orukeet # the protocol suite switches between two models
           - name: Speech
             suites: smoke,scenarios
-            models: parakeet-ro-110m
+            models: parakeet-ro-110m orukeet # SCN-12: a second model on Mic 2
           - name: Page
             suites: ui
             models: parakeet-ro-110m
