@@ -430,7 +430,9 @@ write the grey live line while Canary keeps writing every final line: Nemotron u
 each of the suite's 40 live-text sentences through transcribe.cpp at 0.32, 0.56 and 1.12 s of look-ahead, against
 today's live line (Canary's guesses with Steady live text): first words, erasure, coverage, the words the final
 replaces, the stream's own WER, model and CPU time, memory with both models loaded. Results in
-`benchmarks/runs/<date>_live-stream_<label>/report.md`. It ships nothing in the app.
+`benchmarks/runs/<date>_live-stream_<label>/report.md`. On the M5 (`2026-12-22_21-27_live-stream_mac-m5`) the first words
+came at best 0.4 s sooner (1.8 s against 2.2 s) and the line took back about three times as many words (erasure 0.59–0.72
+against 0.21), so the app has no streaming setting.
 
 ## Comparing models on your own audio
 
