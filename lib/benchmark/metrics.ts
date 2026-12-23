@@ -68,6 +68,44 @@ export function liveSteadiness(displays: string[], final: string): Steadiness {
   return { erased, rewrites, updates: seq.length, covered: lcs(last, finalKeys), finalWords };
 }
 
+/** The pairs [i, j] of a longest common subsequence of two word lists, a[i] === b[j], in order. */
+export function lcsPairs(a: string[], b: string[]): [number, number][] {
+  const n = a.length;
+  const m = b.length;
+  const len: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) len[i][j] = a[i] === b[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
+  const pairs: [number, number][] = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) pairs.push([i++, j++]);
+    else if (len[i + 1][j] >= len[i][j + 1]) i++;
+    else j++;
+  }
+  return pairs;
+}
+
+/**
+ * How long after it was said each word of the final was first on screen (s; #109): a word is on screen in a live text
+ * that has it where the final has it (their longest common subsequence), and otherwise from finalAt, when the final
+ * line brings it. spoken: the sentence's words with when each ends (a model's word times), matched to the final the
+ * same way; a final word no spoken word matches has no delay.
+ */
+export function wordDelays(texts: { shownAt: number; text: string }[], final: string, finalAt: number, spoken: { text: string; end: number }[]) {
+  const finalKeys = keys(final);
+  const first: number[] = finalKeys.map(() => finalAt);
+  for (const { shownAt, text } of texts) for (const [, j] of lcsPairs(keys(text), finalKeys)) first[j] = Math.min(first[j], shownAt);
+  const spokenKeys = spoken.map((w) => keys(w.text).join(' '));
+  return lcsPairs(spokenKeys, finalKeys).map(([i, j]) => first[j] - spoken[i].end);
+}
+
+/**
+ * Words on the live line when the final arrived that the final did not keep, as words compare on the page: the
+ * words shown less the longest common subsequence with the final. 0 when the final only added words.
+ */
+export function replacedWords(lastDisplay: string | null | undefined, final: string) {
+  const last = keys(lastDisplay);
+  return last.length - lcs(last, keys(final));
+}
+
 /**
  * Sums per-sentence steadiness into the numbers reported per model:
  *   normalizedErasure  words taken back per word of final text (0 = never rewrites)

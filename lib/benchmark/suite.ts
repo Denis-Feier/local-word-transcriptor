@@ -7,11 +7,12 @@
 import { SteadyText } from '../steady.ts';
 import { resultToText } from '../text.ts';
 import { SAMPLE_RATE } from '../wav.ts';
-import { corpusWer, liveSteadiness, sumSteadiness, median, mean } from './metrics.ts';
+import { corpusWer, liveSteadiness, replacedWords, sumSteadiness, median, mean } from './metrics.ts';
 import { withNoise, withGain, inRoom, silence, noiseOnly, joinClips } from './audio.ts';
 import { selectClips, audioSeconds } from './dataset.ts';
 import type { Model } from '../../types/model.ts';
 import type { Transcriber } from '../transcriber.ts';
+import type { LiveStream } from '../engines/transcribe-cpp.ts';
 import type { Steadiness } from './metrics.ts';
 import type { Clip } from './dataset.ts';
 import type { MachineInfo } from './machine.ts';
@@ -31,11 +32,14 @@ export type AccuracyStage = {
 };
 export type Guess = { at: number; ms: number; text: string };
 export type FinalGuess = { text: string; ms: number; wait: number };
-/** One sentence on the live schedule (liveSentence()). */
-export type LiveResult = {
-  seconds: number; guesses: Guess[]; final: FinalGuess; raw: Steadiness; steady: Steadiness;
-  firstLive: { raw: number | null; steady: number | null };
+/** The live text of one sentence, scored: raw as the model wrote it, steady with Steady live text (scoreLive()). */
+export type LiveScore = {
+  raw: Steadiness; steady: Steadiness; firstLive: { raw: number | null; steady: number | null };
+  /** Words on screen when the final arrived that the final did not keep (replacedWords). */
+  replaced: { raw: number; steady: number };
 };
+/** One sentence on the live schedule (liveSentence()). */
+export type LiveResult = LiveScore & { seconds: number; guesses: Guess[]; final: FinalGuess };
 export type LiveStage = {
   clips: number; done: number; truncated: boolean; sentences: (LiveResult & { file: string })[]; raw: ReturnType<typeof sumSteadiness>;
   steady: ReturnType<typeof sumSteadiness>; guessesPerSentence: number | null; firstLiveSec: { raw: number | null; steady: number | null };
@@ -338,21 +342,106 @@ export async function liveSentence(transcriber: Transcriber, samples: Float32Arr
   const wait = Math.max(0, busyUntil - seconds); // a guess still running when the sentence ends delays the final
   const r = await transcriber.transcribe(samples, { prompt: '', fallback: true });
   const final = { text: resultToText(r), ms: Math.round(r.ms), wait: Number(wait.toFixed(2)) };
-  // What the page showed: raw, every non-empty guess as the model wrote it; steady, only the words two guesses agree on.
-  const raw = guesses.filter((g) => g.text).map((g) => ({ shownAt: g.at + g.ms / 1000, text: g.text }));
+  const shown = guesses.map((g) => ({ shownAt: g.at + g.ms / 1000, text: g.text }));
+  return { seconds: Number(seconds.toFixed(2)), guesses, final, ...scoreLive(shown, final.text) };
+}
+
+/** A live text and when it was on screen (s from the start of the sentence). */
+export type Shown = { shownAt: number; text: string };
+
+/** What the page shows of the live texts a model gave: raw, the non-empty ones as written; steady, Steady live text's. */
+export function onScreen(texts: Shown[]) {
+  const raw = texts.filter((d) => d.text);
   const steadyText = new SteadyText();
-  const steady: { shownAt: number; text: string }[] = [];
-  for (const g of guesses) {
-    if (!g.text) continue;
-    const text = steadyText.update(g.text);
-    if (text) steady.push({ shownAt: g.at + g.ms / 1000, text });
+  const steady: Shown[] = [];
+  for (const d of raw) {
+    const text = steadyText.update(d.text);
+    if (text) steady.push({ shownAt: d.shownAt, text });
   }
+  return { raw, steady };
+}
+
+/**
+ * What the page showed of one sentence before its final line, scored. texts: each live text the model gave, with the
+ * moment (s from the sentence's start) it was on screen. raw: every non-empty text as the model wrote it; steady: only
+ * the words two texts in a row agree on (Steady live text), as lib/session.ts shows them.
+ */
+export function scoreLive(texts: Shown[], final: string): LiveScore {
+  const { raw, steady } = onScreen(texts);
+  const first = (shown: { shownAt: number }[]) => (shown[0] ? Number(shown[0].shownAt.toFixed(2)) : null);
   return {
-    seconds: Number(seconds.toFixed(2)),
-    guesses,
-    final,
-    raw: liveSteadiness(raw.map((d) => d.text), final.text),
-    steady: liveSteadiness(steady.map((d) => d.text), final.text),
-    firstLive: { raw: raw[0] ? Number(raw[0].shownAt.toFixed(2)) : null, steady: steady[0] ? Number(steady[0].shownAt.toFixed(2)) : null },
+    raw: liveSteadiness(raw.map((d) => d.text), final),
+    steady: liveSteadiness(steady.map((d) => d.text), final),
+    firstLive: { raw: first(raw), steady: first(steady) },
+    replaced: { raw: replacedWords(raw.at(-1)?.text, final), steady: replacedWords(steady.at(-1)?.text, final) },
+  };
+}
+
+/**
+ * The texts on screen before the final line arrived at finalAt: the app drops a live text that comes after its
+ * sentence's final (a model slower than the talk falls behind, and its late texts are never seen).
+ */
+export const beforeFinal = <T extends Shown>(texts: T[], finalAt: number) => texts.filter((d) => d.shownAt <= finalAt);
+
+/** One sentence streamed into a streaming model (liveSentenceStreamed()). */
+export type StreamedResult = LiveScore & {
+  seconds: number;
+  /** The feeds that changed the text: at (s of audio fed), ms (the model's time), shownAt (on screen), text so far. */
+  updates: (Guess & { shownAt: number })[];
+  feeds: number;
+  /** The streaming model's time over the whole sentence, and its longest feed. */
+  computeMs: number;
+  maxFeedMs: number;
+  /** The stream's own text once the look-ahead it held back is flushed: how good the grey line itself is. */
+  streamText: string;
+  /** firstLive for a model that takes no time: when the audio that brought the first words was there. */
+  firstAudio: { raw: number | null; steady: number | null };
+  final: FinalGuess;
+};
+
+/**
+ * One sentence with its live text from a streaming model (#109) and its final line from `transcriber`, on a simulated
+ * clock in audio time. The sentence is fed as the page sends it (CHUNK_SEC at a time) as soon as that audio exists
+ * and the streaming model is free; each new text is on screen once its feed returns, if that is before the final
+ * line (a slow streaming model falls behind and its late texts are never seen). The final is the whole sentence
+ * on the final model, which no live guess holds up (wait 0); it is transcribed while the stream flushes its
+ * look-ahead, so its time includes sharing the GPU with the streaming model.
+ * open() gives a fresh stream for the sentence; it is closed here.
+ */
+export async function liveSentenceStreamed(open: () => Promise<LiveStream>, transcriber: Transcriber, samples: Float32Array): Promise<StreamedResult> {
+  const seconds = samples.length / SAMPLE_RATE;
+  const step = Math.round(CHUNK_SEC * SAMPLE_RATE);
+  const stream = await open();
+  const updates: StreamedResult['updates'] = []; // each new text, on screen once its feed returns
+  let busyUntil = 0;
+  let computeMs = 0;
+  let maxFeedMs = 0;
+  let feeds = 0;
+  let last = '';
+  let streamText = '';
+  let r;
+  try {
+    for (let from = 0; from < samples.length; from += step) {
+      const to = Math.min(samples.length, from + step);
+      const start = Math.max(to / SAMPLE_RATE, busyUntil);
+      const t0 = performance.now();
+      const text = await stream.feed(samples.subarray(from, to));
+      const ms = performance.now() - t0;
+      feeds++;
+      computeMs += ms;
+      maxFeedMs = Math.max(maxFeedMs, ms);
+      busyUntil = start + ms / 1000; // fed once its audio is there and the model is free
+      if (text !== last) updates.push({ at: Number((to / SAMPLE_RATE).toFixed(1)), ms: Math.round(ms), shownAt: Number(busyUntil.toFixed(3)), text: resultToText({ text }) });
+      last = text;
+    }
+    [r, streamText] = await Promise.all([transcriber.transcribe(samples, { prompt: '', fallback: true }), stream.finish()]);
+  } finally {
+    stream.close();
+  }
+  const final = { text: resultToText(r), ms: Math.round(r.ms), wait: 0 };
+  return {
+    seconds: Number(seconds.toFixed(2)), updates, feeds, computeMs: Math.round(computeMs), maxFeedMs: Math.round(maxFeedMs),
+    streamText: resultToText({ text: streamText }), final, ...scoreLive(beforeFinal(updates, seconds + final.ms / 1000), final.text),
+    firstAudio: scoreLive(updates.map((u) => ({ shownAt: u.at, text: u.text })), final.text).firstLive,
   };
 }

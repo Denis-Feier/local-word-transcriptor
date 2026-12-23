@@ -14,6 +14,7 @@ per-merge routine, §12 every run, §14 the stress plan) and `CLAUDE.md`.
 | `npm run test:stress` | ~4.5–5 h | long meetings: a 4-hour meeting at 8×, 3 mics for 2 h, a 2-hour real-time soak through the page, disconnects, crashes, full disk, capacity of every model | before a release; a FAIL blocks it unless the user accepts it |
 | `npm run benchmark:suite` | ~1 h | accuracy, speed, live-text steadiness, noise, silence for every model | when models change; shareable from any computer |
 | `npm run benchmark:denoise` | ~45 min | WER before and after noise removal (DeepFilterNet 3; sherpa-onnx's DPDFNet, GTCRN and VoxLock), Canary and Parakeet Ultra (#75) | to decide on a noise-removal setting (gate G75) |
+| `npm run benchmark:live-stream` | ~15 min | the live line streamed by Nemotron unified (0.32 / 0.56 / 1.12 s look-ahead) with Canary's finals, against Canary's guesses with Steady live text (#109) | to decide on a streaming live text setting |
 
 Every run writes a signed report to `test-results/<start>_<commit>/`: the exact start, the computer, power source, and
 one row per test (✔ / ✖ / ◌ known limit / – skipped).
