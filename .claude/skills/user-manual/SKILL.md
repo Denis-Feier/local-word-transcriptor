@@ -7,7 +7,7 @@ description: "Creates and updates the Live Transcriber user manual (docs/manual/
 
 The manual is for the people who use the desktop app, not for developers: how to use it, what every control and
 setting does, and what to change for different kinds of speakers and rooms. The app is plug and play, so the manual
-stays short: **at most 6 A4 pages per language** (5 today). It ships inside the installers (Help → *User manual*),
+stays short: **at most 6 A4 pages per language** (6 today, with little room left). It ships inside the installers (Help → *User manual*),
 on every GitHub release, and is linked from the README.
 
 | File | What it is |
