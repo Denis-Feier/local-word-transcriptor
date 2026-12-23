@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { normalize, resultToText, contextTail } from '../lib/text.ts';
@@ -33,6 +34,7 @@ import { SherpaOnnxEngine } from '../lib/engines/sherpa-onnx.ts';
 import { ChildEngine } from '../lib/engines/child.ts';
 import { config, ROOT, modelFile } from '../lib/config.ts';
 import { MODELS, findModel, isAvailable, missingFiles, modelPath } from '../lib/models.ts';
+import { PARAKEET_V3_LANGUAGES, convertNemoParakeet, quantizeQ8_0, toHalf } from '../lib/convert-parakeet.ts';
 import { pythonShipped } from '../lib/python-env.ts';
 import { liveSteadiness, sumSteadiness } from '../lib/benchmark/metrics.ts';
 import { withNoise, withGain, inRoom, silence as benchSilence, joinClips, rms, db, withVoice, medianPitch } from '../lib/benchmark/audio.ts';
@@ -58,7 +60,7 @@ import { createDeviceNumbers } from '../web/devices.ts';
 import { spokenOrder } from '../web/order.ts';
 import { SR, FIXTURE, scratch, speakers, silence, concat, twoMics, sleep, suite, fakeElevenLabs, loadWav, saveWav, parseTopMem, capYoungGeneration, parseThermal, thermalPressure, coolDown, cooledWords, typedValue, startServer, freePort, whyNotStarted } from './helpers.ts';
 import { FOUR_MIC_ROOM, MICS, Room, backlogCaught, finishedAfterDrop, fixtureClips, fourMicRoom, heatIn, heatWords, heavy, judge, keepsUp, loopOffset, loopTruth, loopTruthByWindow, meetingFrom, memoryCheck, seats, overlapAcross, serverMemoryOk, slowOverlapping, slowOverlappingMd, soakParts, truth, windowOffsets, windows } from './meeting.ts';
-import type { Model } from '../types/model.ts';
+import type { Model, ParakeetConvert } from '../types/model.ts';
 import type { OnCrash, TimedResult } from '../types/engine.ts';
 import type { Vad } from 'sherpa-onnx-node';
 import type { Detector } from '../types/audio.ts';
@@ -250,13 +252,14 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
 
 // ---------- model list ----------
 // The ranking (#28): every model has a tier for the menu's two groups and a one-line reason; the recommended ones are
-// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5), and the catalogue is in ranking order.
+// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5; TranscribePsy2 in 2026-12-23_16-55_mac-m5), and the
+// catalogue is in ranking order.
 {
   const tiers = MODELS.map((m) => m.tier);
   const recommended = MODELS.filter((m) => m.tier === 'recommended').map((m) => m.id);
   const longReason = MODELS.filter((m) => !m.reason || m.reason.length > 70 || /\n/.test(m.reason));
-  t.check('UNIT-MODEL-02', 'every model has a tier (recommended/other) and a one-line reason of at most 70 characters; Canary and Parakeet Ultra are the recommended ones, listed first; the cloud model is never recommended',
-    tiers.every((x) => ['recommended', 'other'].includes(x)) && !longReason.length && JSON.stringify(recommended) === '["canary-1b-v2","parakeet-ultra"]'
+  t.check('UNIT-MODEL-02', 'every model has a tier (recommended/other) and a one-line reason of at most 70 characters; Canary and TranscribePsy2 are the recommended ones, listed first; the cloud model is never recommended',
+    tiers.every((x) => ['recommended', 'other'].includes(x)) && !longReason.length && JSON.stringify(recommended) === '["canary-1b-v2","transcribepsy2-0.6b"]'
       && MODELS.slice(0, recommended.length).every((m) => m.tier === 'recommended') && (MODELS.find((m) => m.cloud) as Model).tier === 'other',
     `recommended ${recommended.join(', ')}; ${longReason.length ? `reasons too long: ${longReason.map((m) => m.id).join(', ')}` : 'every reason fits'}`);
 }
@@ -385,6 +388,137 @@ t.check('UNIT-MODEL-01', 'every NeMo model uses a decoder nemo_server.py accepts
       && ran.out?.emptyRedux === false && ran.out.before === false && ran.out.after === true
       && asked.join() === '/b.onnx,/tokens.txt' && contents === 'kept|got b.onnx|got tokens.txt' && !left.length,
     `empty folder: ${emptyFolder} of ${redux.files?.length} missing; one empty: ${oneEmpty.join(', ') || 'none'}; whole: ${whole} missing; ${ran.err || `an empty Parakeet Redux folder installed: ${ran.out?.emptyRedux}; before ${ran.out?.before}, after ${ran.out?.after}`}; downloaded ${asked.join(', ') || 'nothing'}; files ${filesNow}${left.length ? `; left ${left.join(', ')}` : ''}`);
+}
+
+// ---------- a NeMo Parakeet checkpoint converted in the app (lib/convert-parakeet.ts, #113) ----------
+// TranscribePsy2 0.6B's makers publish no GGUF transcribe.cpp reads, so the app downloads its .nemo and converts it.
+// test/fixtures/tiny-parakeet.nemo is a checkpoint in TranscribePsy2's layout shrunk to 2 layers of 32
+// (test/fixtures/make-tiny-parakeet.py); TINY_GGUF_SHA256 is that of the GGUF transcribe.cpp 0.4.1's own converter
+// (scripts/convert-parakeet.py) and quantizer (`transcribe-quantize --quant Q8_0`) make from it with TINY_SPEC's names.
+const TINY_NEMO = path.join(ROOT, 'test', 'fixtures', 'tiny-parakeet.nemo');
+const TINY_GGUF_SHA256 = 'faa6799af706d4714d162b693f83117c606a7e22c16ae57a9fe0643701ec8374';
+const TINY_SPEC: ParakeetConvert = {
+  url: '', sha256: '', mb: 0.3, repo: 'test/tiny-parakeet', name: 'Tiny Parakeet (test)', variant: 'tdt-tiny-test', version: 'v0',
+  sizeLabel: '1M', author: 'Test', organization: 'test', license: 'apache-2.0', licenseName: 'Apache License 2.0',
+  licenseLink: 'https://www.apache.org/licenses/LICENSE-2.0', languages: PARAKEET_V3_LANGUAGES,
+};
+const sha256Of = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+{
+  const psy2 = findModel('transcribepsy2-0.6b');
+  const ids = MODELS.map((m) => m.id);
+  const spec = psy2?.parakeet;
+  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, the recommended second after Canary, offered in the desktop app; Parakeet Ultra, which it beat on accuracy, noise and live-text erasure, in Other between Whisper large-v3 and Orukeet (by its WER); its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
+    psy2?.engine === 'transcribe.cpp' && psy2.tier === 'recommended' && !psy2.url && !psy2.python && psy2.file === 'transcribepsy2-0.6b-Q8_0.gguf'
+      && Boolean(psy2.downloadSize) && isAvailable(psy2, { python: false })
+      && ids.indexOf('transcribepsy2-0.6b') === 1 && findModel('parakeet-ultra')?.tier === 'other'
+      && ids.indexOf('parakeet-ultra') === ids.indexOf('whisper-large-v3') + 1 && ids.indexOf('orukeet') === ids.indexOf('parakeet-ultra') + 1
+      && /^https:\/\/huggingface\.co\/qvac\/TranscribePsy2-0\.6B\/resolve\/[0-9a-f]{40}\/TranscribePsy2-0\.6B\.nemo$/.test(spec?.url ?? '')
+      && /^[0-9a-f]{64}$/.test(spec?.sha256 ?? '') && spec?.repo === 'qvac/TranscribePsy2-0.6B' && spec.license === 'apache-2.0'
+      && spec.languages.length === 25 && spec.languages.includes('ro'),
+    `${psy2?.engine} ${psy2?.tier} ${psy2?.file}, at ${ids.indexOf('transcribepsy2-0.6b')}; Parakeet Ultra ${findModel('parakeet-ultra')?.tier} at ${ids.indexOf('parakeet-ultra')} (Whisper large-v3 ${ids.indexOf('whisper-large-v3')}, Orukeet ${ids.indexOf('orukeet')}); ${spec?.url}; ${spec?.license}, ${spec?.languages.length} languages`);
+
+  // The conversion against transcribe.cpp's own, and its rounding: half floats as ggml writes them (round to nearest
+  // even, overflow to infinity, subnormals), and a Q8_0 block of 32 values, then an all-zero one (scale 0).
+  const root = scratch('convert-parakeet');
+  const out = path.join(root, 'tiny.gguf');
+  const progress: number[] = [];
+  const err = await convertNemoParakeet({ nemo: TINY_NEMO, out, spec: TINY_SPEC, onProgress: (f) => progress.push(f) }).then(() => '', (e) => e.message);
+  const sha = err ? '' : sha256Of(out);
+  const halves = [1, -2, 65504, 65519, 65520, 1e9, 6e-8, 1e-8, 1 + 2 ** -11, 1 + 3 * 2 ** -11, -0, 0.1, NaN].map((v) => toHalf(Math.fround(v)).toString(16)).join();
+  const q = quantizeQ8_0(Float32Array.from({ length: 64 }, (_, i) => (i < 32 ? (i - 13) * 0.37 : 0)));
+  const qHex = Buffer.from(q.buffer, q.byteOffset, q.byteLength).toString('hex');
+  t.check('UNIT-CONVERT-01', "a .nemo in TranscribePsy2's layout converts into the same GGUF, byte for byte, as transcribe.cpp's own converter and Q8_0 quantizer make; half floats and Q8_0 blocks round as ggml's do",
+    !err && sha === TINY_GGUF_SHA256 && progress.at(-1) === 1 && progress.every((f, i) => !i || f >= (progress[i - 1] as number))
+      && halves === '3c00,c000,7bff,7bff,7c00,7c00,1,0,3c00,3c02,8000,2e66,7e00'
+      && qHex === `b62a${'a4abb2b9c1c8cfd6dde4ebf2f900070e151c232a31383f474e555c636a71787f'}${'0'.repeat(68)}`,
+    `${err || `SHA-256 ${sha.slice(0, 12)}… (transcribe.cpp's ${TINY_GGUF_SHA256.slice(0, 12)}…)`}; ${progress.length} progress steps, last ${progress.at(-1)}; halves ${halves}; Q8_0 ${qHex.slice(0, 16)}…`);
+
+  // Checkpoints it must refuse instead of converting wrongly: another layout (the config edited in place, same length),
+  // a download cut short, a compressed .nemo. The message says which.
+  const fixture = fs.readFileSync(TINY_NEMO);
+  const variant = (name: string, bytes: Buffer) => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const patched = (from: string, to: string) => {
+    const b = Buffer.from(fixture);
+    const at = b.indexOf(from);
+    if (at < 0 || b.indexOf(from, at + 1) >= 0 || from.length !== to.length) throw new Error(`the fixture's config has no one ${from}`);
+    b.write(to, at);
+    return b;
+  };
+  const refusals: [string, string, RegExp][] = [
+    ['layer-norm', variant('layer-norm.nemo', patched('conv_norm_type: batch_norm', 'conv_norm_type: layer_norm')), /conv norm other than BatchNorm/],
+    ['streaming', variant('streaming.nemo', patched('att_context_style: regular', 'att_context_style: chunked')), /local or streaming attention/],
+    ['ctc', variant('ctc.nemo', patched('model_type: tdt', 'model_type: ctc')), /not a TDT model/],
+    ['layers', variant('layers.nemo', patched('\n  n_layers: 2', '\n  n_layers: 3')), /layer count does not match/],
+    ['cut short', variant('cut.nemo', fixture.subarray(0, fixture.length - 100_000)), /ends early: the download is incomplete/],
+    ['gzip', variant('gzip.nemo', zlib.gzipSync(fixture)), /compressed \.nemo/],
+  ];
+  const refused = await Promise.all(refusals.map(async ([what, file, expected]) => {
+    const message = await convertNemoParakeet({ nemo: file, out: path.join(root, `${what}.gguf`), spec: TINY_SPEC }).then(() => 'converted', (e) => e.message);
+    return { what, message, ok: expected.test(message) };
+  }));
+  fs.rmSync(root, { recursive: true, force: true });
+  t.check('UNIT-CONVERT-03', 'a checkpoint of another layout (LayerNorm conv, streaming attention, CTC, a layer count its weights do not have), one cut short and a compressed one are refused, each with its reason',
+    refused.every((r) => r.ok), refused.map((r) => `${r.what}: ${r.message}`).join('; '));
+}
+
+// The install, in a process of its own whose models folder is this test's, from a local stand-in for Hugging Face: the
+// first download is not the expected file (a byte range zeroed), the second is. Then the app's engine loads the result.
+{
+  const root = scratch('install-parakeet');
+  const fixture = fs.readFileSync(TINY_NEMO);
+  const asked: string[] = [];
+  const hub = http.createServer((req, res) => {
+    asked.push(String(req.url));
+    const body = asked.length === 1 ? Buffer.from(fixture).fill(0, 4096, 8192) : fixture;
+    res.setHeader('content-length', body.length);
+    res.end(body);
+  });
+  await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve));
+  const spec = { ...TINY_SPEC, url: `http://127.0.0.1:${(hub.address() as net.AddressInfo).port}/tiny-parakeet.nemo`, sha256: sha256Of(TINY_NEMO) };
+  const env: NodeJS.ProcessEnv = { ...process.env, MODELS_DIR: path.join(root, 'models'), ENV_FILE: path.join(root, 'no-env-file'), TINY_SPEC: JSON.stringify(spec) };
+  delete env.BUNDLED_MODELS_DIR;
+  const script = `
+    import fs from 'node:fs';
+    import { installModel, isInstalled, modelPath } from './lib/models.ts';
+    import { TranscribeCppEngine } from './lib/engines/transcribe-cpp.ts';
+    const tiny = { id: 'tiny-parakeet', label: 'Tiny', tier: 'other', reason: '', engine: 'transcribe.cpp', size: '', notes: '',
+      file: 'tiny-parakeet-Q8_0.gguf', parakeet: JSON.parse(process.env.TINY_SPEC) };
+    const list = () => fs.readdirSync(process.env.MODELS_DIR, { recursive: true }).map(String).sort();
+    const out = { before: isInstalled(tiny) };
+    out.first = await installModel(tiny).then(() => 'installed', (err) => err.message);
+    out.afterFirst = list();
+    const progress = [];
+    await installModel(tiny, (f) => progress.push(f));
+    out.after = isInstalled(tiny);
+    out.afterSecond = list();
+    out.progress = [progress.length, progress.at(-1), progress.every((f, i) => !i || f >= progress[i - 1])];
+    const engine = new TranscribeCppEngine({ modelPath: modelPath(tiny), language: 'ro' });
+    await engine.load();
+    out.device = engine.device;
+    out.hint = engine.hint;
+    const sine = Float32Array.from({ length: 32000 }, (_, i) => 0.1 * Math.sin(i / 10));
+    out.text = typeof (await engine.transcribe(sine)).text;
+    await engine.unload();
+    console.log(JSON.stringify(out));`;
+  const ran = await new Promise<{ out: any; err: string }>((resolve) => execFile(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, env, encoding: 'utf8' },
+    (err, stdout) => resolve({ out: err ? null : JSON.parse(stdout.trim().split('\n').at(-1) as string), err: err ? String(err.message).split('\n')[0] : '' })));
+  await new Promise((resolve) => hub.close(resolve));
+  const result = path.join(root, 'models', 'tiny-parakeet-Q8_0.gguf');
+  const resultSha = fs.existsSync(result) ? sha256Of(result) : 'none';
+  fs.rmSync(root, { recursive: true, force: true });
+  const o = ran.out;
+  t.check('UNIT-MODEL-08', "a converted model's install: a download that is not the expected file (its SHA-256) is deleted with a message, leaving nothing in the models folder; the next one converts, leaves only the GGUF (no .nemo, no part file, no .sources) and reports its progress up to 1",
+    o?.before === false && /not the expected file/.test(o.first) && !o.afterFirst.length
+      && o.after === true && o.afterSecond.join() === 'tiny-parakeet-Q8_0.gguf' && o.progress[1] === 1 && o.progress[2] === true
+      && asked.join() === '/tiny-parakeet.nemo,/tiny-parakeet.nemo' && resultSha === TINY_GGUF_SHA256,
+    ran.err || `first: ${o.first}; left ${o.afterFirst.join(', ') || 'nothing'}; then installed ${o.after}, left ${o.afterSecond.join(', ')}; ${o.progress[0]} progress steps to ${o.progress[1]}; downloaded ${asked.length}×; result ${resultSha.slice(0, 12)}…`);
+  t.check('UNIT-CONVERT-02', "the app's transcribe.cpp engine loads the converted model, which lists Romanian (so it is told 'ro'), and transcribes with it",
+    !ran.err && typeof o?.device === 'string' && o.hint === 'ro' && o.text === 'string',
+    ran.err || `loaded on ${o?.device}; hint ${o?.hint}; text: ${o?.text}`);
 }
 
 // ---------- what the installers carry: plug and play (scripts/bundle.ts) ----------
@@ -1869,7 +2003,7 @@ http.createServer((req, res) => {
   const unsaid = cpuOnly.filter((m) => m.engine !== 'sherpa-onnx' || m.tier !== 'other' || !/\bCPU\b/.test(m.reason));
   const parakeet = MODELS.find((m) => m.id === 'parakeet-tdt-0.6b-v3');
   t.check('UNIT-GPU-01', 'every local model runs on an engine that uses the GPU, except sherpa-onnx ones, which are in Other and say CPU in their reason; Parakeet TDT v3 keeps its id and is on transcribe.cpp',
-    !unsaid.length && parakeet?.engine === 'transcribe.cpp' && /\.gguf$/.test(parakeet.file) && parakeet.url.endsWith(parakeet.file),
+    !unsaid.length && parakeet?.engine === 'transcribe.cpp' && /\.gguf$/.test(parakeet.file) && Boolean(parakeet.url?.endsWith(parakeet.file)),
     `${local.length} local models; CPU-only: ${cpuOnly.map((m) => `${m.id} (${m.engine})`).join(', ') || 'none'}${unsaid.length ? `; not allowed: ${unsaid.map((m) => m.id).join(', ')}` : ''}; Parakeet TDT v3 on ${parakeet?.engine}`);
 
   // transcribe.cpp: "auto" (the GPU) first; the CPU only when that load throws.
