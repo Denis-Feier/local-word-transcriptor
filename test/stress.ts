@@ -121,7 +121,8 @@ async function play(server: TestServer, m: any, { speed: pace = speed, saveAudio
     else if (msg.type === 'micSettings') r.micSettings = msg;
     else if (msg.type === 'profileDone' || msg.type === 'profileRefused') r.profileAnswers.push(msg);
     else if (msg.type === 'micModels') r.micModels.push({ ...msg, sentSec: r.sentSec });
-    else if (!['models', 'mics', 'progress', 'options'].includes(msg.type)) r.unknown.push(msg);
+    // The heartbeat every 5 s (D6, #101) is known too: before it was, STRESS-MIC4-05 counted each one (90 in its 450 s).
+    else if (!['models', 'mics', 'progress', 'options', 'heartbeat'].includes(msg.type)) r.unknown.push(msg);
   });
   ws.on('close', () => (r.closed = true));
   ws.on('error', () => (r.closed = true));
