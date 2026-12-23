@@ -1166,7 +1166,7 @@ app.whenReady().then(async () => {
       await sleep(200);
       const given = sent('assign', from);
       t.check('UI-PROF-05', 'each mic\'s button on its row: its profile\'s initials (AP) or a sliders mark for the room\'s settings; it opens a menu (role menu) of the room\'s settings and every profile (menuitemradio), the one in use ticked and focused, then Calibrate Mic 2…, New profile for Mic 2…, Edit Ana Pop… and All profiles… (menuitem); ↓ and a real Enter give Mic 2 Bogdan (assign) and close it, the focus back on the button; End, Home and ↑ (round to the last) move the focus; Tab, Esc and a press outside close it sending nothing; Edit Ana Pop… opens Settings on her form, All profiles… at Profiles with no form; New profile for Mic 2… opens Settings on a form for Mic 2, and the new profile is given to Mic 2 once saved',
-        rows.buttons.map((b) => b.text).join() === ',AP' && rows.buttons[1].own && rows.buttons[1].label === 'Mic 2\'s profile: Ana Pop' && rows.buttons[0].label === 'Mic 1\'s profile: room\'s settings'
+        rows.buttons.map((b) => b.text).join() === ',AP' && rows.buttons[1].own && rows.buttons[1].label === 'Mic 2\'s profile: Ana Pop, AP' && rows.buttons[0].label === 'Mic 1\'s profile: room\'s settings'
           && opened.menu?.role === 'menu' && opened.menu?.items.join('|') === 'Room\'s settings|*Ana Pop|Bogdan|Calibrate Mic 2…|New profile for Mic 2…|Edit Ana Pop…|All profiles…' && opened.focusText === 'Ana Pop' && opened.expanded[1] === 'true'
           && opened.menu?.itemRoles.join() === 'menuitemradio,menuitemradio,menuitemradio,menuitem,menuitem,menuitem,menuitem'
           && moved.focusText === 'Bogdan' && chose.length === 1 && chose[0].mic === 1 && chose[0].profile === 'b' && closed.menu === null && closed.focus === '1' && closed.expanded[1] === 'false'
@@ -2708,6 +2708,17 @@ app.whenReady().then(async () => {
     t.check('UI-TX-06', 'the rest of a cut sentence, which started first but got its id and live line later: first on the page, in Copy and in Download (speaking order, as the .txt)',
       downloaded.join('\n') === spoken.join('\n') && copied.join('\n') === spoken.map((l) => l.slice(8)).join('\n') && onPage.join('\n') === copied.join('\n'),
       `Download ${JSON.stringify(downloaded)}; on the page ${onPage.map((l) => l.slice(0, 12)).join(' | ')}; Copy ${copied.map((l) => l.slice(0, 12)).join(' | ')}`);
+    // Copy pressed twice within its 1.2 s of "Copied": it took "Copied" for its own label and kept it until the page was
+    // loaded again. Found by the robot (test/ui/robot.ts) on its first day.
+    await sleep(1300); // the Copy above
+    await click('copy');
+    await sleep(300);
+    await click('copy');
+    await sleep(100);
+    const copyNow = await js(`document.getElementById('copy').textContent`);
+    await sleep(1300);
+    const copyThen = await js(`document.getElementById('copy').textContent`);
+    t.check('UI-TX-07', 'Copy pressed twice quickly: "Copied" for a moment, then "Copy" again', copyNow === 'Copied' && copyThen === 'Copy', `"${copyNow}", then "${copyThen}"`);
 
     // The Model menu rebuilt (a new list, a download's progress, a model switch): still only its two groups. Each
     // rebuild used to leave the old <optgroup>s behind, empty, as stacked "Recommended" / "Other models" headers.

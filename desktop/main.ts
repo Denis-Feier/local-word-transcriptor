@@ -248,6 +248,9 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback) =>
     callback(['media', 'fullscreen', 'clipboard-sanitized-write'].includes(permission)));
   session.defaultSession.setPermissionCheckHandler((wc, permission) => ['media', 'fullscreen'].includes(permission));
+  // No spelling dictionary: Chromium would download one from Google at the first start (Linux and Windows; the Mac has
+  // its own), and this app contacts nobody by itself (SMOKE-04). setSpellCheckerEnabled(false) does not stop it.
+  session.defaultSession.setSpellCheckerLanguages([]);
   if (process.platform === 'darwin' && !TEST) await systemPreferences.askForMediaAccess('microphone').catch(() => false);
 
   buildMenu();

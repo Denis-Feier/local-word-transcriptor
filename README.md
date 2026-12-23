@@ -576,7 +576,8 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/manual.ts` | Builds the manual (`npm run manual`): screenshots of the page with the UI test's fake microphones, then a PDF per language; `--pdf-only` skips the screenshots |
 | `types/` | The contracts shared between modules, imported as types only: the WebSocket protocol (`protocol.ts`), the model catalogue (`model.ts`), the configuration (`config.ts`), the engine interface (`engine.ts`), the audio shapes (`audio.ts`), a speaker's calibration (`calibration.ts`), the page's (`page.ts`) and the tests' (`test.ts`) |
 | `test/smoke.ts` | End-to-end check on any OS: server, automatic model download, transcription of `test/fixtures/ro.wav` (one mic and two); with `--app dist`, the same through a built app, which must need no download |
-| `test/run-all.ts` | Runs the whole test plan (`TESTING.md`): logic, server, two-mic conversations, the page in Electron; `npm test` |
+| `test/run-all.ts` | Runs the whole test plan (`TESTING.md`): logic, server, two-mic conversations, the page in Electron, a robot user, accessibility, privacy; `npm test` |
+| `.github/workflows/tests.yml` | Runs the test plan on every pull request and on main, on GitHub's Linux machines, and opens the desktop app on Windows and a Mac |
 | `.github/workflows/desktop.yml` | Builds and tests the Mac and Windows installers on GitHub; publishes them on version tags |
 
 Live guesses refresh every 0.5 s, or less often for slow models (twice the model's average inference time), so they never delay the final text.
@@ -610,8 +611,8 @@ Any of these can also go in `.env.local` (git ignores it; see `.env.example`), o
 
 ## Tests
 
-`npm test` runs the test plan in [TESTING.md](TESTING.md) (~5 min; `npm run test:quick` ~1 min, `npm run test:full`
-~15 min with every speech engine). Each run writes a signed report to `test-results/` (the exact moment it started as its id, the computer's hardware and software, one row per test). The plan, the per-merge routine and
+`npm test` runs the test plan in [TESTING.md](TESTING.md) (~8 min; `npm run test:quick` ~1 min, `npm run test:full`
+~20 min with every speech engine). It includes a robot user, which presses, types and unplugs mics at random while rules that must always hold are checked, an accessibility check, and a check that the app contacts no other computer by itself. GitHub runs it on every pull request. Each run writes a signed report to `test-results/` (the exact moment it started as its id, the computer's hardware and software, one row per test). The plan, the per-merge routine and
 the checklist for testing with real microphones are in TESTING.md. `npm run typecheck` runs the TypeScript checker
 alone; every tier runs it as `STATIC-06`. The stress tier (`npm run test:stress`, ~5 h, TESTING.md §14) runs on macOS,
 Windows and Linux; `npm run setup:tests` gets another computer ready for it (see *Benchmarking*). The page's sources are `web/*.ts`: after editing them, `npm run build:web` emits them into `public/`

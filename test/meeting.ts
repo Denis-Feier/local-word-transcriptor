@@ -68,7 +68,7 @@ export function hoursScript(hours) {
 /** Words the judge counts (three letters or more, as sharedWords does). */
 export const contentWords = (text) => (text ? words(text, { diacritics: false }).filter((w) => w.length > 2).length : 0);
 
-function random(seed) {
+export function random(seed) {
   let s = (Math.abs(seed) % 2147483646) + 1;
   return () => (s = (s * 16807) % 2147483647) / 2147483647;
 }
