@@ -13,7 +13,7 @@ per-merge routine, §12 every run, §14 the stress plan) and `CLAUDE.md`.
 | `npm run test:full` | ~13 min | + every installed speech engine, a 10-minute conversation | for audio, voice detection, crosstalk, session, engine or transcriber changes, and on main after every merge (result in §12) |
 | `npm run test:stress` | ~4.5–5 h | long meetings: a 4-hour meeting at 8×, 3 mics for 2 h, a 2-hour real-time soak through the page, disconnects, crashes, full disk, capacity of every model | before a release; a FAIL blocks it unless the user accepts it |
 | `npm run benchmark:suite` | ~1 h | accuracy, speed, live-text steadiness, noise, silence for every model | when models change; shareable from any computer |
-| `npm run benchmark:denoise` | ~10 min | WER before and after DeepFilterNet 3 noise removal, Canary and Parakeet Ultra (#75) | to decide on a noise-removal setting (gate G75) |
+| `npm run benchmark:denoise` | ~45 min | WER before and after noise removal (DeepFilterNet 3; sherpa-onnx's DPDFNet, GTCRN and VoxLock), Canary and Parakeet Ultra (#75) | to decide on a noise-removal setting (gate G75) |
 
 Every run writes a signed report to `test-results/<start>_<commit>/`: the exact start, the computer, power source, and
 one row per test (✔ / ✖ / ◌ known limit / – skipped).

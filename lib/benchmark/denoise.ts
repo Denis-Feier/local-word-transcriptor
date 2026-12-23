@@ -1,13 +1,16 @@
-// The noise-removal measurement (#75): does cleaning the audio with DeepFilterNet 3 before transcription lower the word
-// error rate? It builds the benchmark suite's robustness inputs (its four conditions on its 25 clips), one condition the
-// suite lacks (another person talking, the noise a meeting room mostly has) and the 100 clean clips; cleans every file
-// with DeepFilterNet's own command-line build (Rust, ONNX through tract; the build a setting would ship, on macOS and
-// Windows alike); transcribes both versions; and checks the plan's gate G75: noise WER down by a third with clean WER
-// unchanged, and some gain with the other voice. Nothing in the app uses this; scripts/denoise-bench.ts runs it.
+// The noise-removal measurement (#75): does cleaning the audio before transcription lower the word error rate? It
+// builds the benchmark suite's robustness inputs (its four conditions on its 25 clips), one condition the suite lacks
+// (another person talking, the noise a meeting room mostly has) and the 100 clean clips; cleans every file with each
+// cleaner; transcribes every version; and checks the plan's gate G75: noise WER down by a third with clean WER
+// unchanged, and some gain with the other voice. The cleaners: DeepFilterNet 3 through its own command-line build (Rust,
+// ONNX through tract; measured on 2026-12-17, it fails G75), and sherpa-onnx's denoisers through sherpa-onnx-node, the
+// runtime the app already ships (lib/benchmark/sherpa-denoise.ts): DPDFNet, GTCRN and VoxLock, which keeps one person's
+// voice and removes the others. Nothing in the app uses this; scripts/denoise-bench.ts runs it.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { download } from '../models.ts';
 import { decodeWav, encodeWav } from '../wav.ts';
 import { corpusWer } from './metrics.ts';
@@ -31,11 +34,26 @@ export const INPUT_CONDITIONS: InputCondition[] = [
   { id: 'voice10', label: `another person talking, ${VOICE_SNR_DB} dB quieter` },
 ];
 
-/** One cleaning: DeepFilterNet 3 as it comes, and with its attenuation limited, which leaves more of the original sound. */
-export type Variant = { id: string; label: string; args: string[] };
+/**
+ * One cleaning. DeepFilterNet 3's own build (no engine, as the runs of 2026-12-17 saved it) takes deep-filter's
+ * arguments. sherpa-onnx's take a denoiser, the model of SHERPA_DENOISERS it runs, DPDFNet's attenuation limit and,
+ * for VoxLock, where the voice to keep comes from: the clip itself (its loudest 3 s of the first 15 s), or the clean
+ * recording of the same clip, which stands in for a speaker's calibration (#78) and is optimistic: the same sentence.
+ */
+export type DeepFilterVariant = { id: string; label: string; engine?: 'deep-filter'; args: string[] };
+export type SherpaVariant = {
+  id: string; label: string; engine: 'sherpa-onnx'; denoiser: 'gtcrn' | 'dpdfnet' | 'voxlock'; model: string; attenuationLimitDb?: number; voiceSample?: 'clean';
+};
+export type Variant = DeepFilterVariant | SherpaVariant;
+export const isSherpa = (v: Variant): v is SherpaVariant => v.engine === 'sherpa-onnx';
 export const VARIANTS: Variant[] = [
   { id: 'dfn3', label: 'DeepFilterNet 3', args: [] },
   { id: 'dfn3-12db', label: 'DeepFilterNet 3, at most 12 dB less', args: ['--atten-lim-db', '12'] },
+  { id: 'dpdfnet8', label: 'DPDFNet-8', engine: 'sherpa-onnx', denoiser: 'dpdfnet', model: 'dpdfnet8' },
+  { id: 'dpdfnet8-12db', label: 'DPDFNet-8, at most 12 dB less', engine: 'sherpa-onnx', denoiser: 'dpdfnet', model: 'dpdfnet8', attenuationLimitDb: 12 },
+  { id: 'gtcrn', label: 'GTCRN', engine: 'sherpa-onnx', denoiser: 'gtcrn', model: 'gtcrn-simple' },
+  { id: 'voxlock', label: 'VoxLock, the voice from the clip', engine: 'sherpa-onnx', denoiser: 'voxlock', model: 'voxlock-int8' },
+  { id: 'voxlock-cal', label: 'VoxLock, the voice from a clean recording', engine: 'sherpa-onnx', denoiser: 'voxlock', model: 'voxlock-int8', voiceSample: 'clean' },
 ];
 /** The audio folders of a measurement: before (`input`), then one per variant. */
 export const versions = (variants: Variant[] = VARIANTS) => ['input', ...variants.map((v) => v.id)];
@@ -164,7 +182,77 @@ export async function ensureDeepFilter(dir: string, { platform = process.platfor
 }
 
 /** deep-filter's command line: the delay compensated (the output lines up with the input), its timings logged (-v). */
-export const deepFilterArgs = (variant: Variant, outDir: string, files: string[]) => ['--compensate-delay', '-v', ...variant.args, '-o', outDir, ...files];
+export const deepFilterArgs = (variant: Variant, outDir: string, files: string[]) => ['--compensate-delay', '-v', ...('args' in variant ? variant.args : []), '-o', outDir, ...files];
+
+// ---------- sherpa-onnx's denoisers ----------
+
+/**
+ * The models sherpa-onnx publishes for its denoisers (its speech-enhancement-models release), each checked against its
+ * SHA-256 before it runs; an archive is unpacked beside itself. files: what sherpa-denoise.ts is given, by role.
+ */
+export const SHERPA_DENOISERS = {
+  release: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/',
+  models: {
+    'gtcrn-simple': { asset: 'gtcrn_simple.onnx', mb: 0.5, sha256: 'e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534', files: { model: 'gtcrn_simple.onnx' } },
+    dpdfnet8: { asset: 'dpdfnet8.onnx', mb: 15, sha256: '2751c1f5a4e849d23a07c675b4c838158b249b42152f10cc318522dd339134f0', files: { model: 'dpdfnet8.onnx' } },
+    'voxlock-int8': {
+      asset: 'sherpa-onnx-voxlock-int8.tar.bz2', mb: 73, sha256: 'bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b',
+      files: { enroll: 'sherpa-onnx-voxlock-int8/enroll.onnx', chunk: 'sherpa-onnx-voxlock-int8/chunk_int8.onnx' },
+    },
+  } as Record<string, { asset: string; mb: number; sha256: string; files: Record<string, string> }>,
+};
+
+/** Unpacks a .tar.bz2 into a folder (tar is on macOS, Linux and Windows 10 and later). */
+export function untar(archive: string, into: string) {
+  const r = spawnSync('tar', ['-xjf', archive, '-C', into], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`Unpacking ${path.basename(archive)} failed: ${r.error?.message ?? r.stderr}`);
+}
+
+/**
+ * The files of one of sherpa-onnx's denoiser models, in <dir>/denoisers/ (dir: the models folder), by role: downloaded
+ * the first time and used only if its SHA-256 is the one above, an archive unpacked when its files are missing.
+ * fetchTo(url, file) downloads and unpack(archive, folder) unpacks (a test stands them in).
+ */
+export async function ensureSherpaModel(dir: string, key: string, { fetchTo = download, unpack = untar }: {
+  fetchTo?: (url: string, file: string) => Promise<void>; unpack?: (archive: string, into: string) => void;
+} = {}): Promise<Record<string, string>> {
+  const model = SHERPA_DENOISERS.models[key];
+  if (!model) throw new Error(`No denoiser model "${key}": the models are ${Object.keys(SHERPA_DENOISERS.models).join(', ')}`);
+  const folder = path.join(dir, 'denoisers');
+  fs.mkdirSync(folder, { recursive: true });
+  const asset = path.join(folder, model.asset);
+  if (!fs.existsSync(asset) || sha256(asset) !== model.sha256) {
+    fs.rmSync(asset, { force: true });
+    await fetchTo(SHERPA_DENOISERS.release + model.asset, asset);
+    const got = sha256(asset);
+    if (got !== model.sha256) {
+      fs.rmSync(asset, { force: true });
+      throw new Error(`${model.asset} does not match its SHA-256 (got ${got}); not running it`);
+    }
+  }
+  const files = Object.fromEntries(Object.entries(model.files).map(([role, f]) => [role, path.join(folder, f)]));
+  if (model.asset.endsWith('.tar.bz2') && Object.values(files).some((f) => !fs.existsSync(f))) unpack(asset, folder);
+  const missing = Object.values(files).filter((f) => !fs.existsSync(f));
+  if (missing.length) throw new Error(`${model.asset} has no ${missing.map((f) => path.relative(folder, f)).join(', ')}`);
+  return files;
+}
+
+/** The program cleanInputs runs for sherpa-onnx's denoisers. */
+export const SHERPA_DENOISE = fileURLToPath(new URL('./sherpa-denoise.ts', import.meta.url));
+
+/**
+ * A sherpa-onnx variant's command line for sherpa-denoise.ts (run by Node): the files of its model (ensureSherpaModel's),
+ * DPDFNet's limit, and for VoxLock's voice from a clean recording the folder of the clean clips (`cleanDir`).
+ */
+export function sherpaArgs(variant: SherpaVariant, model: Record<string, string>, cleanDir: string, outDir: string, files: string[]) {
+  return [
+    SHERPA_DENOISE, '--denoiser', variant.denoiser,
+    ...(variant.denoiser === 'voxlock' ? ['--enroll', model.enroll, '--chunk', model.chunk] : ['--model', model.model]),
+    ...(variant.attenuationLimitDb !== undefined ? ['--atten-lim-db', String(variant.attenuationLimitDb)] : []),
+    ...(variant.voiceSample === 'clean' ? ['--voice-samples', cleanDir] : []),
+    '-o', outDir, ...files,
+  ];
+}
 
 /** Runs a program, resolving with everything it printed once its output is closed (not at exit, which can come before the last lines); rejects with the end of it if it fails. */
 export function runProgram(bin: string, args: string[]): Promise<string> {
@@ -201,23 +289,27 @@ export function batches(files: string[], maxChars = 8000): string[][] {
   return out;
 }
 
-/** A variant's cleaning: files, the audio they hold and the time deep-filter spent on them (its model load left out). */
+/** A variant's cleaning: files, the audio they hold and the time its program spent on them (its model load left out). */
 export type CleanStat = { files: number; audioSec: number; computeSec: number };
 export type CleanStats = Record<string, CleanStat>;
 
 /**
- * Cleans every input with each variant into <dir>/audio/<variant>/<condition>/, `jobs` deep-filter processes at a time
- * (one per variant, condition and batch of paths, so each loads its model once). deep-filter writes into a temporary
- * folder, and a file moves into place only after the process ended well, so a stopped run leaves no half file to be
- * taken as cleaned; a temporary folder left by one is removed. Files already cleaned are kept; the timings add up in
- * <dir>/clean.json. run(bin, args) runs the program (a test stands one in); maxChars bounds a batch's paths.
+ * Cleans every input with each variant into <dir>/audio/<variant>/<condition>/, `jobs` processes at a time (one per
+ * variant, condition and batch of paths, so each loads its model once): deep-filter (`bin`) for DeepFilterNet's own
+ * build, sherpa-denoise.ts through Node (`node`) for sherpa-onnx's, with the model files ensureSherpaModel gave, by model
+ * (`sherpaModels`). A program writes into a temporary folder, and a file moves into place only after the process ended
+ * well, so a stopped run leaves no half file to be taken as cleaned; a temporary folder left by one is removed. Files
+ * already cleaned are kept; the timings add up in <dir>/clean.json. run(bin, args) runs the program (a test stands one
+ * in); maxChars bounds a batch's paths.
  */
-export async function cleanInputs({ dir, inputs, bin, variants = VARIANTS, jobs = 2, run = runProgram, maxChars = 8000, log = () => {} }: {
-  dir: string; inputs: Inputs; bin: string; variants?: Variant[]; jobs?: number; run?: (bin: string, args: string[]) => Promise<string>; maxChars?: number;
-  log?: (line: string) => void;
+export async function cleanInputs({ dir, inputs, bin = '', variants = VARIANTS, sherpaModels = {}, node = process.execPath, jobs = 2, run = runProgram, maxChars = 8000, log = () => {} }: {
+  dir: string; inputs: Inputs; bin?: string; variants?: Variant[]; sherpaModels?: Record<string, Record<string, string>>; node?: string; jobs?: number;
+  run?: (bin: string, args: string[]) => Promise<string>; maxChars?: number; log?: (line: string) => void;
 }): Promise<CleanStats> {
   const statsFile = path.join(dir, 'clean.json');
   const stats: CleanStats = fs.existsSync(statsFile) ? JSON.parse(fs.readFileSync(statsFile, 'utf8')) : {};
+  const unready = variants.filter((v) => isSherpa(v) && !sherpaModels[v.model]).map((v) => v.id);
+  if (unready.length) throw new Error(`No model files for ${unready.join(', ')}: ensureSherpaModel first`);
   const tasks: (() => Promise<void>)[] = [];
   for (const variant of variants) {
     for (const cond of inputs.conditions) {
@@ -230,9 +322,12 @@ export async function cleanInputs({ dir, inputs, bin, variants = VARIANTS, jobs 
         const tmp = path.join(outDir, `.part-${process.pid}-${b}`);
         fs.mkdirSync(tmp, { recursive: true });
         const t0 = Date.now();
-        const output = await run(bin, deepFilterArgs(variant, tmp, batch));
+        const program = isSherpa(variant) ? 'sherpa-denoise' : 'deep-filter';
+        const output = isSherpa(variant)
+          ? await run(node, sherpaArgs(variant, sherpaModels[variant.model] ?? {}, audioDir(dir, 'input', 'clean'), tmp, batch))
+          : await run(bin, deepFilterArgs(variant, tmp, batch));
         const missing = todo.filter((f) => !fs.existsSync(path.join(tmp, f)));
-        if (missing.length) throw new Error(`deep-filter wrote ${todo.length - missing.length} of ${todo.length} files for ${variant.id}/${cond.id}:\n${output.slice(-1500)}`);
+        if (missing.length) throw new Error(`${program} wrote ${todo.length - missing.length} of ${todo.length} files for ${variant.id}/${cond.id}:\n${output.slice(-1500)}`);
         for (const f of todo) fs.renameSync(path.join(tmp, f), path.join(outDir, f));
         fs.rmSync(tmp, { recursive: true, force: true });
         const timings = parseTimings(output);
@@ -363,27 +458,45 @@ export function judgeGate(models: ModelScores[], variants: Variant[] = VARIANTS)
 
 // ---------- the report ----------
 
+/** What cleaned the audio: the variants; deep-filter's release and build, and sherpa-onnx-node's version, when a variant ran them. */
+export type Cleaning = { variants: Variant[]; deepFilter?: { version: string; build: string }; sherpaOnnx?: string | null };
 export type DenoiseResult = {
-  schema: 1; name: string; startedAt: string; finishedAt?: string; machine: MachineInfo;
-  deepFilter: { version: string; build: string; variants: Variant[] }; inputs: Inputs; clean: CleanStats; models: ModelScores[]; gate: Gate;
+  schema: 2; name: string; startedAt: string; finishedAt?: string; machine: MachineInfo;
+  cleaning: Cleaning; inputs: Inputs; clean: CleanStats; models: ModelScores[]; gate: Gate;
 };
+/** A run saved before sherpa-onnx's denoisers were measured (2026-12-17): DeepFilterNet's variants alone, under deepFilter. */
+export type DenoiseResultV1 = Omit<DenoiseResult, 'schema' | 'cleaning'> & { schema: 1; deepFilter: { version: string; build: string; variants: Variant[] } };
+
+/** A saved result in today's shape: a run of 2026-12-17 (schema 1) reads as one whose cleaning was deep-filter's alone. */
+export function upgradeResult(r: DenoiseResult | DenoiseResultV1): DenoiseResult {
+  if (r.schema === 2) return r;
+  const { deepFilter: { variants, ...deepFilter }, schema: _, ...rest } = r;
+  return { ...rest, schema: 2, cleaning: { variants, deepFilter } };
+}
 
 const pct = (x: number | undefined, d = 1) => (x === undefined || Number.isNaN(x) ? '—' : `${x.toFixed(d)} %`);
 const signed = (x: number, d = 1) => `${x > 0 ? '+' : x < 0 ? '−' : '±'}${Math.abs(x).toFixed(d)}`;
 const mark = (ok: boolean) => (ok ? '✔' : '✖');
 
 /** The measurement's report.md: the gate first, then each model's error rates before and after, then how it was measured. */
-export function renderDenoiseReport(r: DenoiseResult) {
-  const variants = r.deepFilter.variants;
+export function renderDenoiseReport(result: DenoiseResult | DenoiseResultV1) {
+  const r = upgradeResult(result);
+  const variants = r.cleaning.variants;
+  const filters = variants.filter((v) => !isSherpa(v));
+  const sherpa = variants.filter(isSherpa);
   const vs = versions(variants);
   const lines: string[] = [];
   lines.push(`# Noise removal before transcription (#75): ${r.name}`, '');
   lines.push(`Measured on ${r.startedAt.slice(0, 10)} with Live Transcriber ${r.machine.app.version} (${r.machine.app.commit ?? '?'}${r.machine.app.dirty ? ', uncommitted changes' : ''}).`);
   lines.push('', `**Computer:** ${describeMachine(r.machine)}; Node ${r.machine.node}.`);
-  lines.push(`**Cleaning:** DeepFilterNet 3 through its own command-line build, deep-filter ${r.deepFilter.version} (${r.deepFilter.build}), delay compensated.`);
+  if (filters.length) lines.push(`**Cleaning:** DeepFilterNet 3 through its own command-line build, deep-filter ${r.cleaning.deepFilter?.version ?? '?'} (${r.cleaning.deepFilter?.build ?? '?'}), delay compensated.`);
+  if (sherpa.length) {
+    const assets = [...new Set(sherpa.map((v) => SHERPA_DENOISERS.models[v.model]?.asset ?? v.model))];
+    lines.push(`${filters.length ? 'And' : '**Cleaning:**'} sherpa-onnx's denoisers through sherpa-onnx-node ${r.cleaning.sherpaOnnx ?? '?'}, the runtime the app already ships for its voice detector, on one thread of the CPU: ${assets.join(', ')} from its speech-enhancement-models release.`);
+  }
   for (const v of variants) {
     const s = r.clean[v.id];
-    if (s?.computeSec) lines.push(`- ${v.label}: ${s.files} files, ${(s.audioSec / 60).toFixed(1)} min of audio in ${s.computeSec.toFixed(1)} s: ${(s.audioSec / s.computeSec).toFixed(0)}× real time in one deep-filter process (${((1000 * s.computeSec) / s.audioSec).toFixed(0)} ms per second of audio; its model load not counted).`);
+    if (s?.computeSec) lines.push(`- ${v.label}: ${s.files} files, ${(s.audioSec / 60).toFixed(1)} min of audio in ${s.computeSec.toFixed(1)} s: ${(s.audioSec / s.computeSec).toFixed(0)}× real time in one ${isSherpa(v) ? 'sherpa-onnx process on one thread' : 'deep-filter process'} (${((1000 * s.computeSec) / s.audioSec).toFixed(0)} ms per second of audio; its model load not counted).`);
   }
 
   const g = r.gate;
@@ -427,8 +540,18 @@ export function renderDenoiseReport(r: DenoiseResult) {
   lines.push('', '## How it was measured', '');
   const count = (id: string) => r.inputs.conditions.find((c) => id === 'clean' ? c.id === 'clean' : c.id !== 'clean')?.clips.length ?? 0;
   lines.push(`- **Audio:** ${r.inputs.dataset}. The ${count('clean')} clips of the benchmark suite's accuracy stage as they are, and its ${count('robust')} robustness clips under each condition: white noise at 20 and 10 dB SNR, a quiet speaker (−20 dB), a mic across the room, and, new here, another person talking 10 dB under the speech (other FLEURS sentences, read by a voice pitched at least 20 % apart, repeated to cover the clip). Written as 16 kHz 16-bit WAVs; the models transcribe the same files before and after.`);
-  lines.push(`- **Cleaning:** every file through deep-filter as a whole, which resamples to DeepFilterNet's 48 kHz and back. ${variants.map((v) => `${v.label}: \`${['deep-filter', ...deepFilterArgs(v, '<out>', ['<files>'])].filter((a) => a !== '-v').join(' ')}\``).join('; ')}.`);
+  const cleaning: string[] = [];
+  if (filters.length) cleaning.push(`every file through deep-filter as a whole, which resamples to DeepFilterNet's 48 kHz and back. ${filters.map((v) => `${v.label}: \`${['deep-filter', ...deepFilterArgs(v, '<out>', ['<files>'])].filter((a) => a !== '-v').join(' ')}\``).join('; ')}.`);
+  if (sherpa.length) {
+    const command = (v: SherpaVariant) => {
+      const files = Object.fromEntries(Object.entries(SHERPA_DENOISERS.models[v.model]?.files ?? {}).map(([role, f]) => [role, path.basename(f)]));
+      return ['sherpa-denoise', ...sherpaArgs(v, files, '<clean clips>', '<out>', ['<files>']).slice(1)].join(' ');
+    };
+    cleaning.push(`${filters.length ? 'Through' : 'every file through'} sherpa-onnx (\`lib/benchmark/sherpa-denoise.ts\`), each file as a whole at the models' own 16 kHz. ${sherpa.map((v) => `${v.label}: \`${command(v)}\``).join('; ')}.`);
+    if (sherpa.some((v) => v.denoiser === 'voxlock')) cleaning.push('VoxLock keeps the voice of a 3 s sample and removes the others: the loudest 3 s of the clip\'s first 15 s, or with `--voice-samples` of its clean recording. That stands in for a speaker\'s calibration and is its best case: the same sentence, the same recording.');
+  }
+  lines.push(`- **Cleaning:** ${cleaning.join(' ')}`);
   lines.push('- **Transcribing:** each file as one sentence through the app\'s own Transcriber, no prompt, as the benchmark suite does.');
-  lines.push('- **If it passes:** a setting, off by default, that cleans each finished sentence before the final pass. Never before voice detection: the voice detector, the crosstalk gate and the speaker profiles of #78 keep hearing the raw audio, so no calibration has to be redone. Its delay must be measured in the live path, and the stress tier\'s delay checks must still pass.');
+  lines.push(`- **If it passes:** a setting, off by default, that cleans each finished sentence before the final pass. Never before voice detection: the voice detector, the crosstalk gate and the speaker profiles of #78 keep hearing the raw audio, so no calibration has to be redone. Its delay must be measured in the live path, and the stress tier's delay checks must still pass.${sherpa.some((v) => v.denoiser === 'voxlock') ? ' VoxLock would take the voice to keep from the mic\'s speaker profile: its calibration recording.' : ''}`);
   return `${lines.join('\n')}\n`;
 }
