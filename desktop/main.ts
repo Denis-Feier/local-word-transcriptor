@@ -10,6 +10,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = '127.0.0.1';
 const TEST = process.env.LT_TEST === '1'; // automated checks: no microphone prompt, window stays hidden
 
+// The windows show pages of this computer only, so they need no proxy. Without this, Chromium on Windows asks the network
+// for one at every start (http://wpad/, "Automatically detect settings"): SMOKE-04. The server's own downloads are Node's.
+app.commandLine.appendSwitch('no-proxy-server');
+
 if (!app.requestSingleInstanceLock()) app.quit(); // a second launch just focuses the first window
 
 // Packaged: downloaded models, settings and API keys (.env.local) in the app's data folder, transcripts in Documents
