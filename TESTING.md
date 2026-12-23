@@ -130,7 +130,8 @@ This is the maintenance loop. Do all steps; skipping one is how the plan goes st
 | `ps` and `lsof` (macOS, Linux), PowerShell 5.1 (Windows) | stress tier: processes, memory, open files, freezing the server (`test/system.ts`); checked by `STRESS-PRE` | built in |
 
 On GitHub (`.github/workflows/tests.yml`): every pull request and every push to main runs the standard tier on Linux, in
-four jobs at once, and opens the desktop app on Windows and on a Mac (`SMOKE-04/05`). The report is on the run's
+four jobs at once, and opens the desktop app on Windows and on a Mac (`SMOKE-04/05`; the robot and the accessibility check
+run on that Mac too). The report is on the run's
 Summary page, the logs and screenshots of a failed job under its Artifacts. It needs nobody's computer, but it does not
 replace §3: speed is not judged there, and the full and stress tiers need the large models. On Linux the suites run
 under `xvfb-run -a -s "-screen 0 1600x1200x24"`, and Ubuntu 24.04 lets Chromium have its sandbox only after `sudo sysctl

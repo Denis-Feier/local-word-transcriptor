@@ -69,13 +69,17 @@ jobs:
           path: test-results
 
   # The desktop app from source on the two systems people use it on: it opens, loads its page and contacts nobody
-  # (SMOKE-04; Chromium's spelling dictionary came from Google on Windows and Linux), and its server transcribes.
+  # (SMOKE-04), and its server transcribes.
   desktop:
     name: Desktop app opens (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            suites: private
+          - os: macos-latest # the robot too: its hidden windows and real key presses go through each system's own code
+            suites: private,robot,a11y
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -94,7 +98,7 @@ jobs:
         shell: bash
         run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m && break || sleep 10; done
       - name: Test
-        run: node test/run-all.ts --only private
+        run: node test/run-all.ts --only ${{ matrix.suites }}
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
