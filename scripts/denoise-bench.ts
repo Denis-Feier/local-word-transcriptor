@@ -1,20 +1,23 @@
 // The noise-removal measurement of #75 (lib/benchmark/denoise.ts): the benchmark's noisy inputs, another person talking
-// and the 100 clean clips, cleaned with DeepFilterNet 3, transcribed before and after, and judged by gate G75. It ships
-// nothing; it answers whether a noise-removal setting is worth building.
+// and the 100 clean clips, cleaned by each cleaner (DeepFilterNet 3's own build; sherpa-onnx's DPDFNet, GTCRN and
+// VoxLock), transcribed before and after, and judged by gate G75. It ships nothing; it answers whether a noise-removal
+// setting is worth building.
 //
-//   npm run benchmark:denoise                                Canary and Parakeet Ultra, every step (~10 min on an M5)
+//   npm run benchmark:denoise                                Canary and Parakeet Ultra, every cleaner, every step
 //   npm run benchmark:denoise -- --label mac-m5              name this computer in the results
 //   npm run benchmark:denoise -- --models canary-1b-v2       one model
+//   npm run benchmark:denoise -- --variants voxlock,voxlock-cal   some cleaners (the ids of VARIANTS)
 //   npm run benchmark:denoise -- --name 2026-12-17_14-00_mac-m5   resume a run: its clips, files and transcripts are kept
 //   npm run benchmark:denoise -- --steps export,clean        only make and clean the audio, no model
 //   npm run benchmark:denoise -- --deep-filter ~/bin/deep-filter   a DeepFilterNet build of your own
 //   npm run benchmark:denoise -- --report benchmarks/denoise/<name>   rewrite report.md from results.json
 //
 // Options: --clips N / --robust N (100 / 25 clips, the benchmark suite's; a resumed run keeps its own), --jobs N
-// (deep-filter processes at a time).
-// DeepFilterNet's own build (deep-filter 0.5.6, ~30 MB) is downloaded into models/ the first time and checked against
-// its SHA-256. Results: benchmarks/denoise/<name>/report.md, results.json, inputs.json, clean.json and models/<id>.json
-// (the transcripts); the audio stays in its audio/ folder, which git ignores. Nothing in it is private: FLEURS is open.
+// (cleaning processes at a time, one thread each).
+// DeepFilterNet's own build (deep-filter 0.5.6, ~30 MB) and sherpa-onnx's denoiser models (~90 MB in all) are downloaded
+// into models/ the first time and checked against their SHA-256. Results: benchmarks/denoise/<name>/report.md,
+// results.json, inputs.json, clean.json and models/<id>.json (the transcripts); the audio stays in its audio/ folder,
+// which git ignores. Nothing in it is private: FLEURS is open.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,16 +30,17 @@ import { machineInfo } from '../lib/benchmark/machine.ts';
 import { ensureDataset, loadClips, clipSamples, FLEURS_DIR } from '../lib/benchmark/dataset.ts';
 import { STAGES } from '../lib/benchmark/suite.ts';
 import {
-  DEEP_FILTER, VARIANTS, audioDir, cleanInputs, deepFilterBuild, ensureDeepFilter, exportInputs, judgeGate, renderDenoiseReport, scoreTranscripts, transcribeAll,
+  DEEP_FILTER, VARIANTS, audioDir, cleanInputs, deepFilterBuild, ensureDeepFilter, ensureSherpaModel, exportInputs, isSherpa, judgeGate, renderDenoiseReport, scoreTranscripts,
+  transcribeAll,
 } from '../lib/benchmark/denoise.ts';
-import type { DenoiseResult, Inputs, ModelScores, Transcripts } from '../lib/benchmark/denoise.ts';
+import type { DenoiseResult, DenoiseResultV1, Inputs, ModelScores, Transcripts, Variant } from '../lib/benchmark/denoise.ts';
 import type { Model } from '../types/model.ts';
 
 export const STEPS = ['export', 'clean', 'score'] as const;
 export type Step = (typeof STEPS)[number];
 /** The command line as the measurement understands it (parseArgs). */
 export type Opts = {
-  models: string[]; steps: Step[]; name: string | undefined; label: string | undefined; deepFilter: string | undefined;
+  models: string[]; steps: Step[]; variants: Variant[]; name: string | undefined; label: string | undefined; deepFilter: string | undefined;
   jobs: number; report: string | undefined; sizes: { accuracy: number; robustness: number }; sizesGiven: ('accuracy' | 'robustness')[];
 };
 
@@ -61,9 +65,13 @@ export function parseArgs(argv: string[]): Opts {
   const steps = list('--steps') ?? [...STEPS];
   const unknown = steps.filter((s) => !(STEPS as readonly string[]).includes(s));
   if (unknown.length) throw new Error(`Unknown step "${unknown.join(', ')}": the steps are ${STEPS.join(', ')}`);
+  const variants = list('--variants') ?? VARIANTS.map((v) => v.id);
+  const strange = variants.filter((id) => !VARIANTS.some((v) => v.id === id));
+  if (strange.length) throw new Error(`Unknown cleaner "${strange.join(', ')}": the cleaners are ${VARIANTS.map((v) => v.id).join(', ')}`);
   return {
     models: list('--models') ?? GATE_MODELS,
     steps: STEPS.filter((s) => steps.includes(s)), // always in their order
+    variants: VARIANTS.filter((v) => variants.includes(v.id)), // in theirs too
     name: option('--name'),
     label: option('--label')?.replace(/[^\w.-]+/g, '-').slice(0, 40),
     deepFilter: option('--deep-filter'),
@@ -96,7 +104,7 @@ const writeJson = (file: string, data: unknown) => fs.writeFileSync(file, `${JSO
 const readJson = <T>(file: string, fallback: T): T => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback);
 
 /** One model through every version of every input, through the app's own Transcriber; its transcripts in models/<id>.json. */
-async function scoreModel(transcriber: Transcriber, model: Model, out: string, inputs: Inputs): Promise<ModelScores> {
+async function scoreModel(transcriber: Transcriber, model: Model, out: string, inputs: Inputs, variants: Variant[]): Promise<ModelScores> {
   const file = path.join(out, 'models', `${model.id}.json`);
   const done = readJson<Transcripts>(file, {});
   console.log(`\n${model.label}:`);
@@ -108,14 +116,14 @@ async function scoreModel(transcriber: Transcriber, model: Model, out: string, i
   };
   const warm = decodeWav(fs.readFileSync(path.join(audioDir(out, 'input', 'clean'), inputs.conditions[0].clips[0].file))).samples;
   for (let i = 0; i < 3; i++) await transcribe(warm); // shaders and caches, not measured
-  const transcripts = await transcribeAll({ dir: out, inputs, transcribe, done, save: (t) => writeJson(file, t), log: (l) => console.log(l) });
+  const transcripts = await transcribeAll({ dir: out, inputs, transcribe, variants, done, save: (t) => writeJson(file, t), log: (l) => console.log(l) });
   return { id: model.id, label: model.label, scores: scoreTranscripts(inputs, transcripts) };
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.report) {
-    const result = readJson<DenoiseResult | null>(path.join(opts.report, 'results.json'), null);
+    const result = readJson<DenoiseResult | DenoiseResultV1 | null>(path.join(opts.report, 'results.json'), null);
     if (!result) throw new Error(`${opts.report} has no results.json`);
     fs.writeFileSync(path.join(opts.report, 'report.md'), renderDenoiseReport(result));
     console.log(`Report: ${path.relative(ROOT, path.join(opts.report, 'report.md'))}`);
@@ -136,38 +144,49 @@ async function main() {
   const name = opts.name ?? `${stamp()}_${opts.label ?? os.platform()}`;
   const out = path.join(OUT, name);
   fs.mkdirSync(path.join(out, 'models'), { recursive: true });
-  const startedAt = readJson<DenoiseResult | null>(path.join(out, 'results.json'), null)?.startedAt ?? new Date().toISOString();
-  console.log(`Noise-removal measurement ${name}: ${opts.steps.join(', ')}${models.length ? ` with ${models.map((m) => m.label).join(', ')}` : ''}`);
+  const saved = readJson<DenoiseResult | DenoiseResultV1 | null>(path.join(out, 'results.json'), null);
+  const startedAt = saved?.startedAt ?? new Date().toISOString();
+  console.log(`Noise-removal measurement ${name}: ${opts.steps.join(', ')}${models.length ? ` with ${models.map((m) => m.label).join(', ')}` : ''}; cleaners ${opts.variants.map((v) => v.id).join(', ')}`);
   let inputs = readJson<Inputs | null>(path.join(out, 'inputs.json'), null);
   const sizes = runSizes(inputs, opts);
   if (opts.steps.includes('export') || !inputs) {
     inputs = exportInputs({ clips, load: (c) => clipSamples(c, FLEURS_DIR), dir: out, sizes, log: (l) => console.log(l) });
   }
 
-  // 3. Clean them with DeepFilterNet 3.
-  const bin = opts.deepFilter ?? (opts.steps.includes('clean') ? await ensureDeepFilter(MODELS_DIR) : '');
-  if (opts.steps.includes('clean')) {
-    console.log(`Cleaning with ${path.basename(bin)}, ${opts.jobs} at a time:`);
-    await cleanInputs({ dir: out, inputs, bin, jobs: opts.jobs, log: (l) => console.log(l) });
+  // 3. Clean them: deep-filter for DeepFilterNet's variants, sherpa-onnx's models for the rest.
+  const cleaning = opts.steps.includes('clean');
+  const filters = opts.variants.some((v) => !isSherpa(v));
+  const bin = opts.deepFilter ?? (cleaning && filters ? await ensureDeepFilter(MODELS_DIR) : '');
+  const sherpaModels: Record<string, Record<string, string>> = {};
+  if (cleaning) {
+    for (const key of new Set(opts.variants.filter(isSherpa).map((v) => v.model))) sherpaModels[key] = await ensureSherpaModel(MODELS_DIR, key);
+    console.log(`Cleaning with ${[filters && path.basename(bin), Object.keys(sherpaModels).length && `sherpa-onnx (${Object.keys(sherpaModels).join(', ')})`].filter(Boolean).join(' and ')}, ${opts.jobs} at a time:`);
+    await cleanInputs({ dir: out, inputs, bin, variants: opts.variants, sherpaModels, jobs: opts.jobs, log: (l) => console.log(l) });
   }
   const clean = readJson(path.join(out, 'clean.json'), {});
 
   // 4. Transcribe before and after, score, judge.
-  const previous = readJson<DenoiseResult | null>(path.join(out, 'results.json'), null)?.models ?? [];
+  const previous = saved?.models ?? [];
   const scored: ModelScores[] = [];
   if (models.length) {
     const transcriber = new Transcriber(config);
     try {
-      for (const model of models) scored.push(await scoreModel(transcriber, model, out, inputs));
+      for (const model of models) scored.push(await scoreModel(transcriber, model, out, inputs, opts.variants));
     } finally {
       await transcriber.shutdown();
     }
   }
   const results = [...previous.filter((p) => !scored.some((s) => s.id === p.id)), ...scored];
   const build = opts.deepFilter ? `your own build: ${opts.deepFilter}` : deepFilterBuild()?.asset ?? '?';
+  const machine = await machineInfo();
   const result: DenoiseResult = {
-    schema: 1, name, startedAt, finishedAt: new Date().toISOString(), machine: await machineInfo(),
-    deepFilter: { version: DEEP_FILTER.version, build, variants: VARIANTS }, inputs, clean, models: results, gate: judgeGate(results),
+    schema: 2, name, startedAt, finishedAt: new Date().toISOString(), machine,
+    cleaning: {
+      variants: opts.variants,
+      ...(filters ? { deepFilter: { version: DEEP_FILTER.version, build } } : {}),
+      ...(opts.variants.some(isSherpa) ? { sherpaOnnx: machine.runtimes['sherpa-onnx-node'] } : {}),
+    },
+    inputs, clean, models: results, gate: judgeGate(results, opts.variants),
   };
   writeJson(path.join(out, 'results.json'), result);
   fs.writeFileSync(path.join(out, 'report.md'), renderDenoiseReport(result));

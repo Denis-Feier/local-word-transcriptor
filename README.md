@@ -413,12 +413,15 @@ clip's text per model, and the computer: OS, CPU, RAM, GPU, Node and app version
 published ranking, is `npm run benchmark` (`benchmarks/results/fleurs-ro.md`, ~2 h for every model).
 
 **Noise removal ([#75](https://github.com/Denis-Feier/local-word-transcriptor/issues/75)).** `npm run benchmark:denoise`
-asks whether cleaning the audio with DeepFilterNet 3 before transcription would help: it makes the suite's noisy, quiet
-and far-away inputs, one more with another person talking 10 dB under the speech, and the 100 clean clips; cleans them
-with DeepFilterNet's own command-line build (downloaded once into `models/`, checked against its SHA-256), as it comes and
-with its attenuation limited to 12 dB; transcribes before and after with Canary 1B v2 and Parakeet Ultra; and judges
-the plan's gate: noise at 10 dB down by a third, the clean clips unchanged, some gain with the other voice. About 10
-minutes on an M5; results in `benchmarks/denoise/<date>_<label>/report.md`. It ships nothing in the app.
+asks whether cleaning the audio before transcription would help: it makes the suite's noisy, quiet and far-away inputs,
+one more with another person talking 10 dB under the speech, and the 100 clean clips; cleans them with each cleaner;
+transcribes before and after with Canary 1B v2 and Parakeet Ultra; and judges the plan's gate: noise at 10 dB down by a
+third, the clean clips unchanged, some gain with the other voice. The cleaners: DeepFilterNet 3 through its own
+command-line build, as it comes and with its attenuation limited to 12 dB (it failed the gate on 2026-12-17), and
+sherpa-onnx's denoisers through the `sherpa-onnx-node` the app already ships: DPDFNet-8 the same two ways, GTCRN, and
+VoxLock, which keeps one person's voice and removes the others, with that voice taken from the clip or from its clean
+recording. Each program and model is downloaded once into `models/` and checked against its SHA-256; `--variants` runs
+some of the cleaners. Results in `benchmarks/denoise/<date>_<label>/report.md`. It ships nothing in the app.
 
 **Streaming live text ([#109](https://github.com/Denis-Feier/local-word-transcriptor/issues/109)).** `npm run
 benchmark:live-stream -- --stream models/nemotron-labs-unified-asr-0.6b-Q8_0.gguf` asks whether a streaming model should
@@ -563,7 +566,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/benchmark.ts` | Scores models on the whole FLEURS Romanian test set (`npm run benchmark`) |
 | `scripts/setup-tests.ts`, `test/preflight.ts`, `test/system.ts` | Gets another computer ready for the benchmark and the stress tier (`npm run setup:tests`; `npm run benchmark-then-stress` also runs both, the benchmark first), the checks before a stress run (`STRESS-PRE`), and the tier's readings on macOS, Windows and Linux |
 | `scripts/benchmark-suite.ts`, `lib/benchmark/` | The shareable one-hour benchmark (`npm run benchmark:suite`): accuracy, speed, live-text steadiness, noise, long sentences, silence, exported with the computer's description |
-| `scripts/denoise-bench.ts`, `lib/benchmark/denoise.ts` | The noise-removal measurement of #75 (`npm run benchmark:denoise`): the benchmark's inputs before and after DeepFilterNet 3, and gate G75 |
+| `scripts/denoise-bench.ts`, `lib/benchmark/denoise.ts`, `lib/benchmark/sherpa-denoise.ts` | The noise-removal measurement of #75 (`npm run benchmark:denoise`): the benchmark's inputs before and after DeepFilterNet 3 and sherpa-onnx's denoisers (DPDFNet, GTCRN, VoxLock), and gate G75 |
 | `scripts/live-stream-bench.ts` | The streaming live text measurement of #109 (`npm run benchmark:live-stream`): Nemotron unified streaming the live line beside Canary's final, against Canary's guesses with Steady live text |
 | `Dockerfile`, `docker-compose.yml` | The Docker image and how it is started |
 | `desktop/main.ts` | The desktop app (Electron): starts the server in the background, opens its page, sends the caption window to the projector, data folders per user; a window shows once painted, in the theme's colour |

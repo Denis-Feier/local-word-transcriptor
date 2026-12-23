@@ -1,0 +1,37 @@
+{
+ "dfn3": {
+  "files": 225,
+  "audioSec": 2119.2811214387093,
+  "computeSec": 305.62999999999994
+ },
+ "dfn3-12db": {
+  "files": 225,
+  "audioSec": 2119.4671995095596,
+  "computeSec": 305.26
+ },
+ "dpdfnet8": {
+  "files": 225,
+  "audioSec": 2119.2550000791002,
+  "computeSec": 1318.1284556750002
+ },
+ "dpdfnet8-12db": {
+  "files": 225,
+  "audioSec": 2119.2550000141555,
+  "computeSec": 1220.69000616
+ },
+ "gtcrn": {
+  "files": 225,
+  "audioSec": 2119.2549999603743,
+  "computeSec": 162.372533374
+ },
+ "voxlock": {
+  "files": 225,
+  "audioSec": 2119.2550000051506,
+  "computeSec": 1653.329780673
+ },
+ "voxlock-cal": {
+  "files": 225,
+  "audioSec": 2119.25499987714,
+  "computeSec": 1591.7387644149999
+ }
+}
