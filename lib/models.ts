@@ -31,7 +31,7 @@ const MEL_FILTERS_URL = 'https://raw.githubusercontent.com/openai/whisper/main/w
  * Speech-to-text models the app can switch between, in ranking order. WER = word error rate on the FLEURS Romanian
  * benchmark (read speech; lower is better), from the sources noted in `notes`.
  * `tier` and `reason` (#28) come from the one-hour benchmark on an M5 (benchmarks/runs/2026-11-02_20-09_mac-m5, and
- * 2026-11-08_17-28_mac-m5 for the two models of #60, 2026-12-22_19-44_darwin for TranscribePsy2 (#113): the same 100
+ * 2026-11-08_17-28_mac-m5 for the two models of #60, 2026-12-23_16-55_mac-m5 for TranscribePsy2 (#113): the same 100
  * FLEURS clips for every model; WER with diacritics, speed, live-text steadiness, noise, silence):
  *   'recommended'  within reach of the best local model, steady live text, fast enough to refresh it every 0.5 s,
  *                  a license that allows the use; the menu lists them first

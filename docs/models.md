@@ -14,8 +14,8 @@ All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwi
   ~175 ms a sentence, nothing invented on silence. It is the default since the first commit and nothing measured since
   has beaten it on Romanian. The installers carry it, so the desktop app works offline from the first start.
 - **Recommended second: TranscribePsy2 0.6B** (Tether, 9.2 / 8.8 %, 740 MB, Apache-2.0; December 2026, see below),
-  converted in the app from its `.nemo`. It replaced Parakeet Ultra (10.0 / 9.7 %, 72–98×, CC-BY-4.0), which it beat
-  on every count side by side; Parakeet Ultra moves to *Other*.
+  converted in the app from its `.nemo`. It replaced Parakeet Ultra (10.0 / 9.7 %, 72–98×, CC-BY-4.0): side by side it is
+  more accurate, better in noise and steadier, at about the same speed. Parakeet Ultra moves to *Other*.
 - **Everything else is under *Other models*** with a one-line reason, ranked by the #28 rules: within ~1.5 WER points
   of the best local model, steady live text with the default setting, fast enough for a live guess every ~0.5 s, and
   a licence that allows the use.
@@ -29,7 +29,7 @@ All measured numbers are from the Apple M5 (10 cores, 24 GB) unless said otherwi
 | Model | Runtime | WER (with / without diacritics) | Speed | Live erasure, steady | WER at 10 dB SNR | Invents on silence | Verdict |
 |---|---|---|---|---|---|---|---|
 | Canary 1B v2 | transcribe.cpp, GPU | 5.98 / 5.57 % | 55× | 0.28 | 20.1 % | 0 / 4 | **Default** |
-| TranscribePsy2 0.6B (Tether, #113) | transcribe.cpp, GPU (converted from its `.nemo`) | 9.18 / 8.82 % | 22×* | 0.27* | 20.3 % | 0 / 4 | **Recommended** |
+| TranscribePsy2 0.6B (Tether, #113) | transcribe.cpp, GPU (converted from its `.nemo`) | 9.18 / 8.82 % | 90× | 0.28 | 20.3 % | 0 / 4 | **Recommended** |
 | Jackrabbit 110M Romanian (Surogate) | NeMo (Python), MPS | 7.77 / 7.58 % | 25× | 0.09 | 12.2 % | 0 / 4 | Other: steadiest live text and best in noise, but non-commercial and needs Python |
 | Whisper large-v3 | whisper.cpp, GPU | 9.05 / 8.54 % | 7× | 0.13 | 24.2 % | 0 / 4 | Other: a live refresh only every ~3 s |
 | Parakeet Ultra 0.6B | transcribe.cpp, GPU | 10.00 / 9.68 % | 72× | 0.39 | 27.2 % | 0 / 4 | Other: fast, but TranscribePsy2 is more accurate (recommended until 2026-12-22) |
@@ -50,11 +50,10 @@ Full reports: `benchmarks/runs/2026-11-02_20-09_mac-m5/report.md`, `benchmarks/r
 `benchmarks/runs/2026-12-18_15-50_mac-m5/report.md` (Qwen3-ASR, with Canary and Parakeet Ultra again beside them: the same
 WER as on 11-02).
 
-\* TranscribePsy2's speed and live-text numbers come from a run in which another program used the GPU: Parakeet
-Ultra, measured beside it, ran at 17× instead of 72× and scored 0.32 steady erasure. Side by side, TranscribePsy2 was the
-faster of the two (425 against 566 ms a sentence) and the steadier. Idle, through the app's engine on the same clips, it
-took a median of 92 ms a sentence. Its WER, noise and silence numbers are unaffected (Parakeet Ultra's WER was the same as
-on 11-02). The 2026-12-22 run is `benchmarks/runs/2026-12-22_19-44_darwin/report.md`.
+The 2026-12-23 run (`benchmarks/runs/2026-12-23_16-55_mac-m5/report.md`) placed TranscribePsy2, with Canary and Parakeet
+Ultra again beside it (the same WER as on 11-02; Parakeet Ultra faster than then, 97×, and Canary the same). A first run the
+evening before (`benchmarks/runs/2026-12-22_19-44_darwin`) gave the same WER, but a game was using the GPU, so its speeds
+and live-text timings are not used.
 
 ## Added in December 2026: Qwen3-ASR
 
@@ -168,17 +167,18 @@ research-only clause (some press said "for research and educational purposes"; t
   the file is the same, byte for byte, as the Python converter and the quantizer make, and transcribe.cpp 0.4.1
   scores it 8.73 % on the 100 clean clips, as NeMo did. The port reads only that layout (FastConformer without
   biases, BatchNorm, full attention, an LSTM predictor, a TDT joint) and refuses any other.
-- **The benchmark** (2026-12-22 on the M5, `benchmarks/runs/2026-12-22_19-44_darwin`): 9.18 % WER (8.82 % without
+- **The benchmark** (2026-12-23 on the idle M5, `benchmarks/runs/2026-12-23_16-55_mac-m5`): 9.18 % WER (8.82 % without
   diacritics, 7.90 % without the sentences that hold digits), against Canary's 5.98 % and Parakeet Ultra's 10.00 %, both
-  re-scored as on 11-02. In noise at 10 dB SNR 20.3 % (Canary 20.1 %, Parakeet Ultra 27.2 %); quiet speaker 7.3 %, mic
-  across the room 8.1 %; nothing invented on any of the 4 silences. Live text: 0.27 steady erasure and 82 % of each
-  sentence shown steady (Parakeet Ultra 0.32 and 71 % in the same run). Its speed in that run (22×, 425 ms a sentence)
-  was taken while another program used the GPU (Parakeet Ultra beside it: 17×, 566 ms); idle, through the app's engine on
-  the same 100 clips, a median of 92 ms a sentence (p95 143 ms), and the text of 88 of the 100 clips word for word the
-  same as NeMo's on MPS (the other 12 differ by a word or two: ours is closer to the reference on 2, NeMo's on 3). `ENG-10`: the scenarios pass
-  (11 / 0 / 1, `KNOWN-01` as on every engine).
-- **Placed** by the #28 rules: the recommended second, in place of Parakeet Ultra, which it beat on every count side by
-  side; Parakeet Ultra moves to *Other*, after Whisper large-v3 by its WER. A licence that allows the use (Apache-2.0,
+  re-scored as on 11-02. 90× real time, 107 ms a sentence (Parakeet Ultra 97×, 99 ms; Canary 54×, 179 ms), a final line
+  133 ms after a pause; loads in 0.2 s. In noise at 10 dB SNR 20.3 % (Canary 20.1 %, Parakeet Ultra 27.2 %); quiet
+  speaker 7.3 %, mic across the room 8.1 %; nothing invented on any of the 4 silences. Live text: 0.28 steady erasure,
+  Canary's level (Parakeet Ultra 0.39), with 73 % of each sentence shown steady (Canary 73 %, Parakeet Ultra 79 %). A
+  run the evening before, with a game using the GPU, gave the same WER. Through the app's engine on the same 100 clips,
+  the text of 88 is word for word NeMo's on MPS (the other 12 differ by a word or two: ours is closer to the reference
+  on 2, NeMo's on 3). `ENG-10`: the scenarios pass (11 / 0 / 1, `KNOWN-01` as on every engine).
+- **Placed** by the #28 rules: the recommended second, in place of Parakeet Ultra, which it beats on accuracy, noise and
+  live-text erasure at about the same speed (Parakeet Ultra shows a little more of each sentence steady); Parakeet Ultra
+  moves to *Other*, after Whisper large-v3 by its WER. The user chose the swap on 2026-12-22. A licence that allows the use (Apache-2.0,
   its base CC-BY-4.0), steady live text, nothing invented on silence, fast enough. Canary stays the default.
 
 ## How a model gets added (the routine that worked)

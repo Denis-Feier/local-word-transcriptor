@@ -246,7 +246,7 @@ t.check('UNIT-TUNE-03', 'every setting has a range for the Settings sliders', Ob
 
 // ---------- model list ----------
 // The ranking (#28): every model has a tier for the menu's two groups and a one-line reason; the recommended ones are
-// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5; TranscribePsy2 in 2026-12-22_19-44_darwin), and the
+// the measured best (benchmarks/runs/2026-11-02_20-09_mac-m5; TranscribePsy2 in 2026-12-23_16-55_mac-m5), and the
 // catalogue is in ranking order.
 {
   const tiers = MODELS.map((m) => m.tier);
@@ -401,7 +401,7 @@ const sha256Of = (file: string) => crypto.createHash('sha256').update(fs.readFil
   const psy2 = findModel('transcribepsy2-0.6b');
   const ids = MODELS.map((m) => m.id);
   const spec = psy2?.parakeet;
-  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, the recommended second after Canary, offered in the desktop app; Parakeet Ultra, which it beat in every measure, in Other between Whisper large-v3 and Orukeet (by its WER); its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
+  t.check('UNIT-MODEL-07', 'TranscribePsy2 0.6B: on transcribe.cpp, the recommended second after Canary, offered in the desktop app; Parakeet Ultra, which it beat on accuracy, noise and live-text erasure, in Other between Whisper large-v3 and Orukeet (by its WER); its .nemo at a fixed revision with its SHA-256, converted locally (no url), Apache-2.0, the 25 languages of Parakeet v3 with Romanian',
     psy2?.engine === 'transcribe.cpp' && psy2.tier === 'recommended' && !psy2.url && !psy2.python && psy2.file === 'transcribepsy2-0.6b-Q8_0.gguf'
       && Boolean(psy2.downloadSize) && isAvailable(psy2, { python: false })
       && ids.indexOf('transcribepsy2-0.6b') === 1 && findModel('parakeet-ultra')?.tier === 'other'
