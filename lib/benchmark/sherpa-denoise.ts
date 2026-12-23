@@ -18,8 +18,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { decodeWav, encodeWav, SAMPLE_RATE } from '../wav.ts';
-import { exposeGc } from '../vad.ts';
 import type { OfflineSpeechDenoiserConfig } from 'sherpa-onnx-node';
 
 const require = createRequire(import.meta.url);
@@ -100,6 +101,19 @@ export async function denoiseFiles(opts: SherpaOpts, make: (config: OfflineSpeec
     log(line);
   }
   return lines;
+}
+
+/** Node's gc(), turned on just long enough to get it, as lib/vad.ts does for its detectors; a no-op where it cannot be had. */
+export function exposeGc(): () => void {
+  if (typeof globalThis.gc === 'function') return globalThis.gc;
+  try {
+    v8.setFlagsFromString('--expose-gc');
+    return vm.runInNewContext('gc');
+  } catch {
+    return () => {};
+  } finally {
+    v8.setFlagsFromString('--no-expose-gc');
+  }
 }
 
 /** sherpa-onnx's own denoiser. */

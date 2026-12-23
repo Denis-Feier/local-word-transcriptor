@@ -24,8 +24,8 @@ and the projector's text size and sentences are remembered from one launch to th
 `http://127.0.0.1:41721`, and if another program holds that port it takes a free one and starts with the defaults
 for that launch.
 
-**User manual** for the people using the app (5 pages: every control and setting, and what to change for quiet,
-slow or fast speakers, noisy rooms and two mics): [English](docs/manual/Live-Transcriber-Manual-EN.pdf) ·
+**User manual** for the people using the app (6 pages: every control and setting, a mic per person and each
+person's own settings, and what to change for quiet, slow or fast speakers, noisy rooms and several mics): [English](docs/manual/Live-Transcriber-Manual-EN.pdf) ·
 [Română](docs/manual/Live-Transcriber-Manual-RO.pdf). It is also in the app (Help → *User manual*) and on every
 release.
 
