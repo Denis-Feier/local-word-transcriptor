@@ -78,7 +78,9 @@ export class SoundCard {
     const log = fs.openSync(path.join(dir, 'pulse.log'), 'w');
     this.server = spawn('pulseaudio', ['-n', '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1', '--disable-shm=yes', '-L', `module-native-protocol-unix socket=${socket} auth-anonymous=1`,
       '-L', `module-cli-protocol-unix socket=${path.join(this.env.PULSE_RUNTIME_PATH, 'cli')}`],
-      { env: { ...process.env, ...this.env, HOME: dir }, stdio: ['ignore', log, log] });
+      // No D-Bus: a server takes a name on the desktop session's bus, and a second one there (another room's, or the
+      // computer's own) ends at once with "D-Bus name org.PulseAudio1 already taken" (GitHub's Ubuntu, 2026-12-24).
+      { env: { ...process.env, ...this.env, HOME: dir, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/dev/null' }, stdio: ['ignore', log, log] });
     fs.closeSync(log);
   }
 
