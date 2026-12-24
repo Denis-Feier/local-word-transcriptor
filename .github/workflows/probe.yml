@@ -31,41 +31,5 @@ jobs:
       - run: |
           for i in 1 2 3 4 5; do
             echo "--- $i"
-            ROOM_OUT=/tmp/room$i node test/room/run.ts --only talk || grep -a "final" /tmp/room$i/*-server.log
-          done
-  installed:
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2]
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: false
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - uses: actions/cache@v5
-        with:
-          path: bundle/models
-          key: bundle-v1-${{ hashFiles('scripts/bundle.ts', 'lib/config.ts') }}
-          enableCrossOsArchive: true
-      - run: |
-          sudo mdutil -a -i off > /dev/null
-          for i in 1 2 3; do npm run dist:mac -- --mac dmg --x64 --publish never && break; sleep 15; done
-          export MODELS_DIR=$PWD/bundle/models
-          tag=$(gh release view --json tagName --jq .tagName)
-          git fetch -q --depth 1 origin tag "$tag" && git worktree add -q "$RUNNER_TEMP/last" "$tag" && cd "$RUNNER_TEMP/last"
-          npm ci && npm run dist:mac -- --mac dir --x64 --publish never && mkdir -p "$GITHUB_WORKSPACE/last" && mv dist/mac/*.app "$GITHUB_WORKSPACE/last/"
-      - uses: ./.github/actions/cables
-      - run: |
-          for i in 1 2 3 4; do
-            echo "--- $i"
-            rm -rf "/Applications/Live Transcriber.app" "$HOME/Library/Application Support/Live Transcriber" "$HOME/Documents/Live Transcriber"
-            INSTALLED_OUT=/tmp/installed$i node test/installed.ts --before last/* --now dist/*.dmg || true
+            ROOM_OUT=/tmp/room$i node test/room/run.ts --only talking || grep -a "final" /tmp/room$i/*-server.log
           done
