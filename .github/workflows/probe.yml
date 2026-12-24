@@ -1,24 +1,30 @@
-# Temporary: a check that failed once on GitHub's Mac (the microphone refused to the installed app).
+# Temporary, removed before the merge: the next step's tests (planted bugs; accuracy and speed), tried on GitHub's computers.
 name: Probe
 on:
   push:
     branches: [claude/project-thread-stj4uq]
-    paths: ['.github/workflows/probe.yml']
+    paths: ['.github/workflows/probe.yml', '.github/probe/**']
 permissions:
   contents: read
 jobs:
-  installed:
+  next:
+    name: ${{ matrix.suites }} ${{ matrix.part }}
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3]
-    runs-on: macos-26-intel
-    timeout-minutes: 90
+        suites: [planted]
+        part: [1, 2, 3, 4, 5, 6]
+        include:
+          - suites: quality
+            part: 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
     env:
-      CSC_IDENTITY_AUTO_DISCOVERY: false
-      GH_TOKEN: ${{ github.token }}
+      PLANTED_PART: ${{ matrix.part }}/6
+      PLANTED_NEW: 10
     steps:
       - uses: actions/checkout@v5
+      - run: git apply .github/probe/next.patch
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -26,21 +32,11 @@ jobs:
       - run: npm ci
       - uses: actions/cache@v5
         with:
-          path: bundle/models
-          key: bundle-v1-${{ hashFiles('scripts/bundle.ts', 'lib/config.ts') }}
+          path: models
+          key: models-v1-parakeet-ro-110m orukeet
           enableCrossOsArchive: true
-      - run: |
-          sudo mdutil -a -i off > /dev/null
-          for i in 1 2 3; do npm run dist:mac -- --mac dmg --x64 --publish never && break; sleep 15; done
-          export MODELS_DIR=$PWD/bundle/models
-          tag=$(gh release view --json tagName --jq .tagName)
-          git fetch -q --depth 1 origin tag "$tag" && git worktree add -q "$RUNNER_TEMP/last" "$tag" && cd "$RUNNER_TEMP/last"
-          npm ci && npm run dist:mac -- --mac dir --x64 --publish never && mkdir -p "$GITHUB_WORKSPACE/last" && mv dist/mac/*.app "$GITHUB_WORKSPACE/last/"
-      - uses: ./.github/actions/cables
-      - run: |
-          for i in 1 2 3 4 5 6; do
-            echo "--- $i"
-            rm -rf "/Applications/Live Transcriber.app" "$HOME/Library/Application Support/Live Transcriber"* "$HOME/Documents/Live Transcriber"*
-            sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "delete from access where client like '%livetranscriber%'"; killall tccd; sleep 2
-            INSTALLED_OUT=/tmp/installed$i node test/installed.ts --before last/* --now dist/*.dmg || true
-          done
+      - run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m orukeet && break || sleep 10; done
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run -a -s "-screen 0 3200x1200x24" node test/run-all.ts --only ${{ matrix.suites }}
+      - run: tail -n 60 test-results/*/*.log
+        if: failure()
