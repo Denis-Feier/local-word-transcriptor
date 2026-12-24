@@ -588,17 +588,29 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
       await check(step);
     }
     // One more recording on ordinary settings, so that there is something to compare whatever the robot left behind.
-    const stop = async () => (await check(steps)).recording && (await click('#toggle'));
-    await stop();
+    // The robot's last Start may still be opening its mics, the button saying Start all the while, and a press just as
+    // they open stops that recording instead of starting one (GitHub's Mac, 2026-12-23). So as a person would: press,
+    // look whether the button changed, press again if it has not after 5 s; done once it has stayed so for 1.5 s.
+    const record = async (on: boolean) => {
+      const from = Date.now();
+      for (let held = 0, pressed = 0; held < 5; await sleep(300)) {
+        const { recording } = await check(steps);
+        held = recording === on ? held + 1 : 0;
+        if (held || Date.now() - pressed < 5000) continue;
+        if (Date.now() - from > 30000) return void faults.add(`after the robot, the recording could not be ${on ? 'started' : 'stopped'} within 30 s`);
+        await click('#toggle');
+        pressed = Date.now();
+      }
+    };
     await person.js(`(() => { const f = window.__fake; f.present = f.devices.map((d) => d.deviceId); navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
       document.querySelector('[data-mic-mode="shared"]').click(); document.getElementById('tuningReset').click();
       for (const b of document.querySelectorAll('#levels .mute[aria-pressed="true"]')) b.click(); return true; })()`);
-    await sleep(1500);
+    await record(false);
     const had = (await check(steps)).finals.length;
-    await click('#toggle');
+    await record(true);
     const started = Date.now();
-    for (const t0 = Date.now(); Date.now() - t0 < 30000 && (await check(steps)).finals.length === had; ) await sleep(300);
-    await stop();
+    while (Date.now() - started < 30000 && (await check(steps)).finals.length === had) await sleep(300);
+    await record(false);
     let look = await check(steps);
     for (let calm = 0; calm < 8; await sleep(300)) { // 2.4 s with nothing new
       const next = await check(steps);
