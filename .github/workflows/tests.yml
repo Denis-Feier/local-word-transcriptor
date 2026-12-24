@@ -87,7 +87,10 @@ jobs:
         include:
           - os: windows-latest
             suites: private
-          - os: macos-latest # the robot too: its hidden windows and real key presses go through each system's own code
+          # The robot too: its hidden windows and real key presses go through each system's own code. An Intel Mac, though
+          # the app is made for Apple Silicon: GitHub had no free Apple Silicon Mac for this job on 2026-12-24, four
+          # times in a row, and cancelled it after 15 minutes. The installer is built and tried on one (desktop.yml).
+          - os: macos-26-intel
             suites: private,robot,a11y
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
