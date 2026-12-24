@@ -123,10 +123,20 @@ export class DesktopApp {
   silent = () => this.page.evaluate<number[]>('[...__room.silent]');
   since = (mark: { lines: number }) => this.page.evaluate<HeardLine[]>(`__room.finals.slice(${mark.lines})`);
 
-  /** Wait until every sentence begun is written, and none has begun for a moment. */
+  /**
+   * Wait until every sentence begun is written, and none has begun for a moment. A slow computer needs its time (GitHub's
+   * Mac now and then 20 s for one sentence): given up only when a minute passes in which none is finished.
+   */
   async quiet(ms = 1200) {
-    const t0 = Date.now();
-    for (let calm = 0; calm < ms && Date.now() - t0 < 30000; await sleep(100)) calm = (await this.page.evaluate<number>('__room.unfinished.size')) ? 0 : calm + 100;
+    const from = Date.now();
+    let moved = from;
+    let last = -1;
+    for (let calm = 0; calm < ms && Date.now() - moved < 60000; await sleep(100)) {
+      const left = await this.page.evaluate<number>('__room.unfinished.size');
+      if (left !== last) [last, moved] = [left, Date.now()];
+      calm = left ? 0 : calm + 100;
+    }
+    if (Date.now() - from > 15000) console.log(`  waited ${Math.round((Date.now() - from) / 1000)} s for the last words${last ? `, ${last} never came` : ''}`);
   }
 
   shown = () => this.page.evaluate<ShownLine[]>(`[...document.querySelectorAll('#transcript .line')].map((el) => ({
