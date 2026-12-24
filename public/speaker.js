@@ -16,7 +16,7 @@ export async function listOutputs() {
  */
 export async function openSpeaker(deviceIds, { sinkId, volume, muted, onChange }) {
     // Auto gain turns the room up between sentences, which is when a speaker starts to howl. Chromium shares a mic's
-    // processing, though: if the transcription opened the mic first, the speaker gets its auto gain too.
+    // processing, though: if the transcription opened the mic first, with auto gain (one mic), the speaker gets it too.
     const processing = { noiseSuppression: false, autoGainControl: false };
     const slots = await openMics(deviceIds, processing, muted);
     const ctx = new AudioContext({ latencyHint: 'interactive' });

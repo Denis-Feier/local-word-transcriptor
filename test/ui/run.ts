@@ -2368,9 +2368,15 @@ app.whenReady().then(async () => {
     await sleep(1200);
     s = await state();
     t.check('UI-DEV-07', 'changing Mic 2 while recording keeps recording', s.recording && !s.error && s.levels.length === 2);
+    // Auto gain turns every mic up and down by itself; with several, the server tells the speakers apart by their levels.
+    const gains = () => js(`window.__mics.map((m) => m.id + ' ' + m.autoGainControl)`) as Promise<string[]>;
+    const withTwo = await gains();
     await pick(1, 'none');
     await sleep(1200);
     s = await state();
+    const withOne = (await gains()).slice(withTwo.length);
+    t.check('UI-DEV-14', 'two mics are recorded without the browser\'s auto gain, one alone with it, also when the second comes or goes while recording',
+      withTwo.length >= 4 && withTwo.every((m) => m.endsWith(' false')) && withOne.join() === 'mic-a true', `two mics: ${withTwo.join(', ')}; then one: ${withOne.join(', ')}`);
     t.check('UI-DEV-08', 'Mic 2 set to None while recording: one unlabeled meter, new lines unlabeled', s.recording && s.levels.length === 1 && !s.levels[0].who);
     await click('toggle');
 

@@ -124,6 +124,16 @@ export class DesktopApp {
     await this.pick(this.page.locator('#speaker'), name);
   }
 
+  /**
+   * The speaker's volume, in %, with the arrow keys (5 % each). Its slider is on the page only once the speaker has
+   * opened: before that nothing takes the keys, and on a busy computer the volume stayed as it was (GitHub, 2026-12-24).
+   */
+  async setVolume(to: number) {
+    const slider = this.page.locator('#speakerVolume');
+    await slider.waitFor({ state: 'visible', timeout: 15000 });
+    for (let at = Number(await slider.inputValue()); at !== to; at = Number(await slider.inputValue())) await slider.press(at > to ? 'ArrowLeft' : 'ArrowRight');
+  }
+
   private async pick(menu: ReturnType<Page['locator']>, name: string) {
     const option = menu.locator('option', { hasText: name });
     await option.last().waitFor({ state: 'attached', timeout: 5000 });

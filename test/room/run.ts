@@ -192,12 +192,17 @@ const noisy = () => venue('noisy', 2, async (v) => {
   await sleep(1000);
   const on = await hold();
   await app.stop();
+  // Judged by all the words together: in this noise the model now and then mishears most of the one short sentence.
+  const fine = ({ placed, wer }: typeof off.said) => placed.ok && wer < 0.2;
   t.check('ROOM-06', 'a noisy room, with noise suppression off and on: each line on its own mic both ways, and the filter takes noise away (HW-10)',
-    off.said.ok && on.said.ok && on.left < off.left - 5,
-    `the meter in the noise ${Math.round(off.left)} % off, ${Math.round(on.left)} % on; words wrong ${Math.round(off.said.wer * 100)} % off, ${Math.round(on.said.wer * 100)} % on; ${on.said.placed.detail}`);
+    fine(off.said) && fine(on.said) && on.left < off.left - 5,
+    `the meter in the noise ${Math.round(off.left)} % off, ${Math.round(on.left)} % on; words wrong ${Math.round(off.said.wer * 100)} % off, ${Math.round(on.said.wer * 100)} % on; off: ${off.said.placed.detail}; on: ${on.said.placed.detail}`);
 });
 
 // ---------- mics that come, go and are muted ----------
+
+/** Who talks at the same time as whom: everyone with everyone, the pairs that used to lose a sentence most both ways round. */
+const PAIRS = [[2, 3], [0, 1], [3, 0], [1, 2], [3, 2], [2, 1]];
 
 const devices = () => venue('devices', 4, async (v) => {
   const { app, card } = v;
@@ -258,7 +263,7 @@ const devices = () => venue('devices', 4, async (v) => {
   await sleep(700);
   const menus = await app.page.locator('#mics select').count();
   const four = await talk(v, [[0, 1.5, LONG], [1, 9.5, MIDDLE], [2, 16.5, SHORT], [3, 20, LONG], [0, 28, SHORT]], { mics: 4 });
-  const pairs = await talk(v, [[2, 3], [0, 1], [3, 0], [1, 2]].flatMap(([a, b], i) => [[a, 0.5 + i * 8.5, MIDDLE], [b, 1.1 + i * 8.5, LONG]] as Said[]), { mics: 4 });
+  const pairs = await talk(v, PAIRS.flatMap(([a, b], i) => [[a, 0.5 + i * 8.5, MIDDLE], [b, 1.1 + i * 8.5, LONG]] as Said[]), { mics: 4 });
   const colours = await app.page.evaluate<string[]>(`[1, 2, 3, 4].map((n) => getComputedStyle([...document.querySelectorAll('#transcript .line[data-mic="' + n + '"] .text')].at(-1)).color)`);
   await app.pickMic(2, 'None');
   await sleep(1000);
@@ -267,10 +272,8 @@ const devices = () => venue('devices', 4, async (v) => {
   t.check('ROOM-10', 'four mics, four people in turn: each line on its own mic and in its colour; one taken out while recording, the others move up and go on; no button moves (HW-24)',
     menus === 4 && four.ok && new Set(colours).size === 4 && three.ok && same(names, [SEAT[0], SEAT[2], SEAT[3], 'Add a microphone']) && (await buttons()) === placeOfButtons && (await filed(app)),
     `${menus} menus; ${four.placed.detail}; colours ${colours.join(' ')}; then ${names.join(', ')}: ${three.placed.detail}`);
-  // The gate compares levels alone, so with four mics a sentence can go to the mic beside it, or be cut (TESTING.md §10.2).
-  const heard8 = 8 - pairs.placed.unheard;
-  t.check('ROOM-22', 'four mics, two people at the same time, four pairs: most sentences are written under their own mic', heard8 >= 5, `${heard8} of 8`);
-  t.check('KNOWN-02', 'the same four pairs: every sentence under its own mic, none lost or cut', pairs.placed.ok, pairs.placed.detail, { known: true });
+  t.check('ROOM-22', 'four mics, two people at the same time, six pairs: every sentence is written under its own mic, whole, and nowhere else',
+    pairs.placed.ok, `${2 * PAIRS.length - pairs.placed.unheard} of ${2 * PAIRS.length} under their own mic; ${pairs.placed.detail}`);
   await app.stop();
 });
 
@@ -384,13 +387,11 @@ const howl = () => venue('howl', 1, async ({ app, card }) => {
   await speech.done;
   await sleep(4000);
   const howling = await level();
-  const volume = app.page.locator('#speakerVolume');
-  const loud = await volume.inputValue();
-  await volume.focus();
-  while (Number(await volume.inputValue()) > 20) await volume.press('ArrowLeft'); // 5 % each
+  const loud = await app.page.locator('#speakerVolume').inputValue();
+  await app.setVolume(20);
   await sleep(4000);
   const turnedDown = await level();
-  t.check('ROOM-15', 'a speaker too close to the mic howls; turning its volume down stops it (HW-16)', howling > -20 && turnedDown < -45, `at ${loud} % ${Math.round(howling)} dB, then at ${await volume.inputValue()} % ${Math.round(turnedDown)} dB`);
+  t.check('ROOM-15', 'a speaker too close to the mic howls; turning its volume down stops it (HW-16)', howling > -20 && turnedDown < -45, `at ${loud} % ${Math.round(howling)} dB, then at ${await app.page.locator('#speakerVolume').inputValue()} % ${Math.round(turnedDown)} dB`);
 });
 
 // ---------- windows ----------
@@ -415,8 +416,7 @@ const windows = () => venue('windows', 2, async (v) => {
   await app.pickMic(2, SEAT[1]);
   await app.pickSpeaker(SPEAKER);
   await app.page.locator('header [data-set-theme="sens-light"]').click();
-  await app.page.locator('#speakerVolume').focus();
-  for (let i = 0; i < 4; i++) await app.page.keyboard.press('ArrowLeft'); // 80 → 60 %
+  await app.setVolume(60); // it is 80 at first
 
   // The projector: a second display. The virtual screen is one wide one, so the app is told that its right half is another.
   await app.app.evaluate(({ screen }) => {
