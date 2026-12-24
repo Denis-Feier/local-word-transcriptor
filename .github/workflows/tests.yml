@@ -62,6 +62,9 @@ jobs:
       - name: Report
         if: always()
         run: cat test-results/*/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The end of each suite's log, when one failed
+        if: failure()
+        run: tail -n 60 test-results/*/*.log
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -99,6 +102,10 @@ jobs:
         run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m && break || sleep 10; done
       - name: Test
         run: node test/run-all.ts --only ${{ matrix.suites }}
+      - name: The end of each suite's log, when one failed
+        if: failure()
+        shell: bash
+        run: tail -n 60 test-results/*/*.log
       - uses: actions/upload-artifact@v6
         if: failure()
         with:

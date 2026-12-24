@@ -596,6 +596,7 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
     await sleep(1500);
     const had = (await check(steps)).finals.length;
     await click('#toggle');
+    const started = Date.now();
     for (const t0 = Date.now(); Date.now() - t0 < 30000 && (await check(steps)).finals.length === had; ) await sleep(300);
     await stop();
     let look = await check(steps);
@@ -606,7 +607,11 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
     }
     const name = /([\w.-]+\.txt)/.exec(await person.js<string>(`document.getElementById('file').textContent`))?.[1];
     const saved = name ? fs.readFileSync(path.join(server.transcripts, name), 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] (Mic \d: )?/, '')) : [];
-    if (look.finals.length <= had) faults.add('after the robot, a recording on ordinary settings gave no line');
+    if (look.finals.length <= had) {
+      const shown = await person.js<string>(`JSON.stringify({ status: document.getElementById('statusText').textContent, start: !document.getElementById('toggle').disabled, mics: [...document.querySelectorAll('#mics select')].map((x) => x.selectedOptions[0]?.text),
+        levels: [...document.querySelectorAll('#levels .level')].map((l) => l.innerText.replace(/\\s+/g, ' ')), error: document.getElementById('error').textContent, behind: document.getElementById('behind').hidden ? '' : document.getElementById('behind').textContent })`);
+      faults.add(`after the robot, a recording on ordinary settings gave no line in ${Math.round((Date.now() - started) / 1000)} s; the page: ${shown}; the server: ${server.log().trim().split('\n').slice(-6).join(' / ')}`);
+    }
     if (!same(look.finals, saved)) faults.add(`the page has ${look.finals.length} lines and the saved ${name ?? 'transcript'} ${saved.length}: ${difference(saved, look.finals)}`);
     const own = server.log().split('\n').find((l) => /\b(TypeError|ReferenceError|RangeError|Unhandled)\b/.test(l));
     if (own) faults.add(`the server printed: ${own.slice(0, 200)}`);
