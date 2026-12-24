@@ -1117,10 +1117,18 @@ function hideError() {
   els.settingsError.hidden = true;
 }
 
+const flashing = new Map<HTMLElement, { old: string | null, timer: number }>();
+
+/** Show `label` on the button for a moment. Pressed again meanwhile, its own label is the one from before, not `label`. */
 function flash(button: HTMLElement, label: string) {
-  const old = button.textContent;
+  const now = flashing.get(button);
+  clearTimeout(now?.timer);
+  const old = now ? now.old : button.textContent;
   button.textContent = label;
-  setTimeout(() => (button.textContent = old), 1200);
+  flashing.set(button, { old, timer: window.setTimeout(() => {
+    button.textContent = old;
+    flashing.delete(button);
+  }, 1200) });
 }
 
 // ---------- startup ----------

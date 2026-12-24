@@ -10,6 +10,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = '127.0.0.1';
 const TEST = process.env.LT_TEST === '1'; // automated checks: no microphone prompt, window stays hidden
 
+// The windows show pages of this computer only, so they need no proxy. Without this, Chromium on Windows asks the network
+// for one at every start (http://wpad/, "Automatically detect settings"): SMOKE-04. The server's own downloads are Node's.
+app.commandLine.appendSwitch('no-proxy-server');
+
 if (!app.requestSingleInstanceLock()) app.quit(); // a second launch just focuses the first window
 
 // Packaged: downloaded models, settings and API keys (.env.local) in the app's data folder, transcripts in Documents
@@ -248,6 +252,9 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback) =>
     callback(['media', 'fullscreen', 'clipboard-sanitized-write'].includes(permission)));
   session.defaultSession.setPermissionCheckHandler((wc, permission) => ['media', 'fullscreen'].includes(permission));
+  // No spelling dictionary: Chromium would download one from Google at the first start (Linux and Windows; the Mac has
+  // its own), and this app contacts nobody by itself (SMOKE-04). setSpellCheckerEnabled(false) does not stop it.
+  session.defaultSession.setSpellCheckerLanguages([]);
   if (process.platform === 'darwin' && !TEST) await systemPreferences.askForMediaAccess('microphone').catch(() => false);
 
   buildMenu();

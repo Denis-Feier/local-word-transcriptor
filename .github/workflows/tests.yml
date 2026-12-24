@@ -1,0 +1,113 @@
+# The test plan (TESTING.md) on every pull request and on main, on GitHub's own computers: nobody's Mac is needed, and
+# for a public repository they cost nothing. The standard tier (npm test) in four parts at once on Linux, and the
+# desktop app itself opened on Windows and on a Mac. The report of each part is on the run's Summary page; the logs and
+# screenshots of a part that failed are under the run's Artifacts.
+#
+# What stays with a person's computer: the full tier (every engine, the 10-minute conversation) and the stress tier,
+# which measure speed and need the large models (TESTING.md §3).
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: # a newer push to the same pull request replaces the run of the one before; every commit on main is tested
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Logic and server
+            suites: static,unit,protocol
+            models: parakeet-ro-110m orukeet # the protocol suite switches between two models
+          - name: Speech
+            suites: smoke,scenarios
+            models: parakeet-ro-110m orukeet # SCN-12: a second model on Mic 2
+          - name: Page
+            suites: ui
+            models: parakeet-ro-110m
+          - name: Robot user, accessibility, privacy
+            suites: robot,a11y,private
+            models: parakeet-ro-110m
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v5
+        with:
+          path: models
+          key: models-v1-${{ matrix.models }}
+          enableCrossOsArchive: true
+      - name: Models (downloaded once, then from the cache)
+        run: for i in 1 2 3; do npm run setup -- ${{ matrix.models }} && break || sleep 10; done
+      - name: Let Chromium use its sandbox (Ubuntu 24.04 keeps user namespaces from programs without a profile)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1600x1200x24" node test/run-all.ts --only ${{ matrix.suites }}
+      - name: Report
+        if: always()
+        run: cat test-results/*/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The end of each suite's log, when one failed
+        if: failure()
+        run: tail -n 60 test-results/*/*.log
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: test-results ${{ matrix.name }}
+          path: test-results
+
+  # The desktop app from source on the two systems people use it on: it opens, loads its page and contacts nobody
+  # (SMOKE-04), and its server transcribes.
+  desktop:
+    name: Desktop app opens (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            suites: private
+          - os: macos-latest # the robot too: its hidden windows and real key presses go through each system's own code
+            suites: private,robot,a11y
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v5
+        with:
+          path: models
+          key: models-v1-parakeet-ro-110m
+          enableCrossOsArchive: true
+      - name: Models (downloaded once, then from the cache)
+        shell: bash
+        run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m && break || sleep 10; done
+      - name: Test
+        run: node test/run-all.ts --only ${{ matrix.suites }}
+      - name: The end of each suite's log, when one failed
+        if: failure()
+        shell: bash
+        run: tail -n 60 test-results/*/*.log
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: test-results ${{ matrix.os }}
+          path: test-results

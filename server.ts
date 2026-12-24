@@ -708,6 +708,10 @@ const shutdown = async () => {
   stopping = true;
   // Finish and save the sentence that was being spoken when the server was stopped.
   for (const session of sessions) session.close();
+  // Nothing is heard from here on, so let the pages go now, not when the last sentence is written: each keeps its audio
+  // from this moment, and sends it once a server is back (no new connection is taken here meanwhile).
+  server.close();
+  for (const ws of wss.clients) ws.close(1001, 'stopping');
   if (pool.busy) {
     console.log('\n  Saving the last sentence… (Ctrl+C again to quit now)');
     await pool.drain(8000);

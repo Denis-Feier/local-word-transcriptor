@@ -17,6 +17,9 @@
     "test:quick": "node test/run-all.ts quick",
     "test:full": "node test/run-all.ts full",
     "test:ui": "node test/run-all.ts --only ui",
+    "test:robot": "node test/run-all.ts --only robot",
+    "test:a11y": "node test/run-all.ts --only a11y",
+    "test:private": "node test/run-all.ts --only private",
     "test:stress": "node test/run-all.ts stress",
     "test:wav": "node test/stream-wav.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json",
@@ -45,6 +48,7 @@
     "@types/audioworklet": "0.0.100",
     "@types/node": "24.19.2",
     "@types/ws": "8.18.2",
+    "axe-core": "4.14.1",
     "electron": "45.1.0",
     "electron-builder": "26.18.0",
     "typescript": "7.0.2"

@@ -245,6 +245,7 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
     if (users.length) {
       const used = document.createElement('span');
       used.className = 'profile-used';
+      used.setAttribute('role', 'img'); // a screen reader says the label of a span only when it has a role
       used.setAttribute('aria-label', `Used by ${listNames(users.map(micName))}`);
       for (const mic of users) {
         const chip = document.createElement('span');
@@ -554,7 +555,8 @@ export function createProfiles(root: HTMLElement, { send, openSettings, onChange
   /** A mic's button: its profile's initials, or the sliders for the room's settings. The same button stays (and its focus). */
   function paintButton(b: HTMLButtonElement, mic: number) {
     const profile = profileOf(mic);
-    b.setAttribute('aria-label', `${micName(mic)}'s profile: ${profile ? profile.name : 'room\'s settings'}`);
+    // With the initials the button shows, so that it can be pressed by voice as it reads ("click AP").
+    b.setAttribute('aria-label', `${micName(mic)}'s profile: ${profile ? `${profile.name}, ${initials(profile.name)}` : 'room\'s settings'}`);
     b.title = `${micName(mic)}'s speech settings: ${profile ? profile.name : 'the room\'s'}`;
     b.classList.toggle('own', Boolean(profile));
     if (profile) {

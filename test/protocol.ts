@@ -768,6 +768,35 @@ if (process.platform === 'win32') {
   }
 }
 
+// Stopped mid-sentence with a slow model: the server takes a while to write the last sentence. It heard nothing meanwhile,
+// yet left the page connected, so what people said in that time was lost (up to 8 s; UI-NET-01 failed on it on GitHub,
+// 2026-12-23). Now the page is let go at once, keeps its audio, and connects again when a server is back.
+if (process.platform === 'win32') t.skip('PROT-RUN-05', 'a server that is stopped lets its pages go at once', 'no SIGTERM on Windows');
+else {
+  const slow = await fakeElevenLabs({ answerMs: 2000 });
+  const s = await startServer({ model: 'elevenlabs-scribe-v2', env: { ELEVENLABS_API_KEY: 'test-key', ELEVENLABS_BASE_URL: slow.url } });
+  try {
+    const c = await connect(s);
+    await c.audio([A], 4); // mid-sentence
+    await sleep(300);
+    const t0 = Date.now();
+    const since = () => Date.now() - t0;
+    const closed = new Promise<number>((resolve) => c.ws.once('close', () => resolve(since())));
+    process.kill(s.pid as number, 'SIGTERM');
+    const letGo = await Promise.race([closed, sleep(9000).then(() => Infinity)]);
+    const again = await connect(s).then(() => 'taken', () => 'refused'); // while the last sentence is still being written
+    const stillUp = s.log().includes('Saving the last sentence') && !(await Promise.race([s.exited.then(() => true), sleep(0).then(() => false)]));
+    await Promise.race([s.exited, sleep(9000)]);
+    const ended = since();
+    const text = fs.existsSync(s.transcripts) ? fs.readdirSync(s.transcripts).filter((f) => f.endsWith('.txt')).map((f) => fs.readFileSync(path.join(s.transcripts, f), 'utf8')).join('') : '';
+    t.check('PROT-RUN-05', 'a server that is stopped lets its pages go at once, before it has written the last sentence (which takes 2 s here), takes no new connection meanwhile, and still saves that sentence',
+      letGo < 500 && again === 'refused' && stillUp && ended >= 1500 && /propoziția/.test(text), `connection closed after ${letGo} ms, a new one ${again}, the server ended after ${ended} ms; saved ${JSON.stringify(text)}`);
+  } finally {
+    await s.stop();
+    await slow.close();
+  }
+}
+
 // Stopping while the model loads (#62): SIGTERM a few milliseconds into the load, as `docker compose down` during a first
 // start or the desktop app quitting while a model loads. Before the fix a transcribe.cpp load deadlocked exit() (the
 // server never left and was killed after 10 s), and a model process just started (whisper-server, the NeMo server) was

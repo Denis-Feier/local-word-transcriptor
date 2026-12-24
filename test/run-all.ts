@@ -1,11 +1,11 @@
 // Runs the test plan (TESTING.md) and writes a report to test-results/<date>_<commit>/.
 //
-//   npm test                       standard tier (~5 min): static, unit, protocol, smoke, scenarios, ui
+//   npm test                       standard tier (~8 min): static, unit, protocol, smoke, scenarios, ui, robot, a11y, private
 //   npm run test:quick             quick tier (~1 min): static, unit, protocol
-//   npm run test:full              full tier (~15 min): standard + every engine + 10-minute conversation
+//   npm run test:full              full tier (~20 min): standard + new robot seeds + every engine + 10-minute conversation
 //   npm run test:stress            stress tier (~5 h, TESTING.md §14): long meetings and failures; --short ~1 h,
 //                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET), --allow-battery
-//   node test/run-all.ts --only ui            one suite: static, unit, protocol, smoke, scenarios, ui, engines, long
+//   node test/run-all.ts --only ui            one suite, or several with commas (--only robot,a11y): static, unit, protocol, smoke, scenarios, ui, robot, a11y, private, robot-new, engines, long
 //   node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   also real voices (stay local)
 import { spawn, execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -72,6 +72,11 @@ function run(name: string, cmd: string, cmdArgs: string[], { minutes, env = {}, 
     const childEnv: NodeJS.ProcessEnv = { ...process.env, TEST_RESULT: resultFile, ENV_FILE: os.devNull, ...env };
     delete childEnv.ELECTRON_RUN_AS_NODE; // set inside VS Code's terminal; it would turn Electron into plain Node
     delete childEnv.ELEVENLABS_API_KEY;
+    if (cmd === electron) {
+      delete childEnv.NODE_OPTIONS; // Node's options mean nothing to Electron, which stops at some of them
+      // Chromium refuses its sandbox to root, which a container often runs as (an agent's cloud computer).
+      if (process.platform === 'linux' && process.getuid?.() === 0) cmdArgs = ['--no-sandbox', ...cmdArgs];
+    }
     const t0 = Date.now();
     const child = spawn(cmd, cmdArgs, { cwd: ROOT, env: childEnv });
     child.stdout.pipe(log);
@@ -293,6 +298,10 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   ['smoke', 'standard', () => run('smoke', node, ['test/smoke.ts'], { minutes: 15, env: { SMOKE_MODELS_DIR: process.env.SMOKE_MODELS_DIR ?? path.join(ROOT, 'models') } })],
   ['scenarios', 'standard', () => run('scenarios', node, ['test/scenarios.ts'], { minutes: 15 })],
   ['ui', 'standard', () => run('ui', electron, ['test/ui/run.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'screenshots') } })],
+  ['robot', 'standard', () => run('robot', electron, ['test/ui/robot.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'robot') } })],
+  ['a11y', 'standard', () => run('a11y', electron, ['test/ui/a11y.ts'], { minutes: 5, env: { NODE_BIN: node } })],
+  ['private', 'standard', () => run('private', node, ['test/private.ts'], { minutes: 5 })],
+  ['robot-new', 'full', () => run('robot-new', electron, ['test/ui/robot.ts'], { minutes: 20, env: { NODE_BIN: node, ROBOT_SEEDS: 'new', UI_OUT: path.join(OUT, 'robot-new') } })],
   ['engines', 'full', async () => {
     const { MODELS, isInstalled, isAvailable } = await import('../lib/models.ts');
     for (const id of ENGINES) {
@@ -311,15 +320,16 @@ const plan: [name: string, level: string, step: () => unknown][] = [
 ];
 const rank: Record<string, number> = { quick: 0, standard: 1, full: 2, stress: 3 };
 // The stress tier runs alone (with the static checks); --only STRESS-<GROUP> runs one of its groups.
-const wanted = (name: string, level: string) => (only?.startsWith('STRESS-') ? name === 'stress' : only ? name === only : tier === 'stress' ? ['static', 'stress'].includes(name) : rank[level] <= rank[tier]);
+const wanted = (name: string, level: string) => (only?.startsWith('STRESS-') ? name === 'stress' : only ? only.split(',').includes(name) : tier === 'stress' ? ['static', 'stress'].includes(name) : rank[level] <= rank[tier]);
 for (const [name, level, step] of plan) {
   if (!wanted(name, level)) continue;
   console.log(`\n▸ ${name}`);
   await step();
 }
 // A run in which no test ran is no pass: `--only` named no suite (§14.5 #26).
-if (!results.some((r) => r.cases.length)) {
-  const detail = only ? `--only ${JSON.stringify(only)} names no suite (${plan.map(([name]) => name).join(', ')}) and no STRESS-<GROUP>` : 'no suite ran';
+const unknown = only && !only.startsWith('STRESS-') ? only.split(',').filter((name) => !plan.some(([suite]) => suite === name)) : [];
+if (unknown.length || !results.some((r) => r.cases.length)) {
+  const detail = only ? `--only ${JSON.stringify(unknown.join(',') || only)} names no suite (${plan.map(([name]) => name).join(', ')}) and no STRESS-<GROUP>` : 'no suite ran';
   console.log(`\n✖ ${detail}`);
   results.push({ suite: 'run', cases: [{ id: 'RUN', title: 'at least one test ran', status: 'fail', detail }], seconds: 0, code: 1 });
 }

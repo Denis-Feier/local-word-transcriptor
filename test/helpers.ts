@@ -36,6 +36,8 @@ export interface FakeElevenLabsOptions {
   partial?(c: FakeConnection): string | null;
   /** A server error type to answer the commit with instead, e.g. 'quota_exceeded'; null for none. */
   fail?(c: FakeConnection): string | null;
+  /** How long the answer to a commit takes: a slow model. */
+  answerMs?: number;
 }
 
 export interface FakeServerOptions {
@@ -345,7 +347,7 @@ export function streamWav(port: number, args: string[], { timeoutMs = 300000 }: 
  * text(conn) answers a commit (default "propoziția <index>"), partial(conn) each chunk (null: none);
  * fail(conn) returns a server error type (e.g. 'quota_exceeded') to answer the commit with instead.
  */
-export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propoziția ${c.index}`, partial = (c) => `ascult ${c.index}`, fail = () => null }: FakeElevenLabsOptions = {}): Promise<FakeElevenLabs> {
+export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propoziția ${c.index}`, partial = (c) => `ascult ${c.index}`, fail = () => null, answerMs = 0 }: FakeElevenLabsOptions = {}): Promise<FakeElevenLabs> {
   const port = await freePort();
   const httpServer = http.createServer(); // ours, so close() can end every connection; ws's own server would wait for them
   const wss = new WebSocketServer({ server: httpServer, path: '/v1/speech-to-text/realtime' });
@@ -385,7 +387,7 @@ export async function fakeElevenLabs({ key = 'test-key', text = (c) => `propozi�
         return;
       }
       c.committed = true;
-      send({ message_type: 'committed_transcript', text: text(c) });
+      setTimeout(() => send({ message_type: 'committed_transcript', text: text(c) }), answerMs);
     });
   });
   await new Promise((resolve) => httpServer.listen(port, '127.0.0.1', () => resolve(undefined)));
