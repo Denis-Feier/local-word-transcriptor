@@ -82,21 +82,30 @@ jobs:
           path: test-results
 
   # The desktop app from source on the two systems people use it on: it opens, loads its page and contacts nobody
-  # (SMOKE-04), and its server transcribes.
+  # (SMOKE-04), and its server transcribes. Its installer is tested by desktop.yml.
   desktop:
-    name: Desktop app opens (${{ matrix.os }})
+    name: ${{ matrix.name }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - name: Desktop app opens
+            os: windows-latest
             suites: private
           # The robot too: its hidden windows and real key presses go through each system's own code. An Intel Mac, though
           # the app is made for Apple Silicon: GitHub had no free Apple Silicon Mac for this job on 2026-12-24, four
           # times in a row, and cancelled it after 15 minutes. The installer is built and tried on one (desktop.yml),
           # and a run started by hand can name another Mac.
-          - os: ${{ inputs.mac || 'macos-26-intel' }}
+          - name: Desktop app opens
+            os: ${{ inputs.mac || 'macos-26-intel' }}
             suites: private,robot,a11y
+          # People talk into virtual microphones there too: each system's own sound, device lists and menus.
+          - name: Virtual meeting room
+            os: windows-latest
+            suites: room
+          - name: Virtual meeting room
+            os: ${{ inputs.mac || 'macos-26-intel' }}
+            suites: room
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -114,6 +123,8 @@ jobs:
       - name: Models (downloaded once, then from the cache)
         shell: bash
         run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m && break || sleep 10; done
+      - uses: ./.github/actions/cables
+        if: matrix.suites == 'room'
       - name: Test
         run: node test/run-all.ts --only ${{ matrix.suites }}
       - name: The end of each suite's log, when one failed
@@ -123,5 +134,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: test-results ${{ matrix.os }}
+          name: test-results ${{ matrix.name }} ${{ matrix.os }}
           path: test-results

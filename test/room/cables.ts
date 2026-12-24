@@ -50,6 +50,7 @@ export class Cables implements Sound {
   /** Why this computer cannot have one; null when it can. */
   static missing(): string | null {
     if (process.platform !== 'darwin' && process.platform !== 'win32') return 'it is for a Mac and Windows';
+    if (process.env.GITHUB_ACTIONS !== 'true') return 'on a Mac or Windows it changes the computer’s sound devices, so it runs on GitHub’s only';
     const drivers = MAC
       ? fs.readdirSync('/Library/Audio/Plug-Ins/HAL').filter((name) => name.startsWith('BlackHole')).length
       : Number(spawnSync('powershell.exe', ['-NoProfile', '-Command', `@(Get-PnpDevice -Class MEDIA -PresentOnly | Where-Object FriendlyName -like 'VB-Audio*').Count`], { encoding: 'utf8' }).stdout);
