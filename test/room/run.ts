@@ -621,6 +621,8 @@ const hour = () => venue('hour', 2, async (v) => {
 const ROUNDS: Record<string, () => Promise<void>>[] = LINUX ? [{ windows, talking, speaker }, { devices, noisy, headset, howl }] : [{ closing }, { talking }, { unplugged }, { noisy }];
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1].split(',') : null;
 if (only?.includes('hour')) ROUNDS.push({ hour }); // only when asked for
+const nowhere = only?.filter((name) => !ROUNDS.some((round) => name in round)) ?? [];
+if (nowhere.length) throw new Error(`no room is called ${nowhere.join(', ')}: ${ROUNDS.flatMap((round) => Object.keys(round)).join(', ')}`); // no test is no pass
 for (const round of ROUNDS) {
   const rooms = Object.entries(round).filter(([name]) => !only || only.includes(name));
   [open, together] = [0, rooms.length];
