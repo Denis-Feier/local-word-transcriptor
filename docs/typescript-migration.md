@@ -345,7 +345,7 @@ What happened in N3 (2026-11-07, `ts/3-n3`): the five engines and the transcribe
 `declare` for `TranscribeCppEngine.hint`, `ElevenLabsEngine.query`, `Transcriber.device` and `Transcriber.lastCrashAt`,
 which `load()` or a crash sets. The three `@typedef`s of `transcribe-cpp` (`LoadedModel`, `DeviceInfo`, `LoadModel`)
 are exported types, so a test's stand-in can name them; the ElevenLabs shapes stay derived from the SDK's own types
-(`typeof import('@elevenlabs/elevenlabs-js')`), as the JSDoc had them; `Sentence.onPartial` is
+(`typeof import('@elevenlabs/elevenlabs-js')`; since 2026-12-24 of its live connection alone), as the JSDoc had them; `Sentence.onPartial` is
 `NonNullable<StreamOptions['onPartial']>`. The three projects were green on the first run. README's file table
 (`lib/engines/*.ts`) and the types' comments followed.
 
