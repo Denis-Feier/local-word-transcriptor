@@ -321,22 +321,30 @@ const headset = () => venue('headset', 1, async (v) => {
 /**
  * How what came out of a speaker follows what was said: the delay (ms), how much of it is what was said (0–1), and the
  * loudest second copy of it, 60–600 ms later (a talker hears that as an echo of themselves), as a part of the first.
+ * Each second of speech is judged alone, and the middle one of the results counts: a busy computer now and then leaves
+ * a gap in the sound, after which everything comes later. Compared in one piece, a gap of 80 ms looked like half of the
+ * words gone and an echo of the other half (ROOM-12 on GitHub, 2026-12-24); a real echo is there in every second.
  */
 function follows(said: Float32Array, saidAt: number, heard: { samples: Float32Array, from: number }) {
-  const offset = seconds((saidAt - heard.from) / 1000);
-  const loud = [0]; // the energy up to each sample, so that a part's is a subtraction
-  for (let i = 0; i < SR + said.length; i++) loud.push(loud[i] + (heard.samples[offset + i] ?? 0) ** 2);
-  const energy = Math.sqrt(said.reduce((sum, v) => sum + v * v, 0));
-  const alike: number[] = [];
   const [LAG, EVERY] = [4, 7]; // 0.25 ms apart, and enough samples; every room of the suite waits for this loop
-  for (let lag = 0; lag < SR; lag += LAG) { // the first second
-    let sum = 0;
-    for (let i = 0; i < said.length; i += EVERY) sum += said[i] * (heard.samples[offset + lag + i] ?? 0);
-    alike.push((EVERY * sum) / (energy * Math.max(1e-6, Math.sqrt(loud[lag + said.length] - loud[lag]))));
-  }
-  const best = alike.reduce((b, x, at) => (Math.abs(x) > Math.abs(alike[b]) ? at : b), 0);
-  const later = alike.slice(best + (0.06 * SR) / LAG, best + (0.6 * SR) / LAG);
-  return { delayMs: Math.round((best * LAG * 1000) / SR), alike: Math.abs(alike[best]), echo: Math.max(...later.map(Math.abs)) / Math.abs(alike[best]) };
+  const pieces = Array.from({ length: Math.floor(said.length / SR) }, (_, n) => {
+    const words = said.subarray(n * SR, (n + 1) * SR);
+    const offset = seconds((saidAt - heard.from) / 1000) + n * SR;
+    const loud = [0]; // the energy up to each sample, so that a part's is a subtraction
+    for (let i = 0; i < SR + words.length; i++) loud.push(loud[i] + (heard.samples[offset + i] ?? 0) ** 2);
+    const energy = Math.sqrt(words.reduce((sum, v) => sum + v * v, 0));
+    const alike: number[] = [];
+    for (let lag = 0; lag < SR; lag += LAG) { // the first second
+      let sum = 0;
+      for (let i = 0; i < words.length; i += EVERY) sum += words[i] * (heard.samples[offset + lag + i] ?? 0);
+      alike.push((EVERY * sum) / (energy * Math.max(1e-6, Math.sqrt(loud[lag + words.length] - loud[lag]))));
+    }
+    const best = alike.reduce((b, x, at) => (Math.abs(x) > Math.abs(alike[b]) ? at : b), 0);
+    const later = alike.slice(best + (0.06 * SR) / LAG, best + (0.6 * SR) / LAG);
+    return { delayMs: (best * LAG * 1000) / SR, alike: Math.abs(alike[best]), echo: Math.max(...later.map(Math.abs)) / Math.abs(alike[best]) };
+  });
+  const middle = (what: (p: typeof pieces[number]) => number) => pieces.map(what).sort((x, y) => x - y)[Math.floor(pieces.length / 2)];
+  return { delayMs: Math.round(middle((p) => p.delayMs)), alike: middle((p) => p.alike), echo: middle((p) => p.echo), gaps: pieces.filter((p, i) => i && Math.abs(p.delayMs - pieces[i - 1].delayMs) > 5).length };
 }
 
 const speaker = () => venue('speaker', 2, async (v) => {
@@ -354,12 +362,11 @@ const speaker = () => venue('speaker', 2, async (v) => {
   for (const t0 = Date.now(); Date.now() - t0 < 5000; await sleep(100)) meter = Math.max(meter, (await app.meters())[0]);
   await speech.done;
   const [played, astray, spoken] = [await out.stop(), await laptop.stop(), await air.stop()];
-  const words3s = LONG.samples.subarray(0, 3 * SR);
-  const f = follows(words3s, speech.from - 200, played);
-  const delay = f.delayMs - follows(words3s, speech.from - 200, spoken).delayMs; // from the air to the speaker
+  const f = follows(LONG.samples, speech.from - 200, played);
+  const delay = f.delayMs - follows(LONG.samples, speech.from - 200, spoken).delayMs; // from the air to the speaker
   t.check('ROOM-12', 'the speaker before Start: the person is heard from it at once and without an echo, their meter moves, nothing is transcribed and nothing comes out of the laptop (HW-14)',
     f.alike > 0.5 && delay < 200 && f.echo < 0.4 && meter > 30 && rms(astray.samples) < 1e-5 && !(await app.shown()).length,
-    `${delay} ms after they speak, ${Math.round(f.alike * 100)} % alike, second copy ${Math.round(f.echo * 100)} % of the first; meter up to ${Math.round(meter)} %; laptop ${Math.round(db(rms(astray.samples)))} dB`);
+    `${delay} ms after they speak, ${Math.round(f.alike * 100)} % alike, second copy ${Math.round(f.echo * 100)} % of the first${f.gaps ? `, ${f.gaps} gap${f.gaps > 1 ? 's' : ''} in the sound` : ''}; meter up to ${Math.round(meter)} %; laptop ${Math.round(db(rms(astray.samples)))} dB`);
 
   // The same turns three ways: Start pressed while it plays, without it, and turned on while recording.
   const turns: Said[] = [[0, 1, LONG], [1, 9, MIDDLE], [0, 16, SHORT], [1, 19.5, SHORT]];
