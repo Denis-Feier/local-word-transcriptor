@@ -29,6 +29,7 @@ const t = suite('a11y');
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, p, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
+  session.defaultSession.setSpellCheckerLanguages([]); // Chromium would fetch a spelling dictionary from Google (as desktop/main.ts)
   const values = tuningFrom(config);
   const srv = await fakeServer({ greet: [{ type: 'tuning', values, defaults: values, ranges: TUNING }, {
     type: 'micSettings', mode: 'perMic', assign: ['ana', null, null, null], profiles: [{ id: 'ana', name: 'Ana', tuning: values, model: null }],

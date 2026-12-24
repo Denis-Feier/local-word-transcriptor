@@ -23,6 +23,7 @@ const t = suite('ui');
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, p, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
+  session.defaultSession.setSpellCheckerLanguages([]); // Chromium would fetch a spelling dictionary from Google (as desktop/main.ts)
   const servers: TestServer[] = [];
   const serve = async (opts?: StartServerOptions) => {
     const s = await startServer(opts);
@@ -2200,7 +2201,11 @@ app.whenReady().then(async () => {
     t.check('UI-MIC-01', 'at first: Mic 1\'s menu and one free slot after it that offers "Add a microphone" (not chosen: none); one unlabeled meter',
       s.fields.length === 2 && s.fields[0].name === 'Mic 1' && s.fields[1].value === 'none' && s.fields[1].text === 'Add a microphone' && s.levels.length === 1 && !s.levels[0].who, s.fields.map((f) => `${f.name}=${f.text}`).join(', '));
     t.check('UI-MIC-02', 'the mic behind "System default" (Mic 1) is greyed out in Mic 2', s.fields[1].options.includes('mic-a:off') && s.fields[1].options.includes('mic-b'), s.fields[1].options.join(' '));
+    const invites = () => js(`(() => { const p = document.getElementById('empty'); return p.offsetParent ? p.innerText.trim() : ''; })()`) as Promise<string>;
+    const invited = [await invites()];
     await click('toggle');
+    for (let i = 0; i < 40 && (await invites()) === invited[0]; i++) await sleep(50);
+    invited.push(await invites());
     s = await waitFor((x) => finals(x).length >= 1);
     t.check('UI-1MIC-01', 'one mic: text appears without mic labels or colours', finals(s).length >= 1 && finals(s).every((l) => !l.mic && !l.who), finals(s).map((l) => l.text.slice(0, 30)).join(' | '));
     await click('toggle');
@@ -2211,6 +2216,9 @@ app.whenReady().then(async () => {
     await click('clear');
     s = await state();
     t.check('UI-TX-01', 'Clear empties the transcript and disables Copy', s.lines.length === 0 && s.copyDisabled && !s.file);
+    invited.push(await invites());
+    t.check('UI-1MIC-03', 'the empty transcript asks for Start only until it is pressed: then it says that it listens, and after Stop and Clear it asks again',
+      invited[0].startsWith('Press Start and talk.') && invited[1].startsWith('Listening…') && !invited[1].includes('Press Start') && invited[2] === invited[0], invited.map((w) => w.slice(0, 24)).join(' | '));
     // Steady live text (#26): a box like Save audio, on by default, sent to the server and remembered.
     const steadyDefault = await js(`document.getElementById('steadyLive').checked`);
     await js(`window.__sent = []; { const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (typeof d === 'string') window.__sent.push(JSON.parse(d)); return send.call(this, d); }; } true`);
@@ -2283,9 +2291,15 @@ app.whenReady().then(async () => {
     t.check('UI-PROJ-02', 'projector: coloured lines; T changes the theme, + text size, L number of sentences',
       !p0.hidden && p0.mics.includes('1') && p0.mics.includes('2') && p1.theme !== p0.theme && p1.size !== p0.size && p1.lines !== p0.lines, `${p0.theme}→${p1.theme}, ${p0.size}→${p1.size}, ${p0.lines}→${p1.lines}`);
     await shot('projector');
+    // What Tab could reach: Tab went to the covered page's buttons, and from its menus Esc closed nothing.
+    const reached = await js(`[...document.querySelectorAll('button, select, input, [tabindex="0"]')].filter((el) => { el.focus(); return document.activeElement === el; }).map((el) => el.closest('#stage') ? 'projector' : el.id || el.className)`);
+    await js(`document.activeElement.blur()`);
     await key('Escape');
     await sleep(300);
     t.check('UI-PROJ-03', 'Esc leaves the projector view', (await stage()).hidden);
+    const focusable = await js(`(() => { document.getElementById('projector').focus(); return document.activeElement.id; })()`);
+    t.check('UI-PROJ-07', 'the page under the open projector takes no keys: Tab reaches only the projector\'s own controls; closed, the page has them again',
+      reached.length >= 8 && reached.every((x) => x === 'projector') && focusable === 'projector', `${reached.filter((x) => x === 'projector').length} of the projector${reached.some((x) => x !== 'projector') ? `; also ${reached.filter((x) => x !== 'projector').join(', ')}` : ''}; afterwards ${focusable}`);
     await js(`localStorage.removeItem('stage'); localStorage.removeItem('theme')`);
 
     // ---------- caption windows across a reload of the main window, and closing them ----------

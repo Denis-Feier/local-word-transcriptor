@@ -1,0 +1,67 @@
+# What takes too long for a pull request, on main, every night: the robot user presses what nobody has pressed before for
+# an hour, and two people hold a meeting of an hour in the virtual room (TESTING.md §7.6 UI-ROBOT-04, §7.8 ROOM-24).
+# GitHub writes to whoever last changed the schedule below when a night fails. A night without a commit since the last
+# one is not wasted: both do something new each time.
+name: Nightly
+
+on:
+  schedule:
+    - cron: '17 1 * * *' # 1:17 UTC: at full hours GitHub is busy
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long each goes on
+        default: '60'
+
+permissions:
+  contents: read
+
+jobs:
+  night:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: The robot user for an hour
+            suites: robot-new
+          - name: A meeting of an hour
+            suites: hour
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      ROBOT_MINUTES: ${{ inputs.minutes || '60' }}
+      ROOM_MINUTES: ${{ inputs.minutes || '60' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v5
+        with:
+          path: models
+          key: models-v1-parakeet-ro-110m
+          enableCrossOsArchive: true
+      - name: Models (downloaded once, then from the cache)
+        run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m && break || sleep 10; done
+      - name: Let Chromium use its sandbox (Ubuntu 24.04 keeps user namespaces from programs without a profile)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: A sound system for the room's software microphones and speakers
+        if: matrix.suites == 'hour'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pulseaudio pulseaudio-utils
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 3200x1200x24" node test/run-all.ts --only ${{ matrix.suites }}
+      - name: Report
+        if: always()
+        run: cat test-results/*/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The end of each suite's log, when one failed
+        if: failure()
+        run: tail -n 60 test-results/*/*.log test-results/*/room/*.log || true
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: test-results ${{ matrix.name }}
+          path: test-results
+          overwrite: true

@@ -6,6 +6,7 @@
 //   npm run test:robot                              (or: npx electron test/ui/robot.ts; needs ELECTRON_RUN_AS_NODE unset)
 //   ROBOT_SEEDS=7 ROBOT_STEPS=400 npm run test:robot      the same presses again, as a report names them
 //   ROBOT_SEEDS=new npm run test:robot                    presses no run has made yet (the full tier does this)
+//   ROBOT_SEEDS=new ROBOT_MINUTES=60 npm run test:robot   the same for an hour (nightly.yml does this)
 //
 // Everything is random but seeded: a seed gives the same choices again, as far as the page's own timing allows.
 import { app, BrowserWindow, session } from 'electron';
@@ -60,6 +61,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const FRESH = process.env.ROBOT_SEEDS === 'new';
 const SEEDS = FRESH ? [1, 2, 3, 4].map(() => Math.floor(Math.random() * 1e6)) : (process.env.ROBOT_SEEDS ?? '1,2,3').split(',').map(Number);
 const STEPS = Number(process.env.ROBOT_STEPS ?? 250);
+const MINUTES = Number(process.env.ROBOT_MINUTES ?? 0); // new seeds, one after the other, for this long
 const SETTLE = 40; // every so many steps the robot stops, lets the page come to rest and checks more
 const VOICES = scratch('robot-voices');
 const { A, B } = speakers();
@@ -652,6 +654,7 @@ const tell = (seed: number, f: Fault) => `seed ${seed}, step ${f.step}: ${f.rule
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, p, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
+  session.defaultSession.setSpellCheckerLanguages([]); // Chromium would fetch a spelling dictionary from Google (as desktop/main.ts)
   try {
     // ---------- the rules themselves: each one broken on purpose, once ----------
     if (!FRESH) {
@@ -695,7 +698,9 @@ app.whenReady().then(async () => {
     const runs: string[] = [];
     const faults: string[] = [];
     let steps = 0;
-    for (const seed of SEEDS) {
+    const until = Date.now() + MINUTES * 60000;
+    for (let i = 0; i < SEEDS.length || (FRESH && Date.now() < until && faults.length < 5); i++) {
+      const seed = SEEDS[i] ?? Math.floor(Math.random() * 1e6);
       const r = await robot(seed, STEPS);
       steps += r.steps;
       runs.push(`seed ${seed}: ${r.steps} steps, up to ${r.lines} lines`);

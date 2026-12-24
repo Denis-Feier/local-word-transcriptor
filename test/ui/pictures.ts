@@ -113,6 +113,7 @@ function marked(picture: Picture, parts: Change[]) {
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, p, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
+  session.defaultSession.setSpellCheckerLanguages([]); // Chromium would fetch a spelling dictionary from Google (as desktop/main.ts)
   const values = tuningFrom(config);
   const person = (id: string, name: string, over: object = {}) => ({
     id, name, tuning: values, model: null, created: '2026-12-20T10:03:00.000Z', updated: '2026-12-20T10:03:00.000Z', ...over,
@@ -125,7 +126,7 @@ app.whenReady().then(async () => {
   }] as any[] });
   const win = new BrowserWindow({
     width: 1100, height: 800, useContentSize: true, show: false,
-    webPreferences: { preload: path.join(ROOT, 'test', 'ui', 'preload-still.cjs'), contextIsolation: false, sandbox: false, spellcheck: false, additionalArguments: [`--ui-speakers=${VOICES}`] },
+    webPreferences: { preload: path.join(ROOT, 'test', 'ui', 'preload-still.cjs'), contextIsolation: false, sandbox: false, additionalArguments: [`--ui-speakers=${VOICES}`] },
   });
   const errors: string[] = [];
   win.webContents.on('console-message', (e) => e.level === 'error' && errors.push(e.message));
@@ -276,7 +277,7 @@ app.whenReady().then(async () => {
       localStorage.setItem('mics', '[{"id":"mic-cue","label":"Reading mic"}]');
     })()`);
     await until(`document.querySelector('#calibrate [data-ref="micField"]')?.value === 'mic-cue' && document.querySelector('#calibrate [data-ref="meter"]')?.style.width`, 'the calibration\'s mic');
-    await js(`(() => { const el = document.querySelector('#calibrate [data-ref="nameField"]'); el.value = 'Ana'; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await js(`(() => { const el = document.querySelector('#calibrate [data-ref="nameField"]'); el.value = 'Ștefan'; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await js('window.__say(0.8); true');
     await until(`document.querySelector('#calibrate [data-ref="check"]').textContent.startsWith('Se aude clar')`, 'the mic check');
     await screen('calibration-start');
@@ -316,13 +317,19 @@ app.whenReady().then(async () => {
     const gone = COMPARE && fs.existsSync(APPROVED) ? fs.readdirSync(APPROVED).filter((f) => f.endsWith('.png') && !taken.includes(f.slice(0, -4))) : [];
     const words = ({ name, parts, before }: typeof report[number]) => (!before ? `${name}: no approved picture yet`
       : `${name}: ${parts.slice(0, 5).map((p) => `${p.what || 'the page'} (${p.pixels} pixels in ${p.width}×${p.height} at ${p.x},${p.y})`).join('; ')}${parts.length > 5 ? `; and ${parts.length - 5} more parts` : ''}`);
+    /** One line for each screen whose four themes changed in the same places, so a long list stays readable. */
+    const screens = () => {
+      const byScreen = Map.groupBy(report, (r) => r.name.slice(0, r.name.indexOf(THEMES.find((theme) => r.name.endsWith(`-${theme}`))!) - 1));
+      const places = (r: typeof report[number]) => `${r.before} ${r.parts.map((p) => `${p.what} ${p.x},${p.y}`).sort().join(' ')}`;
+      return [...byScreen].flatMap(([name, of]) => (of.length === THEMES.length && new Set(of.map(places)).size === 1 ? [words({ ...of[0], name: `${name}, in all four themes` })] : of.map(words)));
+    };
     fs.writeFileSync(path.join(OUT, 'index.html'), `<!doctype html><meta charset="utf-8"><title>Screens that changed</title>
 <style>body{font:16px system-ui;margin:24px;background:#eee}img{max-width:32vw;border:1px solid #999;vertical-align:top}</style>
 <h1>${report.length ? `${report.length} of ${taken.length} pictures changed` : `All ${taken.length} pictures are as approved`}</h1><p>Approved, now, and what changed (in red).</p>
 ${report.map((r) => `<h2>${words(r)}</h2>${r.before ? `<img src="${r.name}.approved.png"> ` : ''}<img src="${r.name}.png">${r.before ? ` <img src="${r.name}.changed.png">` : ''}`).join('\n')}\n`);
     fs.writeFileSync(path.join(OUT, 'pictures.json'), JSON.stringify({ system: process.platform, taken, changed: report.map((r) => r.name), gone }, null, 1));
     const PICT_01 = `${taken.length} pictures (${taken.length / THEMES.length} screens in the four themes) are as approved; a changed one is either a fault or needs approving (npm run pictures:approve)`;
-    if (COMPARE) t.check('UI-PICT-01', PICT_01, !report.length && !gone.length && !errors.length, [...report.map(words), ...gone.map((f) => `${f}: approved, but no screen has this name now`), ...errors.map((e) => `the page reported: ${e}`)].join('\n    '));
+    if (COMPARE) t.check('UI-PICT-01', PICT_01, !report.length && !gone.length && !errors.length, [...screens(), ...gone.map((f) => `${f}: approved, but no screen has this name now`), ...errors.map((e) => `the page reported: ${e}`)].join('\n    '));
     else t.skip('UI-PICT-01', PICT_01, `the approved pictures are Linux's; this system's are in ${OUT}, for the review`);
 
     // The comparison itself: a screen drawn twice is the same, and small faults put in on purpose are all found.

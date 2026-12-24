@@ -1313,7 +1313,7 @@ body.calibrating .bar .status { display: none; }
 .cal-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; padding: 16px 0 12px; }
 .cal-who { flex: 1 1 160px; min-width: 0; display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
 /* Too narrow for both: the mic's name is cut first, so a person's short name stays whole ("Ana" was "A…"). */
-.cal-who .cal-mic { display: block; flex: 0 1000 auto; min-width: 6em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal-who .cal-mic { display: block; flex: 0 1000 auto; min-width: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cal-who .cal-mic::before { display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .cal-who strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: var(--display-weight) 20px/1.2 var(--font-display); letter-spacing: var(--display-tracking); text-transform: var(--display-case); }
 .cal-mic { display: inline-flex; align-items: center; gap: 6px; }

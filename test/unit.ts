@@ -21,10 +21,11 @@ import { Segmenter } from '../lib/segmenter.ts';
 import { EnergyDetector, SileroDetector, VadPool, createDetector, vadPool } from '../lib/vad.ts';
 import { autoMarks, calibrate, renderReport as renderCalibration, choose, decide, fewerChanges, fewestShortMissedOf, linesPerMark, parseMarks, percentile, rank, replay, score, toLabels, toldLanguage, toSummary } from '../lib/calibrate.ts';
 import type { Transcribe } from '../lib/calibrate.ts';
+import { GITHUB, verdict } from './verdict.ts';
 import { calibrationScript } from '../lib/calibration-script.ts';
 import { CrosstalkGate } from '../lib/crosstalk.ts';
 import { bandPowers, standsOut, REACH } from '../lib/voices.ts';
-import { Session, fileStamp, fmtTime } from '../lib/session.ts';
+import { Session, fileStamp, fmtTime, shownPath } from '../lib/session.ts';
 import { SteadyText } from '../lib/steady.ts';
 import { Transcriber } from '../lib/transcriber.ts';
 import { TranscribeCppEngine, describeDevice } from '../lib/engines/transcribe-cpp.ts';
@@ -1468,6 +1469,22 @@ wrong = wrongFiles(cleared, [cleared.wav(0, 0, 1), cleared.wav(1, 0, 1), cleared
 t.check('UNIT-SESS-10', 'Clear in the same second the recording started: new files, the first transcript\'s WAVs keep their audio',
   !wrong.length, [names(filesOf(cleared)), ...wrong].join('; '));
 fs.rmSync(out, { recursive: true, force: true });
+
+// The page names the transcript's file (found by the tester, 2026-12-24: the desktop app showed "../../../../Users/…").
+{
+  const mac = { home: '/Users/ana', system: 'darwin' };
+  const windows = { home: 'C:\\Users\\Ana', system: 'win32' };
+  const shown = [
+    shownPath('/srv/app/transcripts/a.txt', { cwd: '/srv/app', home: '/home/ana', system: 'linux' }),
+    shownPath('/Users/ana/Documents/Live Transcriber/a.txt', { ...mac, cwd: '/Applications/Live Transcriber.app/Contents' }),
+    shownPath('/Users/ana/Documents/Live Transcriber/a.txt', { ...mac, cwd: '/' }),
+    shownPath('/Volumes/Stick/a.txt', { ...mac, cwd: '/' }),
+    shownPath('C:\\Users\\Ana\\Documents\\a.txt', { ...windows, cwd: 'C:\\Program Files\\Live Transcriber' }),
+    shownPath('D:\\Meetings\\a.txt', { ...windows, cwd: 'C:\\Program Files\\Live Transcriber' }),
+  ];
+  t.check('UNIT-SESS-39', 'the path the page shows for a transcript: from the server\'s folder when it is in there; else whole, with ~ for the person\'s own folder (not on Windows); never one that starts with ..',
+    JSON.stringify(shown) === JSON.stringify(['transcripts/a.txt', '~/Documents/Live Transcriber/a.txt', '~/Documents/Live Transcriber/a.txt', '/Volumes/Stick/a.txt', 'C:\\Users\\Ana\\Documents\\a.txt', 'D:\\Meetings\\a.txt']), shown.join(' | '));
+}
 
 // Audio of an earlier recording with the same name and no .txt (Save audio on, nothing said; the clock put back an
 // hour since, at the end of summer time): it must not be overwritten.
@@ -5140,4 +5157,29 @@ if (!silero) {
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
+// ---------- the one page about a commit (verdict.ts) ----------
+{
+  const run = (platform: string, suite: string, statuses: string[], id = '1') => ({
+    id, commit: 'abc1234', dirty: false, machine: { os: { platform } },
+    cases: statuses.map((status, n) => ({ suite, id: `X-${n + 1}`, title: 'a thing works', status, detail: status === 'fail' ? 'it did not' : '' })),
+  }) as Parameters<typeof verdict>[0][number];
+  const everything = Object.entries({ linux: GITHUB.Linux, win32: GITHUB.Windows, darwin: GITHUB.Mac }).flatMap(([platform, suites]) => suites.map((suite) => run(platform, suite, ['pass', 'pass'])));
+  const yes = verdict([...everything, run('linux', 'unit', ['known'], '2')], { needed: GITHUB });
+  const no = verdict([...everything, run('darwin', 'room', ['pass', 'fail'], '2')], { needed: GITHUB });
+  const open = verdict(everything.filter((r) => !(r.machine.os.platform === 'darwin' && r.cases[0].suite === 'room')), { needed: GITHUB });
+  const none = verdict([], { needed: null });
+  const rerun = verdict([...everything, run('darwin', 'room', ['fail'], '0')], { needed: GITHUB });
+  t.check('UNIT-VERDICT-01', 'one page about a commit: yes only when every part finished and nothing failed; a failure is named with where and what happened; a part that did not finish makes it not known; nothing ran is no yes; of a part run twice the newest counts',
+    yes.safe && /^# Safe: yes/.test(yes.page) && yes.page.includes('on Linux, Windows and Mac') && !no.safe && /^# Safe: no\n/.test(no.page) && /virtual microphones, Mac\*\* \(X-2\): a thing works\. What happened: it did not/.test(no.page)
+      && !open.safe && /^# Safe: not known yet/.test(open.page) && /- Real use[^\n]*\(Mac\)/.test(open.page) && !none.safe && rerun.safe,
+    [yes, no, open, none, rerun].map((v) => v.page.split('\n')[0].slice(8)).join(', '));
+  // The list of parts it waits for is what tests.yml runs.
+  const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'tests.yml'), 'utf8');
+  const [linux, others] = yml.split(/^  desktop:$/m);
+  const suitesIn = (text: string) => [...text.matchAll(/^\s+suites: (.+)$/gm)].flatMap((m) => m[1].split(',')).sort().join();
+  const [windows, mac] = ['windows-latest', 'inputs.mac'].map((os) => others.split('- name: ').filter((job) => job.split('runs-on')[0].includes(`os: ${os === 'inputs.mac' ? '${{ inputs.mac' : os}`)).map((job) => job.split('runs-on')[0]).join('\n'));
+  t.check('UNIT-VERDICT-02', 'the parts the page waits for are the ones GitHub runs for a pull request (tests.yml), on each system',
+    suitesIn(linux) === [...GITHUB.Linux].sort().join() && suitesIn(windows) === [...GITHUB.Windows].sort().join() && suitesIn(mac) === [...GITHUB.Mac].sort().join(), `Linux ${suitesIn(linux)}; Windows ${suitesIn(windows)}; Mac ${suitesIn(mac)}`);
+}
+
 t.finish();

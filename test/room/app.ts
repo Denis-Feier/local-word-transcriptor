@@ -193,6 +193,18 @@ export class DesktopApp {
     return newest ? fs.readFileSync(newest[1], 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] /, '')) : [];
   }
 
+  /** An entry of the app's menu, pressed as a person would, by its words: menu('File', 'Quit'). */
+  menu = (...labels: string[]) => this.app.evaluate(({ Menu }, path) => {
+    let items = Menu.getApplicationMenu()?.items ?? [];
+    let found: Electron.MenuItem | undefined;
+    for (const label of path) {
+      found = items.find((item) => item.label.replace('&', '') === label || item.role === label.toLowerCase());
+      items = found?.submenu?.items ?? [];
+    }
+    if (!found) throw new Error(`no menu entry ${path.join(' › ')}`);
+    found.click();
+  }, labels);
+
   /** What the app's server printed (DEBUG=1: each sentence, and what became of it). */
   log = () => fs.readFileSync(path.join(this.dir, 'data', 'logs', 'server.log'), 'utf8').trim();
 

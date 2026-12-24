@@ -21,6 +21,7 @@
     "test:a11y": "node test/run-all.ts --only a11y",
     "test:pictures": "node test/run-all.ts --only pictures",
     "pictures:approve": "node test/ui/approve-pictures.ts",
+    "verdict": "node test/verdict.ts",
     "test:private": "node test/run-all.ts --only private",
     "test:room": "node test/run-all.ts --only room",
     "test:stress": "node test/run-all.ts stress",

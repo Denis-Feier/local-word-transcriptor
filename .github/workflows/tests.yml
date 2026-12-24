@@ -80,6 +80,13 @@ jobs:
         with:
           name: test-results ${{ matrix.name }}
           path: test-results
+          overwrite: true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: run-linux-${{ strategy.job-index }}
+          path: test-results/*/run.json
+          overwrite: true # a job started again replaces what it said the first time
 
   # The desktop app from source on the two systems people use it on: it opens, loads its page and contacts nobody
   # (SMOKE-04), and its server transcribes. Its installer is tested by desktop.yml.
@@ -136,3 +143,31 @@ jobs:
         with:
           name: test-results ${{ matrix.name }} ${{ matrix.os }}
           path: test-results
+          overwrite: true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: run-desktop-${{ strategy.job-index }}
+          path: test-results/*/run.json
+          overwrite: true
+
+  # One page out of all of them (test/verdict.ts): safe or not, and why. The run's Summary shows it, and this check is
+  # green only for a yes.
+  verdict:
+    name: Safe or not, and why
+    needs: [linux, desktop]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: run-*
+          path: runs
+      - name: The page
+        shell: bash # with pipefail, which the default one is without: the page's own no would be lost
+        run: node test/verdict.ts --github runs | tee -a "$GITHUB_STEP_SUMMARY"
