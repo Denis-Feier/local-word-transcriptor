@@ -427,7 +427,7 @@ const menu = (app: DesktopApp, ...labels: string[]) => app.app.evaluate(({ Menu 
   let items = Menu.getApplicationMenu()?.items ?? [];
   let found: Electron.MenuItem | undefined;
   for (const label of path) {
-    found = items.find((item) => item.label.replace('&', '') === label || item.role?.toLowerCase() === label.toLowerCase());
+    found = items.find((item) => item.label.replace('&', '') === label || item.role === label.toLowerCase());
     items = found?.submenu?.items ?? [];
   }
   if (!found) throw new Error(`no menu entry ${path.join(' › ')}`);
@@ -508,8 +508,10 @@ async function menusAndClosing(v: Venue, volume: string) {
   await sleep(4000);
   const closed = new Promise<void>((resolve) => app.app.once('close', () => resolve()));
   const t0 = Date.now();
-  await menu(app, process.platform === 'darwin' ? 'appMenu' : 'File', 'Quit').catch(() => {}); // it is gone before it can answer
-  await closed;
+  // Quit in the menu. On a Mac the system presses that entry, not Electron, so the app is told what it would be told.
+  const quitting = process.platform === 'darwin' ? app.app.evaluate(({ app: it }) => it.quit()) : menu(app, 'File', 'Quit');
+  quitting.catch(() => {}); // it is gone before it can answer
+  await Promise.race([closed, sleep(30000)]);
   const took = Date.now() - t0;
   room.stop();
   const lastLine = app.written().slice(kept.lines);
