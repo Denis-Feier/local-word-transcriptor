@@ -1,9 +1,9 @@
 // The voices of the virtual room on a Mac and on Windows (cables.ts starts it): a hidden Electron window that plays each
-// person's sound into their own virtual cable, all at the same moment, and records what a speaker's cable carries.
-// Chromium's own sound code runs on both systems, so no other program has to be installed for it.
+// person's sound into their own virtual cable, all at the same moment. Chromium's own sound code runs on both systems, so
+// no other program has to be installed for it.
 //
-// Messages from cables.ts: { id, do: 'play' | 'stop' | 'forget' | 'hum' | 'listen' | 'heard' | 'outputs', … }; each is answered with
-// { id, ok, value } or { id, error }, and a sound that has ended with { ended: <its number> }.
+// Messages from cables.ts: { id, do: 'play' | 'stop' | 'hum' | 'devices', … }; each is answered with
+// { id, value } or { id, error }, and a sound that has ended with { ended: <its number> }.
 const { app, BrowserWindow, ipcMain, session } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -14,7 +14,6 @@ function deck() {
   const LEAD = 0.3; // s from the order to the first sample, so that every cable starts together
   const contexts = new Map(); // one per cable, open from its first sound to the end
   const playing = new Map();
-  const listening = new Map();
   let humming = [];
   const find = async (kind, label) => {
     const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind && !['default', 'communications'].includes(d.deviceId));
@@ -22,33 +21,21 @@ function deck() {
     if (!device) throw new Error(`no ${kind} ${label}: ${all.map((d) => d.label).join(', ') || 'none at all'}`);
     return device.deviceId;
   };
-  const open = async (label) => {
+  const context = async (label) => {
     let ctx = contexts.get(label);
-    if (!ctx || ctx.state === 'closed') {
+    if (!ctx) {
       ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'playback', sinkId: await find('audiooutput', label) });
       await ctx.resume();
       contexts.set(label, ctx);
     }
     return ctx;
   };
-  /** A device that was just plugged in takes a moment to be listed. */
-  const context = async (label) => {
-    for (let tries = 0; ; tries++) {
-      try {
-        return await open(label);
-      } catch (err) {
-        if (tries === 20) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-    }
-  };
-  /** The n-th channel of a file (16 kHz, interleaved) into the n-th cable; a cable of null hears nothing. */
+  /** The n-th channel of a file (16 kHz, interleaved) into the n-th cable. */
   const sources = async ({ file, cables, loop }) => {
     const frames = new Float32Array(await (await fetch(`/sound?${encodeURIComponent(file)}`)).arrayBuffer());
     const length = Math.floor(frames.length / cables.length);
     const all = [];
     for (const [n, cable] of cables.entries()) {
-      if (!cable) continue;
       const ctx = await context(cable);
       const buffer = new AudioBuffer({ length, sampleRate: RATE, numberOfChannels: 1 });
       const channel = buffer.getChannelData(0);
@@ -64,7 +51,7 @@ function deck() {
     return Date.now() + (LEAD + Math.max(0, ...all.map((s) => s.context.outputLatency || 0))) * 1000;
   };
   return {
-    outputs: async () => (await navigator.mediaDevices.enumerateDevices()).map((d) => `${d.kind}: ${d.label}`),
+    devices: async () => (await navigator.mediaDevices.enumerateDevices()).map((d) => `${d.kind}: ${d.label}`),
     play: async ({ number, file, cables }) => {
       const all = await sources({ file, cables, loop: false });
       const from = start(all);
@@ -72,43 +59,12 @@ function deck() {
       Promise.all(all.map((s) => new Promise((resolve) => (s.onended = resolve)))).then(() => window.deckEnded(number));
       return from;
     },
-    /** A cable that was taken out: opened anew when it is back. */
-    forget: async ({ cable }) => {
-      const ctx = contexts.get(cable);
-      contexts.delete(cable);
-      await ctx?.close().catch(() => {});
-    },
     stop: async ({ number }) => playing.get(number)?.forEach((s) => s.stop()),
     hum: async ({ file, cables }) => {
       const before = humming;
       humming = await sources({ file, cables, loop: true });
       start(humming);
-      for (const s of before) if (s.context.state !== 'closed') s.stop(s.context.currentTime + LEAD);
-    },
-    listen: async ({ number, cable }) => {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: await find('audioinput', cable) }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-      const ctx = new AudioContext({ sampleRate: RATE });
-      const tap = ctx.createScriptProcessor(1024, 1, 1);
-      const parts = [];
-      const from = await new Promise((resolve) => {
-        tap.onaudioprocess = ({ inputBuffer }) => {
-          parts.push(inputBuffer.getChannelData(0).slice());
-          resolve(Date.now() - inputBuffer.duration * 1000); // the first call counts
-        };
-        ctx.createMediaStreamSource(stream).connect(tap).connect(ctx.destination);
-      });
-      listening.set(number, { stream, ctx, parts });
-      return from;
-    },
-    heard: async ({ number }) => {
-      const { stream, ctx, parts } = listening.get(number);
-      listening.delete(number);
-      stream.getTracks().forEach((track) => track.stop());
-      await ctx.close();
-      const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
-      const text = []; // base64, piece by piece
-      for (let at = 0; at < bytes.length; at += 30000) text.push(btoa(String.fromCharCode(...bytes.subarray(at, at + 30000))));
-      return text.join('');
+      before.forEach((s) => s.stop(s.context.currentTime + LEAD));
     },
   };
 }

@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { SR } from '../helpers.ts';
-import type { Listening, Mix, Playing, Sound } from './sound.ts';
+import type { Mix, Playing, Sound } from './sound.ts';
 
 const HERE = path.resolve(import.meta.dirname);
 const run = promisify(execFile);
@@ -27,8 +27,6 @@ const CABLES = MAC
       { input: 'CABLE Input', output: 'CABLE Output (VB-Audio Virtual Cable)', id: 'VB-Audio Virtual Cable' },
       { input: 'Hi-Fi Cable Input', output: 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)', id: 'VB-Audio Hi-Fi Cable' },
     ];
-
-const powershell = (script: string) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }).then(({ stdout }) => stdout.trim());
 
 /** What the app calls the microphones at seats 1, 2…: as the test names them on a Mac, the cables' own names on Windows. */
 export const micNames = (names: string[]) => (MAC ? names : CABLES.map((cable) => cable.output));
@@ -43,7 +41,6 @@ export class Cables implements Sound {
   private readonly waiting = new Map<number, { resolve: (value: any) => void, reject: (err: Error) => void }>();
   private readonly ends = new Map<number, () => void>();
   private readonly plugged = new Map<string, number>(); // a device's name and its cable
-  private humming: Mix | null = null;
   private asked = 0;
   private sounds = 0;
 
@@ -98,28 +95,23 @@ export class Cables implements Sound {
   }
 
   /** Every device Chromium sees here, for whoever reads a failure. */
-  devices = () => this.ask<string[]>('outputs');
+  devices = () => this.ask<string[]>('devices');
 
-  /** A mic at seat 1, 2…. On Windows it is there from the start: this plugs it in again after unplug(). */
+  /** A mic at seat 1, 2…. On Windows it is there from the start: this gives it back after unplug(). */
   async plugMic(name: string, seat: number) {
-    if (MAC) await run(this.tool, ['add', name, CABLES[seat - 1].id]);
-    else await this.driver(seat, 'Enable');
     this.plugged.set(name, seat);
-    if (!MAC && this.humming) await this.hiss(); // into this mic again
+    if (MAC) await run(this.tool, ['add', name, CABLES[seat - 1].id]);
+    else await this.windows('add', name);
   }
 
-  /** Taken away while in use, as when its cable is pulled. */
+  /** Taken away while in use, as when its cable is pulled. What is played into it goes nowhere. */
   async unplug(name: string) {
-    const seat = this.plugged.get(name);
-    if (!seat) throw new Error(`${name} is not plugged in`);
-    this.plugged.delete(name);
-    if (MAC) return void (await run(this.tool, ['remove', name])); // its cable stays
-    await this.driver(seat, 'Disable');
-    await this.ask('forget', { cable: CABLES[seat - 1].input });
+    if (!this.plugged.delete(name)) throw new Error(`${name} is not plugged in`);
+    if (MAC) await run(this.tool, ['remove', name]);
+    else await this.windows('remove', name);
   }
 
-  private driver = (seat: number, what: 'Enable' | 'Disable') =>
-    powershell(`Get-PnpDevice -Class MEDIA | Where-Object FriendlyName -eq '${CABLES[seat - 1].id}' | ${what}-PnpDevice -Confirm:$false -ErrorAction Stop`);
+  private windows = (what: 'add' | 'remove', name: string) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(HERE, 'devices.ps1'), what, name], { windowsHide: true });
 
   /** Sound for the mics: the n-th signal (16 kHz) is what seat n hears. */
   mix(signals: Float32Array[]): Mix {
@@ -130,8 +122,7 @@ export class Cables implements Sound {
     return { file, seats: signals.length };
   }
 
-  /** The cables of the first seats; none where the mic is unplugged, as nothing can be played into it. */
-  private into = (seats: number) => Array.from({ length: seats }, (_, i) => (MAC || [...this.plugged.values()].includes(i + 1) ? CABLES[i].input : null));
+  private into = (seats: number) => CABLES.slice(0, seats).map((cable) => cable.input);
 
   /** Let the mics hear it, from now on. */
   async play({ file, seats }: Mix): Promise<Playing> {
@@ -143,25 +134,8 @@ export class Cables implements Sound {
 
   /** The noise each seat's mic hears all the time, dBFS, until the next hum(). */
   async hum(levels: number[]) {
-    this.humming = this.mix(levels.map((level) => Float32Array.from({ length: 10 * SR }, () => (Math.random() * 2 - 1) * Math.sqrt(3) * 10 ** (level / 20))));
-    await this.hiss();
-  }
-
-  private async hiss() {
-    const { file, seats } = this.humming as Mix;
+    const { file, seats } = this.mix(levels.map((level) => Float32Array.from({ length: 10 * SR }, () => (Math.random() * 2 - 1) * Math.sqrt(3) * 10 ** (level / 20))));
     await this.ask('hum', { file, cables: this.into(seats) });
-  }
-
-  /** Record what the mic at a seat hears, the app or not. */
-  async listen(seat: number): Promise<Listening> {
-    const number = ++this.asked;
-    const from = (await this.ask<number>('listen', { number, cable: CABLES[seat - 1].output })) - performance.timeOrigin;
-    return {
-      stop: async () => {
-        const heard = Buffer.from(await this.ask<string>('heard', { number }), 'base64');
-        return { samples: new Float32Array(heard.buffer.slice(heard.byteOffset, heard.byteOffset + (heard.length & ~3))), from };
-      },
-    };
   }
 
   async stop() {
