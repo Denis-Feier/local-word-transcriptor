@@ -505,8 +505,11 @@ export class Session {
    * not only: neither #otherSpeaker nor the copy check (#asClear) may drop it (CrosstalkGate.ownVoice). With one mic,
    * always.
    */
-  #hasOwnVoice(mic: number, { start, end }: Segment) {
-    return !this.gate || this.gate.ownVoice(mic, start, end) > 1;
+  #hasOwnVoice(mic: number, { id, start, end }: Segment) {
+    if (!this.gate) return true;
+    const own = this.gate.ownVoice(mic, start, end);
+    if (process.env.DEBUG) console.log(`[voice #${id} mic ${mic + 1}] ${start.toFixed(1)}–${end.toFixed(1)} s: stands out ${own.toFixed(2)} (over 1 is its own person's), ${this.gate.deficit(mic, start, end).toFixed(1)} dB behind the clearest other mic`);
+    return own > 1;
   }
 
   /**

@@ -57,8 +57,8 @@ the project.
   its quietest moments, because a recording begun in mid-sentence takes its first words for noise. A mic ignores speech
   it hears more than *Mic separation* (`CROSSTALK_DB`, default 8 dB) less clearly than another mic.
 - **Whose voice (`lib/voices.ts`, `CrosstalkGate.ownVoice()`):** each mic's power in three bands is compared with the
-  best mix of what the other mics heard. A sentence that stands out from that has a voice of its own mic's person in it,
-  however much louder someone else was at the same time.
+  best mix of what the other mics heard, one of which may be up to 0.38 s later than another. A sentence that stands out
+  from that has a voice of its own mic's person in it, however much louder someone else was at the same time.
 - **Whole-sentence check:** a sentence without such a voice that another mic heard more clearly overall (median, by more
   than half of *Mic separation*) is not transcribed at all.
 - **Duplicate check after transcription** (`#heardBetterElsewhere` in `lib/session.ts`): a line is a copy only when
