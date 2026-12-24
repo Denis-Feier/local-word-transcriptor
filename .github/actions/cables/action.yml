@@ -1,0 +1,51 @@
+# Virtual microphones on one of GitHub's Macs or Windows computers (test/room/cables.ts plays into them): drivers, so
+# only on a computer that is thrown away after the job. On Linux the tests make their own with PulseAudio.
+name: Virtual microphones
+description: Installs the virtual sound cables that the tests of the desktop app talk into
+runs:
+  using: composite
+  steps:
+    - name: BlackHole (three cables)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        for i in 1 2 3; do brew install --cask blackhole-2ch blackhole-16ch blackhole-64ch && break || sleep 10; done
+        sudo killall coreaudiod # it starts again by itself, and finds the new devices
+        for i in $(seq 30); do system_profiler SPAudioDataType | grep -q 'BlackHole 64ch' && exit 0; sleep 1; done
+        system_profiler SPAudioDataType; exit 1
+    - uses: actions/cache@v5
+      if: runner.os == 'Windows'
+      with:
+        path: cables
+        key: cables-v1
+    - name: VB-CABLE and Hi-Fi Cable (two cables)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        New-Item cables -ItemType Directory -Force | Out-Null
+        $packs = @(
+          @{ name = 'VBCABLE_Driver_Pack45'; hash = 'B950E39F01AF1D04EA623C8F6D8EB9B6EA5C477C637295FABF20631C85116BFB'; setup = 'VBCABLE_Setup_x64.exe' },
+          @{ name = 'HiFiCableAsioBridgeSetup_v1007'; hash = '3ECF204BFD8579D36BB918F9856EB1EADDD49C75146F5E8A8F59DCB8375AE89A'; setup = 'HiFiCableAsioBridgeSetup.exe' })
+        $trusted = Get-Item Cert:\LocalMachine\TrustedPublisher
+        foreach ($pack in $packs) {
+          $zip = "cables\$($pack.name).zip"
+          if (!(Test-Path $zip)) { Invoke-WebRequest "https://download.vb-audio.com/Download_CABLE/$($pack.name).zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10 }
+          if ((Get-FileHash $zip).Hash -ne $pack.hash) { Remove-Item $zip; throw "$zip is not the file this was written for" }
+          $dir = Join-Path $env:RUNNER_TEMP $pack.name
+          Expand-Archive $zip $dir -Force
+          # Their signers are trusted beforehand: Windows would ask on the screen whether to install the driver.
+          $trusted.Open('ReadWrite')
+          Get-ChildItem $dir -Recurse -Include *.cat, *.sys, *.exe | ForEach-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate } | Where-Object { $_ } | ForEach-Object { $trusted.Add($_) }
+          $trusted.Close()
+          $setup = Start-Process (Join-Path $dir $pack.setup) '-i', '-h' -PassThru
+          if (!$setup.WaitForExit(120000)) { $setup.Kill(); throw "$($pack.setup) did not finish within 2 minutes" }
+        }
+        Restart-Service audiosrv -Force
+        # Desktop programs may use the microphone (Settings > Privacy & security > Microphone); a Windows Server refuses it.
+        foreach ($sub in '', '\NonPackaged') {
+          $key = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone$sub"
+          if (!(Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          Set-ItemProperty -Path $key -Name Value -Value Allow
+        }
+        Get-PnpDevice -Class AudioEndpoint -PresentOnly | Select-Object -ExpandProperty FriendlyName
