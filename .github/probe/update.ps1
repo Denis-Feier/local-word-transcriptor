@@ -37,7 +37,7 @@ $p = Start-Process $setup '/S' -PassThru; $null = $p.Handle
 for ($i = 0; $i -lt 160; $i++) {
   Start-Sleep 1
   if ($p.HasExited) { Say "the installer ended with $($p.ExitCode)"; break }
-  $texts = [W]::Texts($p.Id) | Where-Object { $_ -ne 'window: ' -and $_ -notmatch 'IME|MSCTF' }
+  $texts = [W]::Texts($p.Id) | Where-Object { $_ -ne 'window: ' -and $_ -notmatch 'IME|MSCTF|verifying installer|Please wait while Setup|unpacking data' }
   if ($texts) {
     Say 'it asks:'; $texts
     Get-CimInstance Win32_Process | Where-Object { $_.Path -like "$dir*" -or $_.CommandLine -like '*Live*' } | ForEach-Object { "process $($_.ProcessId) $($_.Name) $($_.CommandLine)" }
