@@ -150,15 +150,18 @@ export function standsOut(power: Float64Array[][], mic: number, at: number[]): S
     }
     return best.lag;
   });
+  // A mic without signal (muted, or not connected) explains nothing, and beside it no moment would count as a quiet one.
+  const live = power[0].map((_, other) => other).filter((other) => other !== mic && power.some((mics) => at.some((i) => mics[other][i + lags[other]] > SILENCE)));
   const bands = smoothed.map((mics) => {
     const own = Float64Array.from(at, (i) => mics[mic][i]);
     const quietest = own.reduce((least, p) => Math.min(least, p), Infinity); // its noise is no louder than that
-    const others = mics.flatMap((frames, other) => (other === mic ? [] : [Float64Array.from(at, (i) => frames[i + lags[other]])]));
-    const echoes = mics.map(echo).flatMap((frames, other) => (other === mic ? [] : [Float64Array.from(at, (i) => frames[i + lags[other]])]));
+    const during = (frames: Float64Array, other: number) => Float64Array.from(at, (i) => frames[i + lags[other]]);
+    const others = live.map((other) => during(mics[other], other));
+    const echoes = live.map((other) => during(echo(mics[other]), other));
     // Every frame counts alike, however loud: as a share of its own power, or of half of what the mic hears of the
     // others at the least if that is more. Without that, a moment in which it is muted or cut off decided the whole fit.
     const usual = others.map((heard) => quarter(Array.from(heard, (p, k) => own[k] / (p + SILENCE))));
-    const scale = own.map((p, k) => Math.max(p, 0.5 * Math.min(...others.map((heard, o) => usual[o] * heard[k]))));
+    const scale = own.map((p, k) => (others.length ? Math.max(p, 0.5 * Math.min(...others.map((heard, o) => usual[o] * heard[k]))) : p));
     const share = (power: Float64Array) => power.map((p, k) => p / scale[k]);
     const target = share(own);
     const rest = unexplained(target, [own.map(() => quietest), ...others, ...echoes].map(share));

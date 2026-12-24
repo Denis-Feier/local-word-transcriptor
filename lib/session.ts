@@ -287,6 +287,7 @@ export class Session {
     } else {
       this.mics[0].segmenter.push(chunks[0]);
     }
+    this.#writeHeld(); // the sentence a line waited for may have come to nothing just now (#writeHeld)
     this.#feedStreams();
     this.#maybePartial();
     this.#checkBehind();
@@ -385,6 +386,7 @@ export class Session {
   /** End the current utterances now (Stop pressed). */
   flush() {
     this.#endSpeech();
+    this.#writeHeld();
     this.stopped = true;
     this.#saveLines(); // the disk may have room again
   }
@@ -509,17 +511,19 @@ export class Session {
   }
 
   /**
-   * With several mics: the sentence without the other person's speech that went on after it (issue #46). Someone
-   * stops, the person on another mic goes on, and the gate lets through enough of their words on this mic to keep the
-   * sentence going. Where the rest holds nothing that another mic did not hear better, and this mic heard it clearly
-   * more quietly than the sentence before it (by more than half of "Mic separation"), it is cut off before the model
-   * runs (CrosstalkGate.theirsFrom). A streaming model has heard it already.
+   * With several mics: the sentence without another person's speech before or after it. Someone stops, the person on
+   * another mic goes on, and the gate lets through enough of their words on this mic to keep the sentence going (issue
+   * #46); or this mic catches the end of another person's sentence, and its own person answers right then. Where that
+   * part holds nothing that another mic did not hear better, and this mic heard it clearly more quietly than the
+   * sentence itself (by more than half of "Mic separation"), it is cut off before the model runs
+   * (CrosstalkGate.ownPart). A streaming model has heard it already.
    */
   #withoutTheirs(mic: number, seg: Segment): Segment {
-    const cut = this.gate?.theirsFrom(mic, seg.start, seg.end, this.config.crosstalkDb * OTHER_SPEAKER) ?? null;
-    if (cut === null) return seg;
-    if (process.env.DEBUG) console.log(`[final #${seg.id} mic ${mic + 1}] ${cut.toFixed(1)}–${seg.end.toFixed(1)} s cut off, another mic heard this speech more clearly`);
-    return { ...seg, end: cut, samples: seg.samples.subarray(0, Math.round((cut - seg.start) * SAMPLE_RATE)) };
+    const { start, end } = this.gate?.ownPart(mic, seg.start, seg.end, this.config.crosstalkDb * OTHER_SPEAKER) ?? seg;
+    if (start === seg.start && end === seg.end) return seg;
+    if (process.env.DEBUG) console.log(`[final #${seg.id} mic ${mic + 1}] ${seg.start.toFixed(1)}–${seg.end.toFixed(1)} s cut to ${start.toFixed(1)}–${end.toFixed(1)} s, another mic heard the rest more clearly`);
+    const at = (t: number) => Math.round((t - seg.start) * SAMPLE_RATE);
+    return { ...seg, start, end, samples: seg.samples.subarray(at(start), at(end)) };
   }
 
   #feed(frames: Frame[] | null | undefined) {
@@ -729,6 +733,9 @@ export class Session {
    * waits until every sentence that started before it, on any mic, is published (or dropped). A short line on one mic
    * is otherwise finished, and written, before a longer one that started earlier on the other. `all` writes every
    * waiting line (Clear).
+   * A sentence that comes to nothing (a cough, or overheard) still counts as being said while its segmenter reports
+   * it, so whoever feeds the segmenters asks again afterwards: a line waiting for it was otherwise written only after
+   * the next sentence, and after Stop, or with the app closed, not at all.
    */
   #writeHeld(all = false) {
     if (!this.held.length) return;
