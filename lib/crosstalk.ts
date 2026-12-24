@@ -1,4 +1,5 @@
 import { FRAME } from './vad.ts';
+import { BANDS, REACH, bandPowers, standsOut } from './voices.ts';
 import { SAMPLE_RATE } from './wav.ts';
 import type { Frame, NoiseFloor as Floor } from '../types/audio.ts';
 
@@ -12,10 +13,18 @@ const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, f
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
 const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech theirsFrom() cuts off, and of one's own it keeps
 const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
+const FEW = 12; // frames of speech (~0.4 s): fewer say nothing about whose voice they are (ownVoice)
+const STANDS_OUT = 0.9; // how far a mic's speech must stand out to be its own person's, as a share of how much its level swings,
+const AND_IN_SHORT = 6; // plus this divided by the frames of speech: a word or two can stand out by chance (ownVoice)
+const OUTSTANDING = 0.9; // ownVoice() asks how far a sentence's most outstanding frames stand out: the one 90 % are below
+const THEIRS_DB = 3; // a moment that stands out no more than this from what the other mics heard may be another person's (theirsFrom)
+const OURS_DB = 4; // and one that stands out more than this is this mic's own person's
+const OURS_WEIGHT = 4; // one moment of the mic's own person outweighs this many of another's: two people at once share most moments
 const LOWS = 3; // a mic's quietest frames kept (NoiseFloor.lowest is the loudest of them): one odd frame is no evidence
 
 const db = (level: number) => 20 * Math.log10(Math.max(level, 1e-9));
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
+const mean = (xs: number[]) => xs.reduce((sum, x) => sum + x, 0) / xs.length;
 const frames0 = (count: number) => Array.from({ length: count }, () => ({ speech: 0, kept: 0 }));
 
 /** A moment waiting for look-ahead: one frame per mic, the detector's verdicts and each mic's clarity. */
@@ -103,6 +112,7 @@ export class CrosstalkGate {
   marginDb: number;
   floors: Floor[];
   history: Float32Array[];
+  power: Float32Array[][];
   heard: Uint8Array[];
   kept: Uint8Array[];
   latest: number;
@@ -115,7 +125,8 @@ export class CrosstalkGate {
   constructor(count: number, marginDb: number, floors: Floor[] = []) {
     this.marginDb = marginDb;
     this.floors = Array.from({ length: count }, (_, mic) => floors[mic] ?? new NoiseFloor());
-    this.history = Array.from({ length: count }, () => new Float32Array(HISTORY).fill(NaN));
+    this.history = Array.from({ length: count }, () => new Float32Array(HISTORY).fill(NaN)); // clarity
+    this.power = Array.from({ length: BANDS }, () => Array.from({ length: count }, () => new Float32Array(HISTORY))); // by band, for ownVoice()
     this.heard = Array.from({ length: count }, () => new Uint8Array(HISTORY)); // the detector's verdict, before the gate
     this.kept = Array.from({ length: count }, () => new Uint8Array(HISTORY)); // and the gate's: the mic's own speech
     this.latest = -1; // index of the newest frame in history
@@ -137,6 +148,7 @@ export class CrosstalkGate {
       if (!settling) this.floors[mic].hear(f.level);
       const value = db(f.level) - this.floorDb(mic);
       this.history[mic][f.index % HISTORY] = value;
+      bandPowers(f.samples).forEach((power, band) => (this.power[band][mic][f.index % HISTORY] = power));
       this.heard[mic][f.index % HISTORY] = f.loud ? 1 : 0;
       return value;
     });
@@ -164,10 +176,15 @@ export class CrosstalkGate {
     return known.length ? Math.min(median(known), floor.lowest) : floor.db;
   }
 
-  /** Decide the frames still waiting for look-ahead (Stop pressed). */
+  /**
+   * Decide the frames still waiting for look-ahead (Stop pressed). The newest frames may be the start of speech that
+   * nobody will notice any more, so they are no noise (as in #learn): Start pressed while people talk and Stop 0.1 s
+   * later left their speech as the mics' noise, and the next recording took all they said for noise until a pause.
+   */
   drain(): Frame[][] {
     const out: Frame[][] = [];
     while (this.ahead.length) out.push(this.#decide());
+    for (const floor of this.floors) floor.forget(this.latest - HOLD);
     return out;
   }
 
@@ -202,29 +219,61 @@ export class CrosstalkGate {
   }
 
   /**
+   * How far the speech this mic heard between two session times stands out from what the other mics heard (voices.ts):
+   * its most outstanding frames, in each band against how much the mic's level swings there, averaged over the bands,
+   * and divided by what it takes. Above 1 somebody was talking into this mic whom the others hardly heard, however
+   * loud another person was at the same time; what a mic only overhears stays below that, and so does a person whom
+   * two mics hear equally well. NaN when there is too little speech to say. deficit() cannot tell the two apart: with
+   * two people talking at once, the louder one's mic hears nearly every moment more clearly than the softer one's,
+   * whose whole sentence then counted as overheard (ROOM-22).
+   */
+  ownVoice(mic: number, start: number, end: number) {
+    const { frames, swing } = this.#standsOut(mic, start, end);
+    if (!frames.length) return NaN;
+    const most = (band: number) => frames.map(({ over }) => over[band]).sort((a, b) => a - b)[Math.floor(OUTSTANDING * (frames.length - 1))];
+    return mean(swing.map((deviation, band) => most(band) / Math.max(1, deviation))) / (STANDS_OUT + AND_IN_SHORT / frames.length);
+  }
+
+  /** standsOut() at every frame between two session times in which this mic's detector heard speech; no frames if there are too few. */
+  #standsOut(mic: number, start: number, end: number) {
+    const from = Math.max(Math.floor(start / FRAME_SEC), this.latest - HISTORY + 1 + REACH, REACH);
+    const to = Math.min(Math.ceil(end / FRAME_SEC), this.latest + 1 - REACH);
+    const heard: number[] = [];
+    for (let i = from; i < to; i++) if (this.heard[mic][i % HISTORY]) heard.push(i);
+    if (heard.length < FEW) return { frames: [], swing: [] };
+    const first = from - REACH;
+    const power = this.power.map((mics) => mics.map((ring) => Float64Array.from({ length: to + REACH - first }, (_, i) => ring[(first + i) % HISTORY])));
+    const { over, swing } = standsOut(power, mic, heard.map((i) => i - first));
+    return { frames: over.map((over, k) => ({ index: heard[k], over })), swing };
+  }
+
+  /**
    * Where another person's speech that went on after this mic's sentence begins, in session seconds, or null if it
    * does not (issue #46). When someone stops and the person on another mic goes on talking, some of that person's
    * sounds reach this mic nearly as clearly as their own, the gate lets them through, and the sentence goes on with
-   * them for as long as the pauses are short. From the returned moment to `end`, another mic heard this mic's speech
-   * more than limitDb more clearly (as deficit() measures each moment) at GLUED frames more than it did not, and this
-   * mic heard it more than limitDb more quietly than its own speech before: the person on this mic stopped. Before it,
-   * this mic heard at least GLUED frames of speech nearly as clearly as the other mic. Someone who goes on softly while
-   * another person talks louder keeps their level, and their words.
+   * them for as long as the pauses are short. From the returned moment to `end`, another mic heard the speech more
+   * clearly and what this mic heard does not stand out from it (THEIRS_DB), but for a few moments, by GLUED frames at
+   * least; and this mic heard it more than limitDb more quietly than its own person's speech before (OURS_DB), of which
+   * there are at least GLUED frames. Someone who goes on softly while another person talks louder stands out, or keeps
+   * their level, and so keeps their words.
    */
   theirsFrom(mic: number, start: number, end: number, limitDb: number): number | null {
-    const gaps = this.#gaps(mic, start, end);
+    const gaps = new Map(this.#gaps(mic, start, end).map((gap) => [gap.index, gap]));
+    const frames = this.#standsOut(mic, start, end).frames.flatMap(({ index, over }) => {
+      const gap = gaps.get(index);
+      return gap ? [{ ...gap, over: mean(over) }] : [];
+    });
     let score = 0;
     let best = 0;
     let at = -1;
-    for (let k = gaps.length - 1; k >= 0; k--) {
-      score += gaps[k].gap > limitDb ? 1 : -1;
+    for (let k = frames.length - 1; k >= 0; k--) {
+      score += frames[k].over <= THEIRS_DB && frames[k].gap > 0 ? 1 : -OURS_WEIGHT;
       if (score > best) [best, at] = [score, k];
     }
-    const before = gaps.slice(0, at).filter(({ gap }) => gap <= limitDb);
+    const before = frames.slice(0, Math.max(0, at)).filter(({ over }) => over > OURS_DB);
     if (best < GLUED || before.length < GLUED) return null;
-    const after = gaps.slice(at).map(({ own }) => own);
-    if (median(before.map(({ own }) => own)) - median(after) <= limitDb) return null;
-    return gaps[at].index * FRAME_SEC;
+    if (median(before.map(({ own }) => own)) - median(frames.slice(at).map(({ own }) => own)) <= limitDb) return null;
+    return frames[at].index * FRAME_SEC;
   }
 
   /**
