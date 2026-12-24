@@ -7,6 +7,8 @@ name: Nightly
 on:
   schedule:
     - cron: '17 1 * * *' # 1:17 UTC: at full hours GitHub is busy
+  push: # temporary: tried once before it is on main
+    paths: ['.github/workflows/nightly.yml']
   workflow_dispatch:
     inputs:
       minutes:
