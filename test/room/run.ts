@@ -80,7 +80,7 @@ async function venue<Card extends Sound = SoundCard>(name: string, seats: number
     await everyRoom();
     await hold({ app, card: card as Card, dir });
     // Chromium's own words for what these rooms do on purpose: a speaker is switched off, the app's server quits.
-    const errors = app.errors.filter((e) => !(name === 'speaker' && e.startsWith('The AudioContext encountered an error from the audio device')) && !(name === 'windows' && e.includes('ERR_CONNECTION_REFUSED')));
+    const errors = app.errors.filter((e) => !(name === 'speaker' && e.startsWith('The AudioContext encountered an error from the audio device')) && !(['windows', 'closing'].includes(name) && e.includes('ERR_CONNECTION_REFUSED')));
     if (errors.length) faults.push(`${name}: ${errors.join(' | ')}`);
   } catch (err: any) {
     if (!app) open++; // the others need not wait for it

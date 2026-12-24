@@ -17,6 +17,7 @@ import type { Browser, Page } from 'playwright-core';
 import { wordErrorRate } from '../lib/wer.ts';
 import { ROOT, concat, scratch, silence, sleep, suite } from './helpers.ts';
 import { fixtureClips } from './meeting.ts';
+import { OVERHEAR } from './room/app.ts';
 import { Cables, STEADY_CLOCK, micNames } from './room/cables.ts';
 
 const t = suite('installed');
@@ -148,10 +149,9 @@ class Installed {
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEBUGGING}`);
     const page = browser.contexts()[0]?.pages().find((p) => p.url().startsWith('http://127.0.0.1')) as Page;
     try {
-      if (MAC) {
-        await page.addInitScript(STEADY_CLOCK);
-        await page.reload();
-      }
+      await page.addInitScript(OVERHEAR);
+      if (MAC) await page.addInitScript(STEADY_CLOCK);
+      await page.reload(); // now with them
       await page.waitForFunction(`document.getElementById('status')?.dataset.state === 'ready'`, null, { timeout: 120000 });
     } catch (err) {
       await page.screenshot({ path: path.join(OUT, 'not-ready.png') }).catch(() => {});
@@ -181,14 +181,9 @@ class Installed {
     if (!(await until(this.recording, 15000))) throw new Error(`Start did not start: ${await this.warning()}`);
   }
 
-  /** Until nothing more is being written: no unfinished line, and none new for 3 s. */
+  /** Until every sentence heard has its text: the model the app carries takes up to 7 s for one on GitHub's computers. */
   async quiet() {
-    let last = '';
-    for (let calm = 0, t0 = Date.now(); calm < 3000 && Date.now() - t0 < 60000; await sleep(250)) {
-      const text = JSON.stringify([await this.page.locator('#transcript .partial').count(), await this.lines()]);
-      calm = text === last && text.startsWith('[0,') ? calm + 250 : 0;
-      last = text;
-    }
+    for (let calm = 0, t0 = Date.now(); calm < 1500 && Date.now() - t0 < 60000; await sleep(100)) calm = (await this.page.evaluate<number>('__room.unfinished.size')) ? 0 : calm + 100;
   }
 
   /** What the page and the server keep between two launches. */

@@ -31,7 +31,7 @@ export const ROOT_ARGS = process.platform === 'linux' && process.getuid?.() === 
  * Runs in the page before its own code: what goes over its connection to the server. The 100 ms chunks of sound it sent
  * are the session's clock. (Playwright reports the same messages, but up to a second late while the computer is busy.)
  */
-const OVERHEAR = `{
+export const OVERHEAR = `{
   const room = window.__room = { chunks: 0, finals: [], unfinished: new Set() };
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
