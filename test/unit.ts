@@ -2479,18 +2479,27 @@ t.check('UNIT-CLOUD-06', 'closed mid-sentence (Ctrl+C, the window closed): the s
     }
     return out;
   };
-  const [first, second] = [syllables(), syllables()];
-  const late = (x: Float64Array) => x.map((_, i) => 0.1 * (x[i - 5] ?? 0));
+  const draws = Array.from({ length: 10 }, () => [syllables(), syllables()]); // in one of ten, two people happen to have much the same rhythm
+  const [first, second] = draws[0];
+  const late = (x: Float64Array, by = 5) => x.map((_, i) => 0.1 * (x[i - by] ?? 0));
   const sum = (...xs: Float64Array[]) => Float64Array.from({ length: frames }, (_, i) => xs.reduce((s, x) => s + x[i], 1e-6));
   const at = Array.from({ length: 200 }, (_, i) => i + REACH);
   const most = (mics: Float64Array[], mic: number) => { // the frame 90 % are below, as CrosstalkGate.ownVoice() has it
     const over = standsOut([mics], mic, at).over.map(([x]) => x).sort((a, b) => a - b);
     return over[Math.floor(0.9 * (over.length - 1))];
   };
-  const both = [sum(first, late(second)), sum(second, late(first)), sum(late(first), late(second))];
-  const got = { one: most([sum(first), sum(late(first)), sum(late(first))], 1), people: [most(both, 0), most(both, 1)], between: most(both, 2) };
+  const got = { one: 0, people: [] as number[], between: 0 }; // the most any of the draws gives, but for the people: each
+  for (const [a, b] of draws) {
+    const both = [sum(a, late(b)), sum(b, late(a)), sum(late(a), late(b))];
+    got.one = Math.max(got.one, most([sum(a), sum(late(a)), sum(late(a))], 1));
+    got.people.push(most(both, 0), most(both, 1));
+    got.between = Math.max(got.between, most(both, 2));
+  }
+  got.people.sort((a, b) => a - b);
+  const typical = got.people[got.people.length / 2 - 1];
   t.check('UNIT-VOICE-02', 'how far a mic stands out from the others: a mic that hears another\'s person, quieter and later, or two others\' people at once, by hardly anything; each of two people talking at once, on their own mic, by far more',
-    got.one < 1 && got.between < 2 && got.people.every((x) => x > 4), `overhears one person ${got.one.toFixed(1)} dB, two ${got.between.toFixed(1)} dB; the two people on their own mics ${got.people.map((x) => x.toFixed(1)).join(', ')} dB`);
+    got.one < 1 && got.between < 2 && got.people[0] > 2 && typical > 4,
+    `ten times: overhears one person at most ${got.one.toFixed(1)} dB, two at most ${got.between.toFixed(1)} dB; the two people on their own mics ${got.people[0].toFixed(1)} dB at least, half of them over ${typical.toFixed(1)} dB`);
   // An overhearing mic whose noise filter cuts it off for 0.1 s now and then, and a mic without signal beside it.
   const silent = new Float64Array(frames);
   const cut = sum(late(first)).map((p, i) => (i % 25 < 3 ? 1e-9 : p));
@@ -2498,6 +2507,15 @@ t.check('UNIT-CLOUD-06', 'closed mid-sentence (Ctrl+C, the window closed): the s
   const alone = most([sum(first), silent], 0);
   t.check('UNIT-VOICE-03', 'a silent mic (muted, or not connected) changes nothing in how far another stands out; with no other mic to be heard, a person\'s own does',
     withSilent.every((x) => x < 2 && x === withSilent[0]) && alone > 4, `${withSilent.map((x) => `${x.toFixed(1)} dB`).join(', ')} beside none, one and two silent mics; alone ${alone.toFixed(1)} dB`);
+  // How much later the second mic delivers what it hears: 0.26 s to 0.35 s, and the same for the first mic.
+  const lags = [8, 9, 11].map((by) => ({
+    ms: by * 32,
+    overhears: [most([sum(first), sum(late(first, by))], 1), most([sum(late(first, by)), sum(first)], 0)],
+    people: [most([sum(first, late(second, by)), sum(second, late(first, by))], 0), most([sum(first, late(second, by)), sum(second, late(first, by))], 1)],
+  }));
+  t.check('UNIT-VOICE-04', 'a mic that delivers its audio 0.26 to 0.35 s after another, or before it: what it only overhears still stands out by hardly anything, and its own person by far more',
+    lags.every(({ overhears, people }) => overhears.every((x) => x < 1) && people.every((x) => x > 4)),
+    lags.map(({ ms, overhears, people }) => `${ms} ms: overhears ${overhears.map((x) => x.toFixed(1)).join(', ')} dB, own ${people.map((x) => x.toFixed(1)).join(', ')} dB`).join('; '));
 }
 
 // ---------- crosstalk gate and two-mic session (need Silero) ----------

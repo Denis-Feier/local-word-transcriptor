@@ -14,7 +14,7 @@ const BANDS_HZ = [[100, 700], [700, 2000], [2000, 7000]];
 export const BANDS = BANDS_HZ.length;
 
 const SMOOTH = 1; // frames either side a level is averaged over: two mics never cut a syllable at the same place
-const LAG = 7; // frames (~0.22 s): the most one mic may be later than another
+const LAG = 12; // frames (~0.38 s): the most one mic may be later than another (measured: 0.26 s, on Windows with noise suppression on)
 export const REACH = SMOOTH + LAG; // frames needed before the first and after the last one looked at
 const ECHO = 0.25; // how much of a sound's echo is left a frame later (-6 dB in 32 ms: gone in 0.3 s, as in a furnished room)
 const TURNS = 60; // of the fit below; more change nothing
