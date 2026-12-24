@@ -300,6 +300,7 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   ['ui', 'standard', () => run('ui', electron, ['test/ui/run.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'screenshots') } })],
   ['robot', 'standard', () => run('robot', electron, ['test/ui/robot.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'robot') } })],
   ['a11y', 'standard', () => run('a11y', electron, ['test/ui/a11y.ts'], { minutes: 5, env: { NODE_BIN: node } })],
+  ['pictures', 'standard', () => run('pictures', electron, ['test/ui/pictures.ts'], { minutes: 8, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'pictures'), FONTCONFIG_FILE: path.join(ROOT, 'test', 'ui', 'fonts.conf') } })],
   ['private', 'standard', () => run('private', node, ['test/private.ts'], { minutes: 5 })],
   ['room', 'standard', () => run('room', node, ['test/room/run.ts'], { minutes: 12, env: { ROOM_OUT: path.join(OUT, 'room') } })],
   ['robot-new', 'full', () => run('robot-new', electron, ['test/ui/robot.ts'], { minutes: 20, env: { NODE_BIN: node, ROBOT_SEEDS: 'new', UI_OUT: path.join(OUT, 'robot-new') } })],

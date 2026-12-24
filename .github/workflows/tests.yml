@@ -40,8 +40,8 @@ jobs:
           - name: Page
             suites: ui
             models: parakeet-ro-110m
-          - name: Robot user, accessibility, privacy
-            suites: robot,a11y,private
+          - name: Robot user, pictures, accessibility, privacy
+            suites: robot,pictures,a11y,private
             models: parakeet-ro-110m
           - name: Virtual meeting room
             suites: room
