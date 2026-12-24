@@ -42,7 +42,6 @@ const FILES = path.join(APP, ...(MAC ? ['Contents', 'Resources'] : ['resources']
 const DATA = MAC ? path.join(HOME, 'Library', 'Application Support', NAME) : path.join(process.env.APPDATA as string, NAME);
 const TRANSCRIPTS = path.join(HOME, 'Documents', NAME);
 const DEBUGGING = 9333;
-const MIC = 'Ana USB mic';
 
 const run = async (file: string, args: string[], options: object = {}) => (await promisify(execFile)(file, args, { maxBuffer: 1 << 26, ...options })).stdout.toString().trim();
 const powershell = (script: string) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`]);
@@ -229,7 +228,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const [LONG, MIDDLE, SHORT] = fixtureClips();
 const cables = await Cables.start(scratch('cables'));
-const [mic] = micNames([MIC]) as [string];
+const [mic] = micNames(['Ana USB mic']) as [string];
 /** Somebody says these sentences, half a second apart. */
 const speech = (...clips: { samples: Float32Array }[]) => cables.play(cables.mix([concat(silence(0.5), ...clips.flatMap((c) => [c.samples, silence(1)]))]));
 const wrong = (said: { text: string }[], lines: string[]) => wordErrorRate(said.map((c) => c.text).join(' '), lines.join(' '));
@@ -237,7 +236,7 @@ const percent = (x: number) => `${Math.round(x * 100)} %`;
 
 let app: Installed | null = null;
 try {
-  await cables.plugMic(MIC, 1);
+  await cables.plugMic(mic, 1);
   await cables.hum([-58]);
   await allowMicrophone(true);
 
