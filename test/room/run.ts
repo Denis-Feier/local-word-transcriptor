@@ -115,7 +115,7 @@ const seconds = (x: number) => Math.round(x * SR);
  */
 async function talk(v: Venue, said: Said[], { mics = 2, seats: at = [0, 1, 2, 3], bleedDb = null as number | null, again = process.platform === 'darwin' } = {}) {
   const { app, card } = v;
-  const lost = await app.missing();
+  const [lost, silent] = [await app.missing(), await app.silent()];
   const m = meetingFrom(said.map(([person, start, clip]) => ({ person, start, clip })), { mics, bleedDb });
   const mix = card.mix(Room.render(m, { hush: true }));
   const mark = await app.mark();
@@ -123,17 +123,19 @@ async function talk(v: Venue, said: Said[], { mics = 2, seats: at = [0, 1, 2, 3]
   await app.quiet();
   const missing = await app.missing();
   if (missing > 1) console.log(`  ${missing.toFixed(1)} s of sound missing by now`);
+  // What never reached the page: the time when nothing came at all, and the most any one mic lost while the others went on.
+  const gone = missing - lost + Math.max(...(await app.silent()).map((s, mic) => s - silent[mic]));
   const lines = (await app.since(mark)).map((l) => ({ ...l, mic: at[l.mic], start: l.start - mark.at, end: l.end - mark.at }));
   const placed = seats(m, lines);
   const words = judge(truth(m), lines).all;
   const ok = placed.ok && words.solo.caught === words.solo.n;
   // GitHub's virtual Mac stands still for a second now and then, and what was said meanwhile never reaches the page
   // (2026-12-24: 1.1 s gone during ROOM-05). Words nobody heard say nothing about the app, so they are said once more.
-  if (!ok && again && missing - lost > 0.5) {
-    console.log(`  ${(missing - lost).toFixed(1)} s of this talk never reached the page: said once more (it gave ${placed.detail}; ${words.solo.caught} of ${words.solo.n} heard)`);
+  if (!ok && again && gone > 0.5) {
+    console.log(`  ${gone.toFixed(1)} s of this talk never reached the page: said once more (it gave ${placed.detail}; ${words.solo.caught} of ${words.solo.n} heard)`);
     return talk(v, said, { mics, seats: at, bleedDb, again: false });
   }
-  return { m, lines, placed, words, ok, wer: wer(said, lines), detail: `${placed.detail}; ${words.solo.caught} of ${words.solo.n} sentences heard, ${(missing - lost).toFixed(1)} s of sound missing` };
+  return { m, lines, placed, words, ok, wer: wer(said, lines), detail: `${placed.detail}; ${words.solo.caught} of ${words.solo.n} sentences heard, ${gone.toFixed(1)} s of sound missing` };
 }
 
 /** The word error rate of everything said, each mic's words against its person's. */
