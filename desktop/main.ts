@@ -14,7 +14,9 @@ const TEST = process.env.LT_TEST === '1'; // automated checks: no microphone pro
 // for one at every start (http://wpad/, "Automatically detect settings"): SMOKE-04. The server's own downloads are Node's.
 app.commandLine.appendSwitch('no-proxy-server');
 
-if (!app.requestSingleInstanceLock()) app.quit(); // a second launch just focuses the first window
+// A second launch just focuses the first window. exit(), not quit(): before the app is ready quit() only asks, so the
+// second one went on, started a server of its own and ended in an error box, "Live Transcriber stopped" (ROOM-18).
+if (!app.requestSingleInstanceLock()) app.exit();
 
 // Packaged: downloaded models, settings and API keys (.env.local) in the app's data folder, transcripts in Documents
 // where people find them; the default model ships inside the app. From source: the repository's folders, shared with
@@ -210,7 +212,7 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        { label: 'Open transcripts folder', click: () => openFolder(paths.transcripts) },
+        { label: 'Open transcripts folder', click: () => openFolder(process.env.TRANSCRIPTS_DIR ?? paths.transcripts) },
         { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
       ],

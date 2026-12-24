@@ -1,0 +1,186 @@
+// The desktop app as a person has it: its real windows on the screen, pressed with a real mouse (Playwright clicks where
+// a button is, and fails when something covers it), its real microphones and its own server and model.
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { _electron } from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
+import { ROOT, sleep } from '../helpers.ts';
+
+/** One finished line of the transcript, as the server sent it (times in the session's seconds) and the page shows it. */
+export interface HeardLine {
+  mic: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** A line as it is on the screen. mic: 1–4, or null when lines have no labels (one mic). */
+export interface ShownLine {
+  mic: number | null;
+  text: string;
+  overlap: boolean;
+  partial: boolean;
+}
+
+export const ELECTRON = createRequire(import.meta.url)('electron') as unknown as string; // in Node this is the path to the Electron binary
+export const ROOT_ARGS = process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []; // Chromium refuses its sandbox to root
+
+/**
+ * Runs in the page before its own code: what goes over its connection to the server. The 100 ms chunks of sound it sent
+ * are the session's clock. (Playwright reports the same messages, but up to a second late while the computer is busy.)
+ */
+const OVERHEAR = `{
+  const room = window.__room = { chunks: 0, finals: [], unfinished: new Set() };
+  window.WebSocket = class extends WebSocket {
+    constructor(...args) {
+      super(...args);
+      room.chunks = 0;
+      room.unfinished.clear();
+      this.addEventListener('message', ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.type === 'vad' && msg.speaking) room.unfinished.add(msg.id);
+        if (msg.type !== 'final') return;
+        room.unfinished.delete(msg.id);
+        if (msg.text) room.finals.push({ mic: msg.mic ?? 0, start: msg.start, end: msg.end, text: msg.text });
+      });
+    }
+    send(data) {
+      if (typeof data !== 'string') room.chunks++;
+      super.send(data);
+    }
+  };
+}`;
+
+export class DesktopApp {
+  readonly app: ElectronApplication;
+  readonly page: Page;
+  readonly dir: string;
+  readonly env: Record<string, string>;
+  readonly errors: string[] = []; // the page's own
+
+  /** dir holds everything the app keeps; opened again with the same one, it is the same person's app. */
+  static async open(dir: string, env: Record<string, string> = {}): Promise<DesktopApp> {
+    const all: Record<string, string | undefined> = {
+      ...process.env,
+      MODEL: 'parakeet-ro-110m',
+      DEBUG: '1',
+      SETTINGS_FILE: path.join(dir, 'settings.json'),
+      PROFILES_FILE: path.join(dir, 'profiles.json'),
+      TRANSCRIPTS_DIR: path.join(dir, 'transcripts'),
+      CALIBRATION_DIR: path.join(dir, 'calibration'),
+      ENV_FILE: '/dev/null',
+      ...env,
+    };
+    for (const name of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELEVENLABS_API_KEY', 'LT_TEST']) delete all[name];
+    const app = await _electron.launch({
+      executablePath: ELECTRON,
+      // The virtual screen has no graphics chip: without the flag, Chromium imitates one on the processor.
+      args: [...ROOT_ARGS, ...(process.platform === 'linux' ? ['--disable-gpu'] : []), `--user-data-dir=${path.join(dir, 'data')}`, ROOT],
+      env: all as Record<string, string>,
+      cwd: ROOT,
+      timeout: 60000,
+    });
+    const page = await app.firstWindow({ timeout: 60000 });
+    const it = new DesktopApp(app, page, dir, all as Record<string, string>);
+    await page.addInitScript(OVERHEAR);
+    await page.reload(); // now with it
+    await page.waitForFunction(`document.getElementById('status').dataset.state === 'ready'`, null, { timeout: 90000 });
+    return it;
+  }
+
+  private constructor(app: ElectronApplication, page: Page, dir: string, env: Record<string, string>) {
+    this.app = app;
+    this.page = page;
+    this.dir = dir;
+    this.env = env;
+    page.on('pageerror', (err) => this.errors.push(String(err)));
+    page.on('console', (message) => message.type() === 'error' && this.errors.push(message.text()));
+  }
+
+  /** Where the session is now: its clock, and how many lines there are. What came after is since(mark). */
+  mark = () => this.page.evaluate<{ at: number, lines: number }>(`({ at: __room.chunks / 10, lines: __room.finals.length })`);
+  since = (mark: { lines: number }) => this.page.evaluate<HeardLine[]>(`__room.finals.slice(${mark.lines})`);
+
+  /** Wait until every sentence begun is written, and none has begun for a moment. */
+  async quiet(ms = 1200) {
+    const t0 = Date.now();
+    for (let calm = 0; calm < ms && Date.now() - t0 < 30000; await sleep(100)) calm = (await this.page.evaluate<number>('__room.unfinished.size')) ? 0 : calm + 100;
+  }
+
+  shown = () => this.page.evaluate<ShownLine[]>(`[...document.querySelectorAll('#transcript .line')].map((el) => ({
+    mic: el.dataset.mic ? Number(el.dataset.mic) : null,
+    text: el.querySelector('.text').textContent,
+    overlap: el.classList.contains('overlap'),
+    partial: el.classList.contains('partial'),
+  }))`);
+
+  /** Choose a device by name in the n-th mic menu (1: Mic 1; the one after the last mic adds one), or 'None'. */
+  async pickMic(n: number, name: string) {
+    await this.pick(this.page.locator('#mics select').nth(n - 1), name);
+  }
+
+  async pickSpeaker(name: string) {
+    await this.pick(this.page.locator('#speaker'), name);
+  }
+
+  private async pick(menu: ReturnType<Page['locator']>, name: string) {
+    const option = menu.locator('option', { hasText: name });
+    await option.last().waitFor({ state: 'attached', timeout: 5000 });
+    await menu.selectOption((await option.last().getAttribute('value')) as string);
+  }
+
+  recording = async () => (await this.page.locator('#toggleText').textContent()) === 'Stop';
+
+  /** Press Start and wait until the mics are open and heard. */
+  async start() {
+    await this.page.locator('#toggle').click();
+    await this.page.waitForFunction(`document.getElementById('toggleText').textContent === 'Stop'`, null, { timeout: 10000 });
+    for (const { at } = await this.mark(); (await this.mark()).at < at + 0.5;) await sleep(50);
+  }
+
+  /** Press Stop and wait for the last words. */
+  async stop() {
+    await this.page.locator('#toggle').click();
+    await this.quiet();
+  }
+
+  /** The n-th mic's Mute or Unmute. */
+  async mute(n: number) {
+    await this.page.locator('#levels .mute').nth(n - 1).click();
+  }
+
+  /** How far each mic's meter is out, 0–100. */
+  meters = () => this.page.evaluate<number[]>(`[...document.querySelectorAll('#levels .meter-fill')].map((el) => parseFloat(el.style.width) || 0)`);
+
+  /** The state beside each mic's meter: listening, speech, muted, not connected, no sound. */
+  states = async () => (await this.page.locator('#levels .speaking').allTextContents()).map((state) => state.trim());
+  warning = async () => ((await this.page.locator('#error').isVisible()) ? this.page.locator('#error').innerText() : '');
+
+  /**
+   * Chromium asks the system which devices there are. On a real computer the system announces a device that comes or
+   * goes; PulseAudio's software devices are announced by nobody (it is udev that does it), so the test asks instead.
+   */
+  async lookAtDevices() {
+    await this.page.evaluate(`navigator.mediaDevices.enumerateDevices().then(() => {})`);
+  }
+
+  /** The transcripts folder: every file and its text (.wav: its size). */
+  files() {
+    const folder = path.join(this.dir, 'transcripts');
+    return Object.fromEntries((fs.existsSync(folder) ? fs.readdirSync(folder) : []).sort().map((name) => [name, path.join(folder, name)]));
+  }
+
+  /** The newest transcript's lines, without their times: "Mic 2: …" or the text alone. */
+  written() {
+    const newest = Object.entries(this.files()).filter(([name]) => name.endsWith('.txt')).at(-1);
+    return newest ? fs.readFileSync(newest[1], 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] /, '')) : [];
+  }
+
+  /** What the app's server printed (DEBUG=1: each sentence, and what became of it). */
+  log = () => fs.readFileSync(path.join(this.dir, 'data', 'logs', 'server.log'), 'utf8').trim();
+
+  async close() {
+    await this.app.close();
+  }
+}

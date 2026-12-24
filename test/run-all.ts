@@ -5,7 +5,7 @@
 //   npm run test:full              full tier (~20 min): standard + new robot seeds + every engine + 10-minute conversation
 //   npm run test:stress            stress tier (~5 h, TESTING.md §14): long meetings and failures; --short ~1 h,
 //                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET), --allow-battery
-//   node test/run-all.ts --only ui            one suite, or several with commas (--only robot,a11y): static, unit, protocol, smoke, scenarios, ui, robot, a11y, private, robot-new, engines, long
+//   node test/run-all.ts --only ui            one suite, or several with commas (--only robot,a11y): static, unit, protocol, smoke, scenarios, ui, robot, a11y, private, room, robot-new, engines, long
 //   node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   also real voices (stay local)
 import { spawn, execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -212,7 +212,7 @@ function staticChecks() {
   // The plan and the tests must agree: every test id in the code is described in TESTING.md, and every
   // automated id in TESTING.md exists in the code.
   const plan = fs.readFileSync(path.join(ROOT, 'TESTING.md'), 'utf8');
-  const ID = /\b(?:STATIC|UNIT|PROT|SMOKE|SCN|KNOWN|UI|STRESS)-[A-Z0-9]+(?:-[0-9]+)?\b/g;
+  const ID = /\b(?:STATIC|UNIT|PROT|SMOKE|SCN|KNOWN|UI|ROOM|STRESS)-[A-Z0-9]+(?:-[0-9]+)?\b/g;
   const inCode = new Set(files.filter((f) => f.startsWith('test')).flatMap((f) => fs.readFileSync(path.join(ROOT, f), 'utf8').match(ID) ?? []));
   for (const c of cases) inCode.add(c.id);
   const planRows = plan.split('\n').filter((l) => /^\| `?[A-Z]+-[A-Z0-9-]+`? \|/.test(l));
@@ -301,6 +301,7 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   ['robot', 'standard', () => run('robot', electron, ['test/ui/robot.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'robot') } })],
   ['a11y', 'standard', () => run('a11y', electron, ['test/ui/a11y.ts'], { minutes: 5, env: { NODE_BIN: node } })],
   ['private', 'standard', () => run('private', node, ['test/private.ts'], { minutes: 5 })],
+  ['room', 'standard', () => run('room', node, ['test/room/run.ts'], { minutes: 12, env: { ROOM_OUT: path.join(OUT, 'room') } })],
   ['robot-new', 'full', () => run('robot-new', electron, ['test/ui/robot.ts'], { minutes: 20, env: { NODE_BIN: node, ROBOT_SEEDS: 'new', UI_OUT: path.join(OUT, 'robot-new') } })],
   ['engines', 'full', async () => {
     const { MODELS, isInstalled, isAvailable } = await import('../lib/models.ts');

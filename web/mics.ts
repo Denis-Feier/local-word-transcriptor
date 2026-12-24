@@ -51,6 +51,17 @@ function openStream(deviceId: string, processing: MicProcessing) {
 }
 
 /**
+ * The rate a mic records at. With auto gain or noise suppression on, Chromium's getSettings() names the rate of that
+ * processing, always 48 kHz; the mic's own is then the lower end of the range its track is capable of, with 48 kHz at
+ * the upper end (ROOM-11). A browser whose range is a fixed one, not the mic's, does not have its setting at that end.
+ */
+function recordsAt(track: MediaStreamTrack): number | null {
+  const rate = track.getSettings().sampleRate ?? null;
+  const range = track.getCapabilities?.().sampleRate;
+  return range?.min && range.max === rate ? range.min : rate;
+}
+
+/**
  * Open the given mics (device ids; '' = system default) as slots { deviceId, stream, source, rate, error, muted }.
  * muted: per mic, whether it starts muted. A mic that can't be opened has no stream. Throws if none of them can be opened.
  */
@@ -87,7 +98,7 @@ export function feedMics(ctx: AudioContext, slots: MicSlot[], processing: MicPro
       slot.error = err;
       return;
     }
-    slot.rate = track.getSettings().sampleRate ?? null;
+    slot.rate = recordsAt(track);
     // Unplugged, switched off or out of Bluetooth range.
     track.addEventListener('ended', () => {
       drop(slot);
