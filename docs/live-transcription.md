@@ -53,8 +53,9 @@ the project.
 ### How it works now
 
 - **Gate before transcription** (`lib/crosstalk.ts`): for each moment of speech, compare each mic's clarity *above its
-  own noise floor*. Each mic's noise is the quietest fifth of its last 50 quiet frames. A mic ignores speech it hears
-  more than *Mic separation* (`CROSSTALK_DB`, default 8 dB) less clearly than another mic.
+  own noise floor*. Each mic's noise is the quietest fifth of its last 50 quiet frames; until it has 25, no louder than
+  its quietest moments, because a recording begun in mid-sentence takes its first words for noise. A mic ignores speech
+  it hears more than *Mic separation* (`CROSSTALK_DB`, default 8 dB) less clearly than another mic.
 - **Whose voice (`lib/voices.ts`, `CrosstalkGate.ownVoice()`):** each mic's power in three bands is compared with the
   best mix of what the other mics heard. A sentence that stands out from that has a voice of its own mic's person in it,
   however much louder someone else was at the same time.

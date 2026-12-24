@@ -11,6 +11,7 @@ const NO_SIGNAL = 1e-5; // -100 dBFS: digital silence from a mic that is not con
 const MIN_CLARITY = 10; // dB above a mic's noise; the detector stays on briefly after speech ends
 const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, for deficit() and louder()
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
+const ENOUGH_QUIET = 25; // of them (~0.8 s): a level learned from fewer may be speech the detector noticed late (NoiseFloor.level)
 const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech ownPart() cuts off, and of one's own it keeps
 const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
 const FEW = 12; // frames of speech (~0.4 s): fewer say nothing about whose voice they are (ownVoice)
@@ -49,6 +50,16 @@ class NoiseFloor {
   /** The mic's noise is no louder than this: the loudest of its LOWS quietest frames (Infinity until it has that many). */
   get lowest() {
     return this.lows.length === LOWS ? this.lows[LOWS - 1] : Infinity;
+  }
+
+  /**
+   * The noise level to count with. Learned from less than ENOUGH_QUIET frames it may be speech: when a recording starts
+   * in the middle of a sentence, the detector often needs longer than HOLD frames to notice it, and what is said until
+   * then is learned as noise (-15 dBFS, say). Nothing that person said was then clear enough to be kept, in the next
+   * recording either. The mic's quietest frames bring such a level down. Later they do not count: a room can get noisier.
+   */
+  get level() {
+    return this.levels.length < ENOUGH_QUIET ? Math.min(this.db, this.lowest) : this.db;
   }
 
   /**
@@ -171,9 +182,8 @@ export class CrosstalkGate {
    */
   floorDb(mic: number) {
     const floor = this.floors[mic];
-    if (floor.learned) return floor.db;
-    const known = this.floors.filter((f) => f.learned).map((f) => f.db);
-    return known.length ? Math.min(median(known), floor.lowest) : floor.db;
+    const known = this.floors.filter((f) => f.learned).map((f) => f.level);
+    return floor.learned || !known.length ? floor.level : Math.min(median(known), floor.lowest);
   }
 
   /**
@@ -192,7 +202,7 @@ export class CrosstalkGate {
   report() {
     const line = this.floors.map((floor, mic) => {
       const { speech, kept } = this.counts[mic];
-      return `mic ${mic + 1}: noise ${floor.learned ? `${floor.db.toFixed(0)} dB` : 'not measured yet'}, kept ${kept} of ${speech} speech frames`;
+      return `mic ${mic + 1}: noise ${floor.learned ? `${floor.level.toFixed(0)} dB` : 'not measured yet'}, kept ${kept} of ${speech} speech frames`;
     });
     this.counts = frames0(this.floors.length);
     return line.join(' · ');
