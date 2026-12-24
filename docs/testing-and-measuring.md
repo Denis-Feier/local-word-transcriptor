@@ -9,7 +9,7 @@ per-merge routine, §12 every run, §14 the stress plan) and `CLAUDE.md`.
 | Command | Time | What | When |
 |---|---|---|---|
 | `npm run test:quick` | ~1 min | static checks (incl. `STATIC-03`: the plan and the tests agree; `STATIC-06`: typecheck; `STATIC-07`: `public/` is a fresh emit of `web/`), unit tests | while working |
-| `npm test` | ~8 min | + protocol, smoke, two-mic scenarios, the page in Electron, the robot user (`UI-ROBOT-*`), accessibility, privacy (`SMOKE-04/05`) | before merging any feature branch; GitHub runs it on every pull request |
+| `npm test` | ~8 min | + protocol, smoke, two-mic scenarios, the page in Electron, the robot user (`UI-ROBOT-*`), accessibility, privacy (`SMOKE-04/05`), on Linux the virtual meeting room (`ROOM-*`) | before merging any feature branch; GitHub runs it on every pull request |
 | `npm run test:full` | ~20 min | + robot presses nobody has run yet, every installed speech engine, a 10-minute conversation | for audio, voice detection, crosstalk, session, engine or transcriber changes, and on main after every merge (result in §12) |
 | `npm run test:stress` | ~4.5–5 h | long meetings: a 4-hour meeting at 8×, 3 mics for 2 h, a 2-hour real-time soak through the page, disconnects, crashes, full disk, capacity of every model | before a release; a FAIL blocks it unless the user accepts it |
 | `npm run benchmark:suite` | ~1 h | accuracy, speed, live-text steadiness, noise, silence for every model | when models change; shareable from any computer |

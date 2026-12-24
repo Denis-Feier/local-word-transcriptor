@@ -20,6 +20,7 @@
     "test:robot": "node test/run-all.ts --only robot",
     "test:a11y": "node test/run-all.ts --only a11y",
     "test:private": "node test/run-all.ts --only private",
+    "test:room": "node test/run-all.ts --only room",
     "test:stress": "node test/run-all.ts stress",
     "test:wav": "node test/stream-wav.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json",
@@ -51,6 +52,7 @@
     "axe-core": "4.14.1",
     "electron": "45.1.0",
     "electron-builder": "26.18.0",
+    "playwright-core": "^1.66.1",
     "typescript": "7.0.2"
   },
   "author": "Live Transcriber",

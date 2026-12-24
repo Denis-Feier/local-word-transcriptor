@@ -115,7 +115,10 @@ md.getUserMedia = async ({ audio }) => {
   }
   const [track] = dest.stream.getAudioTracks();
   const settings = track.getSettings.bind(track);
-  track.getSettings = () => ({ ...settings(), sampleRate: f.rates[id] ?? 48000 });
+  // As Chromium has them for a mic with auto gain on: the setting is its processing's rate, the mic's own is only in the
+  // capabilities, as the lower end of their range (measured with ROOM-11's 8 kHz devices, 2026-12-24).
+  track.getSettings = () => ({ ...settings(), sampleRate: 48000 });
+  track.getCapabilities = () => ({ sampleRate: { min: f.rates[id] ?? 48000, max: 48000 } });
   // The mic's audio context ends with its track: the page stops the track when it closes the capture, the test when
   // it unplugs the device. Left running, every opening of every mic held one of the 50 audio output streams Chromium
   // gives a process, for as long as the page lived; past that a new context gets none, reports "The AudioContext

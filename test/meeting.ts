@@ -455,10 +455,13 @@ export class Room {
   nextTransient: number;
   activeTransients: any[];
   noise: (() => number)[];
+  hush: boolean;
   tail: number;
 
-  constructor(m: any, { seed = 7 }: { seed?: number } = {}) {
+  /** hush: without the mics' own noise, for a room that has it all the time (test/room/). */
+  constructor(m: any, { seed = 7, hush = false }: { seed?: number, hush?: boolean } = {}) {
     this.m = m;
+    this.hush = hush;
     this.next = 0;
     this.active = [];
     this.nextTransient = 0;
@@ -487,7 +490,7 @@ export class Room {
     for (let mic = 0; mic < count; mic++) {
       const o = out.subarray(mic * CHUNK, (mic + 1) * CHUNK);
       const { lag, gainDb, noiseDb } = MICS[mic];
-      const amp = 10 ** ((noiseDb + m.noiseAt(t)) / 20) * Math.sqrt(3);
+      const amp = this.hush ? 0 : 10 ** ((noiseDb + m.noiseAt(t)) / 20) * Math.sqrt(3);
       const noise = this.noise[mic];
       for (let k = 0; k < CHUNK; k++) o[k] = noise() * amp;
       if (m.dropped(mic, t)) {
@@ -519,7 +522,7 @@ export class Room {
   }
 
   /** The whole meeting as one Float32Array per mic (for WAV files: the fake mics, replays). */
-  static render(m: any, opts?: { seed?: number }) {
+  static render(m: any, opts?: { seed?: number, hush?: boolean }) {
     const r = new Room(m, opts);
     const out = Array.from({ length: m.mics }, () => new Float32Array(m.chunks * CHUNK));
     for (let i = 0; i < m.chunks; i++) {

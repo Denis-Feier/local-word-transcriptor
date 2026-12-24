@@ -578,7 +578,7 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `scripts/manual.ts` | Builds the manual (`npm run manual`): screenshots of the page with the UI test's fake microphones, then a PDF per language; `--pdf-only` skips the screenshots |
 | `types/` | The contracts shared between modules, imported as types only: the WebSocket protocol (`protocol.ts`), the model catalogue (`model.ts`), the configuration (`config.ts`), the engine interface (`engine.ts`), the audio shapes (`audio.ts`), a speaker's calibration (`calibration.ts`), the page's (`page.ts`) and the tests' (`test.ts`) |
 | `test/smoke.ts` | End-to-end check on any OS: server, automatic model download, transcription of `test/fixtures/ro.wav` (one mic and two); with `--app dist`, the same through a built app, which must need no download |
-| `test/run-all.ts` | Runs the whole test plan (`TESTING.md`): logic, server, two-mic conversations, the page in Electron, a robot user, accessibility, privacy; `npm test` |
+| `test/run-all.ts` | Runs the whole test plan (`TESTING.md`): logic, server, two-mic conversations, the page in Electron, a robot user, accessibility, privacy, and on Linux a virtual meeting room (the desktop app with software microphones and a speaker); `npm test` |
 | `.github/workflows/tests.yml` | Runs the test plan on every pull request and on main, on GitHub's Linux machines, and opens the desktop app on Windows and a Mac |
 | `.github/workflows/desktop.yml` | Builds and tests the Mac and Windows installers on GitHub; publishes them on version tags |
 
