@@ -2555,7 +2555,7 @@ function louder(x, from, to, gainDb) {
 if (!silero) {
   for (const id of ['UNIT-GATE-01', 'UNIT-GATE-02', 'UNIT-GATE-03', 'UNIT-GATE-04', 'UNIT-GATE-05', 'UNIT-GATE-06', 'UNIT-GATE-07',
     'UNIT-GATE-12', 'UNIT-GATE-13', 'UNIT-SESS-36', 'UNIT-SESS-37', 'UNIT-SESS-38', 'UNIT-SESS-39', 'UNIT-SESS-01', 'UNIT-SESS-02', 'UNIT-SESS-03', 'UNIT-SESS-04', 'UNIT-SESS-05', 'UNIT-SESS-16', 'UNIT-SESS-17', 'UNIT-SESS-18',
-    'UNIT-SESS-24', 'UNIT-WAIT-01', 'UNIT-WAIT-02', 'UNIT-WAIT-03', 'UNIT-TAIL-01', 'UNIT-TAIL-02', 'UNIT-TAIL-03', 'UNIT-TAIL-04', 'UNIT-TAIL-05',
+    'UNIT-SESS-24', 'UNIT-WAIT-01', 'UNIT-WAIT-02', 'UNIT-WAIT-03', 'UNIT-TAIL-01', 'UNIT-TAIL-02', 'UNIT-TAIL-03', 'UNIT-TAIL-04', 'UNIT-TAIL-05', 'UNIT-TAIL-06',
     'UNIT-WAIT-04', 'UNIT-WAIT-05', 'UNIT-WAIT-06']) {
     t.skip(id, 'crosstalk / two-mic session', `no ${config.vad.sileroModel} (npm run setup)`);
   }
@@ -3353,6 +3353,15 @@ if (!silero) {
   const answered = s.finals.filter((f) => f.mic === 0);
   t.check('UNIT-TAIL-04', 'mic 1 hears B\'s last second 8 dB less clearly and A answers 0.1 s after B stops, with two words: A\'s line has the answer and starts with it',
     answered.length === 1 && answered[0].start > answer - 0.2 && answered[0].start < answer + 0.2 && answered[0].end > answer + 0.5, spans(s));
+  // The same with a "Da." while B talks on (STRESS-MIC3-01 again), said at four moments: too few moments of A's own voice
+  // to count as a word (GLUED), so nothing was cut, and the line was a second of B's words with "Da." at its end.
+  const DA = 0.15;
+  const before = [4, 4.5, 5, 5.5].map((when) => {
+    const { g } = gate(...twoMics(concat(silence(when), A.subarray(Math.round(1.3 * SR), Math.round((1.3 + DA) * SR)), silence(4)), lead(B), { bleedDb: 12 }));
+    return when - g.ownPart(0, when - 1.2, when + DA + 0.3, 4).start;
+  });
+  t.check('UNIT-TAIL-06', 'A answers with 0.15 s ("Da.") while B talks on, and mic 1 has 1.2 s of B before it: those are cut off, the answer is not',
+    before.every((sec) => sec >= 0 && sec < 0.5), `begins ${before.map((sec) => sec.toFixed(2)).join(', ')} s before the answer`);
   // And someone who begins softly (6 dB under B) while B still talks keeps the beginning.
   const [early1, early2] = twoMics(lead(A.map((x) => x / 2)), concat(B.subarray(0, Math.round(4.5 * SR)), silence(5)), { bleedDb: 12 });
   s = await run(early1, early2, (n, seg) => `fraza${n} mic${seg.mic + 1}`, { margin: config.crosstalkDb });

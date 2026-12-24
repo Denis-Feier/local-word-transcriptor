@@ -12,7 +12,8 @@ const MIN_CLARITY = 10; // dB above a mic's noise; the detector stays on briefly
 const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, for deficit() and louder()
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
 const ENOUGH_QUIET = 25; // of them (~0.8 s): a level learned from fewer may be speech the detector noticed late (NoiseFloor.level)
-const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech ownPart() cuts off, and of one's own it keeps
+const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech ownPart() cuts off
+const REPLY = 4; // frames in which a mic's own person stands out that make a reply (ownPart): a "Da." of 0.35 s has about 6
 const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
 const FEW = 12; // frames of speech (~0.4 s): fewer say nothing about whose voice they are (ownVoice)
 const STANDS_OUT = 0.9; // how far a mic's speech must stand out to be its own person's, as a share of how much its level swings,
@@ -265,7 +266,7 @@ export class CrosstalkGate {
    * mic catches the end of what another person says, and its own person answers it.
    * What is cut off there another mic heard more clearly, and what this mic heard of it does not stand out from that
    * (THEIRS_DB), but for a few moments, by GLUED frames at least; and this mic heard it more than limitDb more quietly
-   * than its own person's speech in the rest (OURS_DB), of which there are at least GLUED frames. Someone who talks
+   * than its own person's speech in the rest (OURS_DB), of which there are at least REPLY frames. Someone who talks
    * softly while another person talks louder stands out, or keeps their level, and so keeps their words.
    */
   ownPart(mic: number, start: number, end: number, limitDb: number): { start: number; end: number } {
@@ -284,7 +285,7 @@ export class CrosstalkGate {
         if (score > best) [best, count] = [score, k + 1];
       });
       const ours = list.slice(count).filter(({ over }) => over > OURS_DB);
-      if (best < GLUED || ours.length < GLUED) return 0;
+      if (best < GLUED || ours.length < REPLY) return 0;
       const level = (part: typeof frames) => median(part.map(({ own }) => own));
       return level(ours) - level(list.slice(0, count)) > limitDb ? count : 0;
     };
