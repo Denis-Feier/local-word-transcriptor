@@ -11,13 +11,15 @@ const NO_SIGNAL = 1e-5; // -100 dBFS: digital silence from a mic that is not con
 const MIN_CLARITY = 10; // dB above a mic's noise; the detector stays on briefly after speech ends
 const HISTORY = Math.round(120 / FRAME_SEC); // clarity is kept for 2 minutes, for deficit() and louder()
 const QUIET_FRAMES = 50; // ~1.6 s of moments in which no mic heard speech: each mic's noise level is taken from these
-const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech theirsFrom() cuts off, and of one's own it keeps
+const ENOUGH_QUIET = 25; // of them (~0.8 s): a level learned from fewer may be speech the detector noticed late (NoiseFloor.level)
+const GLUED = 8; // frames (~0.25 s, a word): the least of another person's speech ownPart() cuts off
+const REPLY = 4; // frames in which a mic's own person stands out that make a reply (ownPart): a "Da." of 0.35 s has about 6
 const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in which no noise level is learned (#learn)
 const FEW = 12; // frames of speech (~0.4 s): fewer say nothing about whose voice they are (ownVoice)
 const STANDS_OUT = 0.9; // how far a mic's speech must stand out to be its own person's, as a share of how much its level swings,
 const AND_IN_SHORT = 6; // plus this divided by the frames of speech: a word or two can stand out by chance (ownVoice)
 const OUTSTANDING = 0.9; // ownVoice() asks how far a sentence's most outstanding frames stand out: the one 90 % are below
-const THEIRS_DB = 3; // a moment that stands out no more than this from what the other mics heard may be another person's (theirsFrom)
+const THEIRS_DB = 3; // a moment that stands out no more than this from what the other mics heard may be another person's (ownPart)
 const OURS_DB = 4; // and one that stands out more than this is this mic's own person's
 const OURS_WEIGHT = 4; // one moment of the mic's own person outweighs this many of another's: two people at once share most moments
 const LOWS = 3; // a mic's quietest frames kept (NoiseFloor.lowest is the loudest of them): one odd frame is no evidence
@@ -49,6 +51,16 @@ class NoiseFloor {
   /** The mic's noise is no louder than this: the loudest of its LOWS quietest frames (Infinity until it has that many). */
   get lowest() {
     return this.lows.length === LOWS ? this.lows[LOWS - 1] : Infinity;
+  }
+
+  /**
+   * The noise level to count with. Learned from less than ENOUGH_QUIET frames it may be speech: when a recording starts
+   * in the middle of a sentence, the detector often needs longer than HOLD frames to notice it, and what is said until
+   * then is learned as noise (-15 dBFS, say). Nothing that person said was then clear enough to be kept, in the next
+   * recording either. The mic's quietest frames bring such a level down. Later they do not count: a room can get noisier.
+   */
+  get level() {
+    return this.levels.length < ENOUGH_QUIET ? Math.min(this.db, this.lowest) : this.db;
   }
 
   /**
@@ -171,9 +183,8 @@ export class CrosstalkGate {
    */
   floorDb(mic: number) {
     const floor = this.floors[mic];
-    if (floor.learned) return floor.db;
-    const known = this.floors.filter((f) => f.learned).map((f) => f.db);
-    return known.length ? Math.min(median(known), floor.lowest) : floor.db;
+    const known = this.floors.filter((f) => f.learned).map((f) => f.level);
+    return floor.learned || !known.length ? floor.level : Math.min(median(known), floor.lowest);
   }
 
   /**
@@ -192,7 +203,7 @@ export class CrosstalkGate {
   report() {
     const line = this.floors.map((floor, mic) => {
       const { speech, kept } = this.counts[mic];
-      return `mic ${mic + 1}: noise ${floor.learned ? `${floor.db.toFixed(0)} dB` : 'not measured yet'}, kept ${kept} of ${speech} speech frames`;
+      return `mic ${mic + 1}: noise ${floor.learned ? `${floor.level.toFixed(0)} dB` : 'not measured yet'}, kept ${kept} of ${speech} speech frames`;
     });
     this.counts = frames0(this.floors.length);
     return line.join(' · ');
@@ -248,32 +259,40 @@ export class CrosstalkGate {
   }
 
   /**
-   * Where another person's speech that went on after this mic's sentence begins, in session seconds, or null if it
-   * does not (issue #46). When someone stops and the person on another mic goes on talking, some of that person's
-   * sounds reach this mic nearly as clearly as their own, the gate lets them through, and the sentence goes on with
-   * them for as long as the pauses are short. From the returned moment to `end`, another mic heard the speech more
-   * clearly and what this mic heard does not stand out from it (THEIRS_DB), but for a few moments, by GLUED frames at
-   * least; and this mic heard it more than limitDb more quietly than its own person's speech before (OURS_DB), of which
-   * there are at least GLUED frames. Someone who goes on softly while another person talks louder stands out, or keeps
-   * their level, and so keeps their words.
+   * The part of this mic's sentence that is its own person's, in session seconds, when another person's speech is
+   * joined to it: the same times when there is none to cut. At the end (issue #46): someone stops, the person on
+   * another mic goes on talking, some of that person's sounds reach this mic nearly as clearly as their own, the gate
+   * lets them through, and the sentence goes on with them for as long as the pauses are short. At the start: this
+   * mic catches the end of what another person says, and its own person answers it.
+   * What is cut off there another mic heard more clearly, and what this mic heard of it does not stand out from that
+   * (THEIRS_DB), but for a few moments, by GLUED frames at least; and this mic heard it more than limitDb more quietly
+   * than its own person's speech in the rest (OURS_DB), of which there are at least REPLY frames. Someone who talks
+   * softly while another person talks louder stands out, or keeps their level, and so keeps their words.
    */
-  theirsFrom(mic: number, start: number, end: number, limitDb: number): number | null {
+  ownPart(mic: number, start: number, end: number, limitDb: number): { start: number; end: number } {
     const gaps = new Map(this.#gaps(mic, start, end).map((gap) => [gap.index, gap]));
     const frames = this.#standsOut(mic, start, end).frames.flatMap(({ index, over }) => {
       const gap = gaps.get(index);
       return gap ? [{ ...gap, over: mean(over) }] : [];
     });
-    let score = 0;
-    let best = 0;
-    let at = -1;
-    for (let k = frames.length - 1; k >= 0; k--) {
-      score += frames[k].over <= THEIRS_DB && frames[k].gap > 0 ? 1 : -OURS_WEIGHT;
-      if (score > best) [best, at] = [score, k];
-    }
-    const before = frames.slice(0, Math.max(0, at)).filter(({ over }) => over > OURS_DB);
-    if (best < GLUED || before.length < GLUED) return null;
-    if (median(before.map(({ own }) => own)) - median(frames.slice(at).map(({ own }) => own)) <= limitDb) return null;
-    return frames[at].index * FRAME_SEC;
+    /** How many of `list`, from its first frame on, are another person's; `list` is in time order, or from the end. */
+    const theirs = (list: typeof frames) => {
+      let score = 0;
+      let best = 0;
+      let count = 0;
+      list.forEach((frame, k) => {
+        score += frame.over <= THEIRS_DB && frame.gap > 0 ? 1 : -OURS_WEIGHT;
+        if (score > best) [best, count] = [score, k + 1];
+      });
+      const ours = list.slice(count).filter(({ over }) => over > OURS_DB);
+      if (best < GLUED || ours.length < REPLY) return 0;
+      const level = (part: typeof frames) => median(part.map(({ own }) => own));
+      return level(ours) - level(list.slice(0, count)) > limitDb ? count : 0;
+    };
+    const after = theirs([...frames].reverse());
+    const rest = frames.slice(0, frames.length - after);
+    const before = theirs(rest);
+    return { start: before ? rest[before].index * FRAME_SEC : start, end: after ? frames[rest.length].index * FRAME_SEC : end };
   }
 
   /**

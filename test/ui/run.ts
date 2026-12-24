@@ -2609,9 +2609,10 @@ app.whenReady().then(async () => {
     await server.stop();
     await sleep(2500);
     server = await serve({ env: { PORT: String(port) } });
-    s = await waitFor((x) => x.status === 'ready' && finals(x).length >= 2, 30000);
-    t.check('UI-NET-01', 'server restarted mid-recording: the page reconnects and transcribes what it recorded meanwhile, on the right mics',
-      s.recording && finals(s).length >= 2 && finals(s).every((l) => l.mic), finals(s).map((l) => `${l.who}: ${l.text.slice(0, 20)}`).join(' | '));
+    const bothHeard = (x) => ['1', '2'].every((mic) => finals(x).some((l) => l.mic === mic));
+    s = await waitFor((x) => x.status === 'ready' && bothHeard(x), 30000);
+    t.check('UI-NET-01', 'server restarted mid-recording, while two people talk: the page reconnects and transcribes what it recorded meanwhile, with a line on each person’s mic',
+      s.recording && bothHeard(s) && finals(s).every((l) => l.mic), finals(s).map((l) => `${l.who}: ${l.text.slice(0, 20)}`).join(' | '));
     await click('toggle');
 
     // ---------- look: light mode, phone width ----------

@@ -53,14 +53,19 @@ the project.
 ### How it works now
 
 - **Gate before transcription** (`lib/crosstalk.ts`): for each moment of speech, compare each mic's clarity *above its
-  own noise floor*. Each mic's noise is the quietest fifth of its last 50 quiet frames. A mic ignores speech it hears
-  more than *Mic separation* (`CROSSTALK_DB`, default 8 dB) less clearly than another mic.
-- **Whole-sentence check:** a sentence another mic heard more clearly overall (median, by more than half of *Mic
-  separation*) is not transcribed at all.
+  own noise floor*. Each mic's noise is the quietest fifth of its last 50 quiet frames; until it has 25, no louder than
+  its quietest moments, because a recording begun in mid-sentence takes its first words for noise. A mic ignores speech
+  it hears more than *Mic separation* (`CROSSTALK_DB`, default 8 dB) less clearly than another mic.
+- **Whose voice (`lib/voices.ts`, `CrosstalkGate.ownVoice()`):** each mic's power in three bands is compared with the
+  best mix of what the other mics heard. A sentence that stands out from that has a voice of its own mic's person in it,
+  however much louder someone else was at the same time.
+- **Whole-sentence check:** a sentence without such a voice that another mic heard more clearly overall (median, by more
+  than half of *Mic separation*) is not transcribed at all.
 - **Duplicate check after transcription** (`#heardBetterElsewhere` in `lib/session.ts`): a line is a copy only when
   half of its *own* words were on the other mic and that mic heard its time more clearly. A one-word line that is word
-  for word a piece of another mic's overlapping line is a copy (`pieceOf`). The other person's speech glued onto the end
-  of a line is cut off before the model runs (`theirsFrom`).
+  for word a piece of another mic's overlapping line is a copy (`pieceOf`). A sentence with its own person's voice in it
+  is never one. The other person's speech joined to the beginning or the end of a line is cut off before the model runs
+  (`ownPart`).
 - **Waiting:** a finished line waits for an overlapping sentence on the other mic only while that sentence could still
   make it a copy (two words to share, and the other mic heard its time at least as clearly). A one-word line also waits
   while the other speaker paused right where it ended (`pauseAfter`).
@@ -82,19 +87,23 @@ the project.
    The closing connection now leaves its mics' levels with the server, by transcript path, for the resuming one. Still
    open: after a server *restart* the levels are learned again.
 3. **Three mics (#46, PRs #57, #58).** With three mics the last 0.7–0.9 s of a sentence leaked onto one or both other
-   mics (29 wrong-mic lines in 953). Fixed with `pieceOf`, `theirsFrom` and `pauseAfter` above.
+   mics (29 wrong-mic lines in 953). Fixed with `pieceOf`, `ownPart` (then `theirsFrom`) and `pauseAfter` above.
 4. **Lines waiting too long (#6/D5, #47, PR #56).** A line waited for any overlapping sentence on the other mic. Solo
    lines came ~8 s late in lively parts of a real-time meeting because a short "Da." said inside the other person's
    sentence was held for that whole turn. Holding only while a copy is still possible brought solo p95 from 2.5–8.0 s to
    ~1.06 s in five seeded replays, with identical lines.
+5. **Two people at once (#124).** By loudness alone, one of two people talking at the same time often lost the sentence.
+   `ownVoice` tells whose voice it is, and with several mics the page records without the browser's auto gain, which had
+   moved each mic by ~10 dB on its own. Short replies inside someone's sentence are kept too since then, but at first
+   with that person's last words in front of them: `ownPart` cuts those off.
 
 ### Known limits (accepted for now)
 
 - When a person's own mic is much noisier than a clean mic farther away, their sentences can go to the clean mic
   (`KNOWN-01`). Before the first silence the gate can only compare raw volume (`UNIT-GATE-05`). A short calibration at
   Start, or learning the level difference once both have spoken, would fix both.
-- A short reply said much more softly than the other person, while they talk, can be dropped with their words (17 of 36
-  kept in a simulated debate). Telling voices apart, not only levels, would fix it.
+- A reply under ~0.4 s, said much more softly than the other person while they talk, can be dropped with their words:
+  that is too short to tell whose voice it is.
 - Two people on one table mic: accuracy drops 20–50 %, because each mic really contains both voices.
 - The cross-mic copy check counts shared words, so it will not catch a copy transcribed in another language. Any
   per-mic language (#72) needs a two-mic test for that.
