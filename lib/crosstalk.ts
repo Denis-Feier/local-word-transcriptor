@@ -176,10 +176,15 @@ export class CrosstalkGate {
     return known.length ? Math.min(median(known), floor.lowest) : floor.db;
   }
 
-  /** Decide the frames still waiting for look-ahead (Stop pressed). */
+  /**
+   * Decide the frames still waiting for look-ahead (Stop pressed). The newest frames may be the start of speech that
+   * nobody will notice any more, so they are no noise (as in #learn): Start pressed while people talk and Stop 0.1 s
+   * later left their speech as the mics' noise, and the next recording took all they said for noise until a pause.
+   */
   drain(): Frame[][] {
     const out: Frame[][] = [];
     while (this.ahead.length) out.push(this.#decide());
+    for (const floor of this.floors) floor.forget(this.latest - HOLD);
     return out;
   }
 

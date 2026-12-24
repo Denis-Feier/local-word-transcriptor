@@ -2517,7 +2517,7 @@ function louder(x, from, to, gainDb) {
 
 if (!silero) {
   for (const id of ['UNIT-GATE-01', 'UNIT-GATE-02', 'UNIT-GATE-03', 'UNIT-GATE-04', 'UNIT-GATE-05', 'UNIT-GATE-06', 'UNIT-GATE-07',
-    'UNIT-GATE-12', 'UNIT-GATE-13', 'UNIT-SESS-36', 'UNIT-SESS-37', 'UNIT-SESS-01', 'UNIT-SESS-02', 'UNIT-SESS-03', 'UNIT-SESS-04', 'UNIT-SESS-05', 'UNIT-SESS-16', 'UNIT-SESS-17', 'UNIT-SESS-18',
+    'UNIT-GATE-12', 'UNIT-GATE-13', 'UNIT-SESS-36', 'UNIT-SESS-37', 'UNIT-SESS-38', 'UNIT-SESS-01', 'UNIT-SESS-02', 'UNIT-SESS-03', 'UNIT-SESS-04', 'UNIT-SESS-05', 'UNIT-SESS-16', 'UNIT-SESS-17', 'UNIT-SESS-18',
     'UNIT-SESS-24', 'UNIT-WAIT-01', 'UNIT-WAIT-02', 'UNIT-WAIT-03', 'UNIT-TAIL-01', 'UNIT-TAIL-02', 'UNIT-TAIL-03',
     'UNIT-WAIT-04', 'UNIT-WAIT-05', 'UNIT-WAIT-06']) {
     t.skip(id, 'crosstalk / two-mic session', `no ${config.vad.sileroModel} (npm run setup)`);
@@ -2731,6 +2731,28 @@ if (!silero) {
   s = await run(...twoMics(lead(A), lead(B), { bleedDb: 6, gain2Db: 6 }), mixed);
   t.check('UNIT-SESS-37', 'two people at once, the clearer mic\'s line has the words of both: the other person\'s own line stays, though all its words are in that line',
     s.finals.some((f) => f.mic === 0) && s.finals.some((f) => f.mic === 1), s.finals.map((f) => `mic${f.mic + 1} "${f.text}"`).join(' | '));
+  // Start while two people talk, Stop before the detector notices them, Start again (the robot user, UI-ROBOT-03).
+  const again: number[][] = [];
+  for (const sec of [0.1, 0.2]) {
+    const sent: any[] = [];
+    const stub = { supportsPrompt: false, avgMs: 10, busy: false, tryTranscribe: () => null, transcribe: async () => ({ text: 'ceva text aici', model: 'stub', ms: 1 }) };
+    const session = new Session({ send: (m) => sent.push(m), transcriber: stub, config: { ...structuredClone(config), transcriptsDir: scratch('again') } });
+    const talk = (from: number, to: number) => {
+      for (let i = from * SR; i + 1600 <= to * SR; i += 1600) {
+        const chunk = new Float32Array(3200);
+        [A, B].forEach((voice, mic) => chunk.set(voice.subarray(i, i + 1600), mic * 1600));
+        session.audio(chunk, 2);
+      }
+      session.flush();
+    };
+    talk(1.2, 1.2 + sec);
+    talk(0, 6.8);
+    await sleep(50);
+    session.close();
+    again.push([0, 1].map((mic) => sent.filter((m) => m.type === 'final' && m.mic === mic).reduce((sum, m) => sum + m.end - m.start, 0)));
+  }
+  t.check('UNIT-SESS-38', 'Start while two people talk, Stop 0.1 or 0.2 s later, Start again: what they say then is all written, their speech is not taken for the mics\' noise',
+    again.every(([one, two]) => one > 5 && two > 4.5), again.map((mics) => mics.map((sec, mic) => `mic${mic + 1} ${sec.toFixed(1)} s`).join(', ')).join('; '));
   s = await run(...twoMics(lead(A), lead(B), { bleedDb: 12 }), (n) => `cuvântul${'abcdefghij'[n % 10]} altceva${'abcdefghij'[n % 10]} mereu${'abcdefghij'[n % 10]}`);
   const mics = new Set(s.finals.map((f) => f.mic));
   t.check('UNIT-SESS-02', 'different words at the same time: both mics keep their sentences', mics.has(0) && mics.has(1), s.finals.map((f) => `mic${f.mic + 1}`).join(' '));
