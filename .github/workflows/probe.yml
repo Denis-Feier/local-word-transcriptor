@@ -39,3 +39,5 @@ jobs:
       - if: always()
         shell: bash
         run: cat probe-out/noisy-server.log; node .github/probe/print.mjs
+# run again with the click fix
+# run again with the click fix
