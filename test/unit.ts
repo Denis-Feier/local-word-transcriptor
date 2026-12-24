@@ -23,6 +23,7 @@ import { autoMarks, calibrate, renderReport as renderCalibration, choose, decide
 import type { Transcribe } from '../lib/calibrate.ts';
 import { calibrationScript } from '../lib/calibration-script.ts';
 import { CrosstalkGate } from '../lib/crosstalk.ts';
+import { bandPowers, standsOut, REACH } from '../lib/voices.ts';
 import { Session, fileStamp, fmtTime } from '../lib/session.ts';
 import { SteadyText } from '../lib/steady.ts';
 import { Transcriber } from '../lib/transcriber.ts';
@@ -2426,6 +2427,42 @@ t.check('UNIT-CLOUD-06', 'closed mid-sentence (Ctrl+C, the window closed): the s
   c.sentences.length === 2 && c.sentences.every((x) => x.committed) && c.text.split('\n').filter(Boolean).length === 2 && /propoziția 2/.test(c.text),
   JSON.stringify(c.text));
 
+// ---------- whose voice it is (lib/voices.ts) ----------
+{
+  const tone = (hz: number) => bandPowers(Float32Array.from({ length: 512 }, (_, i) => 0.1 * Math.sin((2 * Math.PI * hz * i) / SR)));
+  const powers = [400, 1000, 3000].map(tone);
+  const inBand = powers.map((p, band) => 10 * Math.log10(p[band] / 0.005)); // a sine of amplitude 0.1: 0.005
+  const beside = powers.map((p, band) => 10 * Math.log10(Math.max(...p.filter((_, other) => other !== band)) / 0.005));
+  t.check('UNIT-VOICE-01', 'the power of a frame by band: a tone at 400, 1000 and 3000 Hz counts whole in the low, middle and high band and nowhere else; hum (50 Hz) hardly counts, and neither does part of a frame',
+    inBand.every((x) => Math.abs(x) < 0.1) && beside.every((x) => x < -50) && tone(50).every((p) => p < 0.005 / 20) && bandPowers(new Float32Array(100)).join() === '0,0,0',
+    `in its band ${inBand.map((x) => x.toFixed(2)).join(', ')} dB, beside it at most ${Math.max(...beside).toFixed(0)} dB; 50 Hz ${(10 * Math.log10(Math.max(...tone(50)) / 0.005)).toFixed(0)} dB`);
+  // Made by hand: two people's syllables, 0.1 s to 0.4 s long at random, each on one mic and 10 dB down and 5 frames
+  // later on the other two mics, over steady noise.
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const frames = 200 + 2 * REACH;
+  const syllables = () => {
+    const out = new Float64Array(frames);
+    for (let i = 0; i < frames;) {
+      const p = 10 ** (-(20 + 15 * random()) / 10);
+      for (const to = i + 3 + Math.floor(9 * random()); i < to && i < frames; i++) out[i] = p;
+    }
+    return out;
+  };
+  const [first, second] = [syllables(), syllables()];
+  const late = (x: Float64Array) => x.map((_, i) => 0.1 * (x[i - 5] ?? 0));
+  const sum = (...xs: Float64Array[]) => Float64Array.from({ length: frames }, (_, i) => xs.reduce((s, x) => s + x[i], 1e-6));
+  const at = Array.from({ length: 200 }, (_, i) => i + REACH);
+  const most = (mics: Float64Array[], mic: number) => { // the frame 90 % are below, as CrosstalkGate.ownVoice() has it
+    const over = standsOut([mics], mic, at).over.map(([x]) => x).sort((a, b) => a - b);
+    return over[Math.floor(0.9 * (over.length - 1))];
+  };
+  const both = [sum(first, late(second)), sum(second, late(first)), sum(late(first), late(second))];
+  const got = { one: most([sum(first), sum(late(first)), sum(late(first))], 1), people: [most(both, 0), most(both, 1)], between: most(both, 2) };
+  t.check('UNIT-VOICE-02', 'how far a mic stands out from the others: a mic that hears another\'s person, quieter and later, or two others\' people at once, by hardly anything; each of two people talking at once, on their own mic, by far more',
+    got.one < 1 && got.between < 2 && got.people.every((x) => x > 4), `overhears one person ${got.one.toFixed(1)} dB, two ${got.between.toFixed(1)} dB; the two people on their own mics ${got.people.map((x) => x.toFixed(1)).join(', ')} dB`);
+}
+
 // ---------- crosstalk gate and two-mic session (need Silero) ----------
 const silero = fs.existsSync(config.vad.sileroModel);
 const { A, B } = speakers();
@@ -2480,7 +2517,7 @@ function louder(x, from, to, gainDb) {
 
 if (!silero) {
   for (const id of ['UNIT-GATE-01', 'UNIT-GATE-02', 'UNIT-GATE-03', 'UNIT-GATE-04', 'UNIT-GATE-05', 'UNIT-GATE-06', 'UNIT-GATE-07',
-    'UNIT-SESS-01', 'UNIT-SESS-02', 'UNIT-SESS-03', 'UNIT-SESS-04', 'UNIT-SESS-05', 'UNIT-SESS-16', 'UNIT-SESS-17', 'UNIT-SESS-18',
+    'UNIT-GATE-12', 'UNIT-GATE-13', 'UNIT-SESS-36', 'UNIT-SESS-37', 'UNIT-SESS-01', 'UNIT-SESS-02', 'UNIT-SESS-03', 'UNIT-SESS-04', 'UNIT-SESS-05', 'UNIT-SESS-16', 'UNIT-SESS-17', 'UNIT-SESS-18',
     'UNIT-SESS-24', 'UNIT-WAIT-01', 'UNIT-WAIT-02', 'UNIT-WAIT-03', 'UNIT-TAIL-01', 'UNIT-TAIL-02', 'UNIT-TAIL-03',
     'UNIT-WAIT-04', 'UNIT-WAIT-05', 'UNIT-WAIT-06']) {
     t.skip(id, 'crosstalk / two-mic session', `no ${config.vad.sileroModel} (npm run setup)`);
@@ -2510,6 +2547,32 @@ if (!silero) {
   g = gate(...twoMics(concat(silence(0.5), A), silence(0.5 + A.length / SR), { bleedDb: 6, lagMs: 150, gain2Db: 12, noise2: -50 }));
   t.check('UNIT-GATE-07', 'A starts 0.5 s after Start, louder and noisier mic 2: mic 2 keeps too little to make a sentence',
     g.kept[1] < SENTENCE_FRAMES && g.kept[0] > 0.5 * g.speech[0], `kept ${g.kept} of ${g.speech} · ${g.g.report()}`);
+  // Whose voice it is (ROOM-22). B talks 6 dB louder than A at the same time: over the whole sentence mic 1 is behind
+  // mic 2, as it is when it only overhears B. How far its speech stands out from mic 2's tells the two apart.
+  {
+    const filtered = (x: Float32Array) => { // what a noise filter does to speech it takes for noise: 0 to 15 dB less of it, anew every 0.1 s
+      let seed = 5;
+      const gains = Array.from({ length: Math.ceil(x.length / 1600) + 1 }, () => 10 ** ((-15 * ((seed = (seed * 16807) % 2147483647) / 2147483647)) / 20));
+      return x.map((v, i) => v * (gains[Math.floor(i / 1600)] + ((i % 1600) / 1600) * (gains[Math.floor(i / 1600) + 1] - gains[Math.floor(i / 1600)])));
+    };
+    const measure = (a: Float32Array, b: Float32Array, filter = (x: Float32Array) => x) => {
+      const [m1, m2] = twoMics(a, b, { bleedDb: 9, lagMs: 150 });
+      const { g: gt } = gate(filter(m1), m2);
+      const [from, to] = [1.5, 1.5 + Math.min(A.length, B.length) / SR];
+      return [0, 1].map((mic) => ({ behind: gt.deficit(mic, from, to), own: gt.ownVoice(mic, from, to) }));
+    };
+    const loudB = lead(B.map((x) => x * 2));
+    const nobody = silence(loudB.length / SR);
+    const together = measure(lead(A), loudB);
+    const overheard = measure(nobody, loudB)[0];
+    const throughFilter = measure(nobody, loudB, filtered)[0];
+    const show = (x: { behind: number, own: number }) => `${x.behind.toFixed(1)} dB behind, stands out ${x.own.toFixed(2)}`;
+    t.check('UNIT-GATE-12', 'two people at once, the one on mic 2 6 dB louder: mic 1 is as far behind as a mic that only overhears (over 4 dB), but its own person\'s speech stands out from what mic 2 heard (over 1), and so does mic 2\'s; with nobody on mic 1, what it overhears does not; with no speech there is no answer',
+      together[0].behind > 4 && together.every((x) => x.own > 1) && overheard.behind > 4 && overheard.own < 1 && Number.isNaN(measure(silence(9), silence(9))[0].own),
+      `at once: mic 1 ${show(together[0])}; mic 2 ${show(together[1])}. Mic 1 with nobody on it: ${show(overheard)}`);
+    t.check('UNIT-GATE-13', 'the same with nobody on mic 1 and a noise filter in it, which takes away part of what it overhears, now more, now less: that does not stand out either',
+      throughFilter.own < 1, show(throughFilter));
+  }
   // A mic chosen in the middle of a lively meeting (Add a microphone) has no noise level until somebody pauses. It
   // counted as almost silent (-66 dBFS) beside mics measured at their real noise, so it looked ~15 dB clearer than it
   // was and what it overheard passed as its own speech. Frames made by hand: levels in dBFS, 32 ms each.
@@ -2663,6 +2726,11 @@ if (!silero) {
   let s = await run(...bleed, () => 'munții carpați frumoși astăzi');
   t.check('UNIT-SESS-01', 'same words on both mics at once: only the clearer mic keeps them',
     s.finals.length >= 1 && s.finals.every((f) => f.mic === 0), s.finals.map((f) => `mic${f.mic + 1}`).join(' '));
+  // Two people at once, and mic 2, clearer all the while, writes some words of both: mic 1's own sentence is no copy of that.
+  const mixed = (n: number, seg: any) => (seg.mic === 0 ? 'munții carpați frumoși astăzi' : 'munții ploaia carpați cabana frumoși două astăzi zile');
+  s = await run(...twoMics(lead(A), lead(B), { bleedDb: 6, gain2Db: 6 }), mixed);
+  t.check('UNIT-SESS-37', 'two people at once, the clearer mic\'s line has the words of both: the other person\'s own line stays, though all its words are in that line',
+    s.finals.some((f) => f.mic === 0) && s.finals.some((f) => f.mic === 1), s.finals.map((f) => `mic${f.mic + 1} "${f.text}"`).join(' | '));
   s = await run(...twoMics(lead(A), lead(B), { bleedDb: 12 }), (n) => `cuvântul${'abcdefghij'[n % 10]} altceva${'abcdefghij'[n % 10]} mereu${'abcdefghij'[n % 10]}`);
   const mics = new Set(s.finals.map((f) => f.mic));
   t.check('UNIT-SESS-02', 'different words at the same time: both mics keep their sentences', mics.has(0) && mics.has(1), s.finals.map((f) => `mic${f.mic + 1}`).join(' '));
@@ -3014,6 +3082,22 @@ if (!silero) {
   t.check('UNIT-SESS-35', 'four people on table mics (the other three only 6 dB down), the people on mics 3 and 4 at once: mics 1 and 2 hear the sum of both, and no jumble of the two sentences is written; the 7 lines are on their speakers\' mics, none twice',
     room4.seats.ok && room4.finals.length === FOUR_MIC_ROOM.lines && room4.seats.perMic.join() === FOUR_MIC_ROOM.perMic.join() && jumbles === 0 && micsInTxt(room4) === '1234341',
     `${room4.seats.detail}; ${jumbles} jumbled line(s); .txt mics ${micsInTxt(room4)}`);
+  // Two people at once, one of them 4 dB softer, all twelve ordered pairs of the four (ROOM-22): the louder person's
+  // voice reaches the softer one's mic nearly as loud as the softer one's own, so that mic hears nearly every moment
+  // less clearly than the other mic does. Loudness alone took the softer person's sentence for something overheard, and
+  // it was not written; but it stands out from what the other mics heard (CrosstalkGate.ownVoice).
+  {
+    const [long, middle] = fixtureClips();
+    const softer = 10 ** (-4 / 20);
+    const soft = { ...middle, samples: middle.samples.map((x) => x * softer), roomed: middle.roomed.map((x) => x * softer) };
+    const pairs = [0, 1, 2, 3].flatMap((a) => [0, 1, 2, 3].filter((b) => b !== a).map((b) => [a, b]));
+    const m = meetingFrom(pairs.flatMap(([a, b], i) => [{ person: a, start: 2 + 10 * i, clip: soft }, { person: b, start: 2.6 + 10 * i, clip: long }]), { mics: 4 });
+    const r = await playRoom(m, { jumble: true });
+    const written = pairs.map((pair, i) => pair.map((person, k) => r.finals.some((f: any) => f.mic === person && f.text === (k ? long : middle).text && f.start < 10 * (i + 1) && f.end > 2 + 10 * i)));
+    t.check('UNIT-SESS-36', 'four mics, two people at once, one 4 dB softer than the other, every pair both ways: both sentences of all twelve pairs are written, each on its speaker\'s mic, and nothing anywhere else',
+      r.seats.ok && written.flat().every(Boolean),
+      `${written.flat().filter(Boolean).length} of 24 sentences on their speaker's mic; missing: ${pairs.flatMap((pair, i) => pair.filter((_, k) => !written[i][k]).map((person) => `mic ${person + 1}'s beside mic ${pair.find((x) => x !== person) as number + 1}'s`)).join(', ') || 'none'} (${r.seats.detail})`);
+  }
   // A lively meeting, nobody pausing for longer than half a second: the last mic is taken out, and chosen again in the
   // middle of someone's sentence. People go on talking for 20 s, then its own person does. With three or four mics
   // the mic used to come back without its noise level (the gate of the mics that stayed had no place to keep it) and

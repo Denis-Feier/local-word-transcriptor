@@ -145,8 +145,10 @@ export function feedMics(ctx: AudioContext, slots: MicSlot[], processing: MicPro
  * muted (per mic in muted), records silence until reattach() succeeds or it is unmuted. Throws if none of them can be opened.
  */
 export async function openCapture(deviceIds: string[], { noiseSuppression, muted, onChunk, onChange }: CaptureOptions): Promise<Capture> {
-  // The browser's noise filter can eat distant voices; auto gain lifts quiet or far-away speakers.
-  const processing = { noiseSuppression, autoGainControl: true };
+  // The browser's noise filter can eat distant voices; auto gain lifts quiet or far-away speakers. Not with several
+  // mics: it turns each mic up and down by some 10 dB on its own, up in the pauses and for whoever is far away, and
+  // the server tells whose speech it is by how clearly each mic heard it (lib/crosstalk.ts, ROOM-22).
+  const processing = { noiseSuppression, autoGainControl: deviceIds.length === 1 };
   const slots = await openMics(deviceIds, processing, muted);
   const first = slots.find((slot) => slot.stream) as MicSlot; // openMics() throws when none opened
 

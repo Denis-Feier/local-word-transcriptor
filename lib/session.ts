@@ -31,9 +31,10 @@ export interface TranscriberLike {
 type Channel = { mic: number; segmenter: Segmenter; lastPartialAt: number; partialWall: number; stream: SessionStream | null; streamId: number; sentFrame: number };
 /**
  * A sentence from the moment it goes to the model: its times, then its text, model and time once transcribed, then
- * whether it was published and whether it turned out to be another mic's speech (`echo`).
+ * whether it was published and whether it turned out to be another mic's speech (`echo`). `own`: there is a voice of
+ * its own mic's in it, so it cannot be another mic's speech (#hasOwnVoice).
  */
-type Sentence = { id: number; mic: number; start: number; end: number; text: string; model?: string; ms?: number; published?: boolean; echo?: boolean };
+type Sentence = { id: number; mic: number; start: number; end: number; own: boolean; text: string; model?: string; ms?: number; published?: boolean; echo?: boolean };
 /** A published line not yet in the .txt. */
 type HeldLine = { id: number; start: number; line: string };
 type AudioFile = { file: string; writer: WavWriter };
@@ -468,8 +469,9 @@ export class Session {
       },
       onSegment: (seg) => {
         this.send({ type: 'vad', mic, speaking: false, id: seg.id });
-        if (this.#otherSpeaker(mic, seg)) discard(seg.id);
-        else this.#finalize(mic, this.#withoutTheirs(mic, seg), this.#endStream(ch, seg.id));
+        const own = this.#hasOwnVoice(mic, seg);
+        if (!own && this.#otherSpeaker(mic, seg)) discard(seg.id);
+        else this.#finalize(mic, this.#withoutTheirs(mic, seg), own, this.#endStream(ch, seg.id));
       },
       onDiscard: (id) => {
         this.send({ type: 'vad', mic, speaking: false, id });
@@ -480,12 +482,23 @@ export class Session {
   }
 
   /**
+   * Somebody was talking into this mic whom the others hardly heard, so the sentence is not another mic's speech, or
+   * not only: neither #otherSpeaker nor the copy check (#asClear) may drop it (CrosstalkGate.ownVoice). With one mic,
+   * always.
+   */
+  #hasOwnVoice(mic: number, { start, end }: Segment) {
+    return !this.gate || this.gate.ownVoice(mic, start, end) > 1;
+  }
+
+  /**
    * With several mics: the whole sentence is the other person, heard through this mic. The gate decides moment by
    * moment, and on some sounds a far mic hears the other person only a few dB less clearly, so short stretches of
    * their speech get through and become 1–3-word lines (issue #3). Over the whole sentence the far mic still heard
    * that speech clearly less well than the other person's own mic did (by more than half of "Mic separation"), which
-   * is what this checks before the model runs. A short reply said softly while the other person talks can go with it.
-   * Two people at once, heard by a third mic, count together (CrosstalkGate.deficit).
+   * is what this checks before the model runs. Not asked for a sentence with a voice of this mic's own in it (#hasOwnVoice):
+   * two people talking at once are both somebody's speech, however much louder one of them is. A reply too short to
+   * tell (under ~0.4 s of speech), said softly while the other person talks, can still go with it. Two people at once,
+   * heard by a third mic, count together (CrosstalkGate.deficit).
    */
   #otherSpeaker(mic: number, { id, start, end }: Segment) {
     if (!this.gate) return false;
@@ -498,9 +511,9 @@ export class Session {
   /**
    * With several mics: the sentence without the other person's speech that went on after it (issue #46). Someone
    * stops, the person on another mic goes on, and the gate lets through enough of their words on this mic to keep the
-   * sentence going. Where another mic heard the rest clearly better (by more than half of "Mic separation", as
-   * #otherSpeaker measures it) and this mic heard it that much more quietly than the sentence before it, the rest is
-   * cut off before the model runs (CrosstalkGate.theirsFrom). A streaming model has heard it already.
+   * sentence going. Where the rest holds nothing that another mic did not hear better, and this mic heard it clearly
+   * more quietly than the sentence before it (by more than half of "Mic separation"), it is cut off before the model
+   * runs (CrosstalkGate.theirsFrom). A streaming model has heard it already.
    */
   #withoutTheirs(mic: number, seg: Segment): Segment {
     const cut = this.gate?.theirsFrom(mic, seg.start, seg.end, this.config.crosstalkDb * OTHER_SPEAKER) ?? null;
@@ -657,12 +670,12 @@ export class Session {
     this.steady.delete(id);
   }
 
-  async #finalize(mic: number, { id, samples, start, end }: Segment, stream: SessionStream | null = null) {
+  async #finalize(mic: number, { id, samples, start, end }: Segment, own: boolean, stream: SessionStream | null = null) {
     this.#endLive(id);
     const model = this.transcriberFor(mic);
     this.finalsPending++;
     this.#finals.set(model, (this.#finals.get(model) ?? 0) + 1);
-    const seg: Sentence = { id, mic, start, end, text: '' };
+    const seg: Sentence = { id, mic, start, end, own, text: '' };
     this.transcribing.set(id, seg);
     try {
       const whole = () => model.transcribe(samples, { prompt: this.#prompt(model), fallback: true });
@@ -760,13 +773,15 @@ export class Session {
   /**
    * Mic `other` heard the time of `seg` at least as clearly as seg's own mic: only then can seg be a copy of what
    * `other` caught. The gate keeps each moment's clarity as it was heard, so waiting would not change the answer. A
-   * tie (the same mic picked twice) keeps the line of the lower mic. A mic the gate does not have (the mics changed
+   * tie (the same mic picked twice) keeps the line of the lower mic. A sentence with a voice of its own mic's in it
+   * (seg.own) is no copy, whatever the two lines have in common: with two people at once on a mic between them, that
+   * mic's line can hold half of each sentence and be the clearer one. A mic the gate does not have (the mics changed
    * since) cannot be compared: the line is kept.
    */
   #asClear(other: number, seg: Sentence) {
     const gate = this.gate as CrosstalkGate; // the callers check that there is one
     const count = gate.floors.length;
-    if (other >= count || seg.mic >= count) return false;
+    if (seg.own || other >= count || seg.mic >= count) return false;
     const theirs = gate.louder(other, seg.mic, seg.start, seg.end);
     return theirs > 0 || (theirs === 0 && other < seg.mic);
   }
