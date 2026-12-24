@@ -1339,6 +1339,36 @@ t.check('UNIT-SESS-15', 'mic 2\'s short line is transcribed before mic 1\'s long
   so.finals === 'mic2, mic1' && so.txt === so.spoken,
   `page got ${so.finals || 'nothing'}; .txt ${so.txt === so.spoken ? 'in speaking order' : JSON.stringify(so.txt)}`);
 
+// Mic 1 catches a cough, and mic 2's sentence starts just after it. The line waits for mic 1's, which comes to nothing:
+// at Stop (`end` seconds in), or while the recording goes on.
+async function afterCough(end: number) {
+  const sent: any[] = [];
+  const out = scratch('cough');
+  const conf = { ...structuredClone(config), transcriptsDir: out, vad: { ...config.vad, engine: 'energy' } };
+  const stub = { supportsPrompt: false, avgMs: 10, tryTranscribe: () => null, transcribe: async () => ({ text: 'una scurtă la al doilea', model: 'stub', ms: 1 }) };
+  const session = new Session({ send: (m) => sent.push(m), transcriber: stub, config: conf });
+  // The cough: 0.1 s, and one more frame 0.6 s later, too little for a sentence, but it stays open until 3.7 s.
+  const mics = [concat(quiet(2), loud(0.1), quiet(0.6), loud(0.03), quiet(5)), concat(quiet(2.15), loud(0.35), quiet(5))];
+  for (let i = 0; i < end * SR; i += 1600) {
+    const frame = new Float32Array(3200);
+    mics.forEach((m, mic) => frame.set(m.subarray(i, i + 1600), mic * 1600));
+    session.audio(frame, 2);
+    await sleep(1); // the stand-in model answers
+  }
+  const waited = !sent.some((m) => m.type === 'file');
+  session.flush();
+  await sleep(20);
+  const file = sent.find((m) => m.type === 'file' && m.kind === 'text');
+  const txt = file ? fs.readFileSync(path.resolve(file.path), 'utf8') : '';
+  session.close();
+  fs.rmSync(out, { recursive: true, force: true });
+  return { lines: sent.filter((m) => m.type === 'final' && m.text).length, waited, txt };
+}
+const [atStop, goingOn] = [await afterCough(3.6), await afterCough(6)];
+t.check('UNIT-SESS-40', 'a line that waits for an earlier sentence on another mic, which then comes to nothing (a cough): it is in the .txt as soon as that is known, at Stop or while the recording goes on',
+  atStop.waited && !goingOn.waited && [atStop, goingOn].every((r) => r.lines === 1 && /una scurtă la al doilea/.test(r.txt)),
+  [atStop, goingOn].map((r, i) => `${i ? 'going on' : 'at Stop'}: ${r.lines} line(s) on the page, ${r.txt.split('\n').filter(Boolean).length} in the .txt${r.waited === !i ? '' : i ? ', only after Stop' : ' (it did not wait)'}`).join('; '));
+
 // ---------- the page and the .txt in one order (#50; loudness detector, stand-in model) ----------
 // Mic 1 talks for 5.5 s with one short dip, longer than the longest sentence (5 s here): the session cuts it at the
 // dip, 3 s back, and the rest gets its id only then. Mic 2 started a short sentence after the dip but before the cut,

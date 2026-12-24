@@ -287,6 +287,7 @@ export class Session {
     } else {
       this.mics[0].segmenter.push(chunks[0]);
     }
+    this.#writeHeld(); // the sentence a line waited for may have come to nothing just now (#writeHeld)
     this.#feedStreams();
     this.#maybePartial();
     this.#checkBehind();
@@ -385,6 +386,7 @@ export class Session {
   /** End the current utterances now (Stop pressed). */
   flush() {
     this.#endSpeech();
+    this.#writeHeld();
     this.stopped = true;
     this.#saveLines(); // the disk may have room again
   }
@@ -731,6 +733,9 @@ export class Session {
    * waits until every sentence that started before it, on any mic, is published (or dropped). A short line on one mic
    * is otherwise finished, and written, before a longer one that started earlier on the other. `all` writes every
    * waiting line (Clear).
+   * A sentence that comes to nothing (a cough, or overheard) still counts as being said while its segmenter reports
+   * it, so whoever feeds the segmenters asks again afterwards: a line waiting for it was otherwise written only after
+   * the next sentence, and after Stop, or with the app closed, not at all.
    */
   #writeHeld(all = false) {
     if (!this.held.length) return;
