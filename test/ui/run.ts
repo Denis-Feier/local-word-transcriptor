@@ -2615,9 +2615,23 @@ app.whenReady().then(async () => {
     phone.destroy();
 
     // ---------- other server setups ----------
-    const one = await serve({ env: { MAX_MICS: '1' } });
+    const deep = path.join(scratch('deep'), ...Array(6).fill('a-folder-with-a-long-name'), 'transcripts'); // macOS's own temporary folder is as deep
+    const one = await serve({ env: { MAX_MICS: '1', TRANSCRIPTS_DIR: deep } });
     s = await open(one);
     t.check('UI-CFG-01', 'MAX_MICS=1: a single "Microphone" menu, as before two mics existed', s.fields.length === 1 && s.fields[0].name === 'Microphone');
+    await click('toggle');
+    await until(async () => (await js("document.getElementById('file').textContent")).includes('a-folder-with-a-long-name'), 10000);
+    const sizes: number[][] = [];
+    for (const [width, height] of [[1100, 900], [860, 620], [390, 844]] as const) {
+      win.setContentSize(width, height);
+      await until(async () => (await js('innerWidth')) === width, 3000);
+      sizes.push(await js("[document.documentElement.scrollWidth, innerWidth, document.getElementById('file').textContent.length]"));
+    }
+    await shot('long-path');
+    win.setContentSize(1100, 900);
+    await click('toggle');
+    t.check('UI-LOOK-11', 'a transcripts folder with a long path: its line in the foot wraps, and nothing scrolls sideways at 1100, 860 and 390 px',
+      sizes.every(([page, window, text]) => page <= window && text > 150), sizes.map(([page, window, text]) => `${page} px page in ${window} px, ${text} characters`).join(' | '));
     const three = await serve({ env: { MAX_MICS: '3' } });
     s = await open(three);
     await pick(1, 'mic-b');

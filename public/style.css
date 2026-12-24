@@ -769,7 +769,7 @@ input[type="range"]:disabled { opacity: 0.45; }
   line-height: 1.4;
   color: var(--muted);
 }
-.foot #file { font: 400 12px/1.4 var(--font-mono); color: var(--faint); }
+.foot #file { overflow-wrap: anywhere; font: 400 12px/1.4 var(--font-mono); color: var(--faint); } /* a path can be longer than the page */
 
 .foot .cloud { color: var(--warn); }
 

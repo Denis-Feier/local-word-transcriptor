@@ -239,6 +239,8 @@ try {
   await cables.plugMic(mic, 1);
   await cables.hum([-58]);
   await allowMicrophone(true);
+  // As on people's computers; GitHub's Windows has long paths switched on.
+  if (!MAC) await powershell(`Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem' -Name LongPathsEnabled -Value 0`);
 
   // The version people have, installed and used.
   await install(before);
@@ -279,10 +281,13 @@ try {
   const [updated, untouched] = [version(), same(mine(), files)];
   const ours = ['desktop/main.ts', 'server.ts', 'public/app.js'].filter((f) => fs.readFileSync(path.join(FILES, f), 'utf8') !== fs.readFileSync(path.join(ROOT, f), 'utf8'));
   app = null;
+  // The next update has to move these files on Windows, whose installer stops at paths of 260 characters: 1.1.0 had
+  // longer ones and could not be updated (desktop/build/installer.nsh). The folders before them take up to 80.
+  const longest = (fs.readdirSync(APP, { recursive: true }) as string[]).reduce((a, b) => (b.length > a.length ? b : a), '');
   const entries = MAC ? '' : await powershell(`@(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* | Where-Object DisplayName -like '${NAME}*').DisplayName -join ', '; @("$env:USERPROFILE\\Desktop\\${NAME}.lnk", "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\${NAME}.lnk") | ForEach-Object { (New-Object -ComObject WScript.Shell).CreateShortcut($_).TargetPath }`);
-  t.check('INST-02', `the new version installs over it${MAC ? '' : ' while it is open'}: the app is the new one, once, and the transcripts, settings, profiles and key file are untouched`,
-    !ours.length && untouched && (MAC || (entries.split(/\r?\n/)[0] === `${NAME} ${updated}` && entries.split(/\r?\n/).slice(1).every((target) => target === PROGRAM))),
-    `${old} → ${updated}; ${Object.keys(files).length} files of the person${untouched ? ' as they were' : ' CHANGED'}${ours.length ? `; still the old ${ours.join(', ')}` : ''}${entries && `; ${entries.replace(/\s*\r?\n/g, ', ')}`}`);
+  t.check('INST-02', `the new version installs over it${MAC ? '' : ' while it is open'}: the app is the new one, once, and the transcripts, settings, profiles and key file are untouched; no path in it is too long for the next update`,
+    !ours.length && untouched && longest.length <= 180 && (MAC || (entries.split(/\r?\n/)[0] === `${NAME} ${updated}` && entries.split(/\r?\n/).slice(1).every((target) => target === PROGRAM))),
+    `${old} → ${updated}; ${Object.keys(files).length} files of the person${untouched ? ' as they were' : ' CHANGED'}${ours.length ? `; still the old ${ours.join(', ')}` : ''}; the longest path ${longest.length} characters${longest.length > 180 ? `: ${longest}` : ''}${entries && `; ${entries.replace(/\s*\r?\n/g, ', ')}`}`);
 
   app = await Installed.open();
   if (!(await until(async () => !(await app!.page.locator('#mics option', { hasText: 'not connected' }).count()), 10000))) console.log('a mic is still “not connected”');

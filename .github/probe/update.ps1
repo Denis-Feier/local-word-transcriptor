@@ -29,12 +29,12 @@ public static class W {
 }
 '@
 function Say($x) { "$(Get-Date -Format HH:mm:ss) $x" }
+if ($Open -eq 'no') { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' LongPathsEnabled 0 }
 Start-Process $setup '/S' -Wait; Say 'the old one is installed'
 
 $long = @(cmd /c dir /s /b /a-d "\\?\$dir" | Where-Object { $_ } | ForEach-Object { $_ -replace '^\\\\\?\\', '' } | Where-Object { $_.Length -ge 260 })
 Say "$($long.Count) files with a path of 260 characters or more; long paths allowed on this computer: $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem).LongPathsEnabled)"
 $long | Sort-Object Length -Descending | Select-Object -First 2
-if ($Open -eq 'no') { cmd /c rd /s /q "\\?\$dir\resources\app\node_modules\@elevenlabs"; Say "removed the library with long names: $(!(Test-Path "$dir\resources\app\node_modules\@elevenlabs"))" }
 $p = Start-Process $setup '/S' -PassThru; $null = $p.Handle
 for ($i = 0; $i -lt 200; $i++) {
   Start-Sleep 1
