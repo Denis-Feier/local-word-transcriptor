@@ -75,7 +75,7 @@
       "desktop/port.ts",
       "docs/manual/*.pdf",
       "!**/*.md",
-      "!node_modules/@elevenlabs/elevenlabs-js/dist/**"
+      "!node_modules/@elevenlabs/elevenlabs-js/{api,assets,dist,errors,scripts,serialization}/**"
     ],
     "extraResources": [
       {

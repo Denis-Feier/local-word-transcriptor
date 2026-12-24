@@ -9,6 +9,10 @@ declare global {
     /** Chromium's choice of audio output (speaker.ts); the page checks for it first (`canChooseOutput`). */
     setSinkId(sinkId: string | { type: 'none' }): Promise<void>;
   }
+  interface AudioContextOptions {
+    /** The output from the start; 'none' plays nowhere (mics.ts). Browsers that cannot choose one ignore it. */
+    sinkId?: string | { type: 'none' };
+  }
 }
 
 // ---------- theme (theme.ts) ----------

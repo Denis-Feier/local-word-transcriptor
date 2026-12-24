@@ -31,8 +31,26 @@ export interface Listening {
   stop(): Promise<{ samples: Float32Array, from: number }>;
 }
 
-export class SoundCard {
-  readonly env: { PULSE_SERVER: string, PULSE_RUNTIME_PATH: string, PULSE_CONFIG: string };
+/** Sound for the mics, ready to play: a file with a channel per seat. */
+export interface Mix {
+  file: string;
+  seats: number;
+}
+
+/** What every room needs of its sound. On a Mac and on Windows it is virtual cables (cables.ts). */
+export interface Sound {
+  /** What the app has to be told to use it. */
+  readonly env: Record<string, string>;
+  plugMic(name: string, seat: number): Promise<void>;
+  unplug(name: string): Promise<void>;
+  mix(signals: Float32Array[]): Mix;
+  play(mix: Mix): Promise<Playing>;
+  hum(levels: number[]): Promise<void>;
+  stop(): void | Promise<void>;
+}
+
+export class SoundCard implements Sound {
+  readonly env: Record<'PULSE_SERVER' | 'PULSE_RUNTIME_PATH' | 'PULSE_CONFIG', string>;
   private readonly dir: string;
   private readonly server: ChildProcess;
   private mixes = 0;
@@ -151,17 +169,17 @@ export class SoundCard {
    * Sound for the mics, ready to play: the n-th signal (16 kHz) is what seat n hears. A file, so that the player never
    * waits for this process, which may be busy with another room.
    */
-  mix(signals: Float32Array[]): string {
+  mix(signals: Float32Array[]): Mix {
     const frames = new Float32Array(Math.max(...signals.map((x) => x.length)) * SEATS);
     for (let seat = 0; seat < signals.length; seat++) for (let i = 0; i < signals[seat].length; i++) frames[i * SEATS + seat] = signals[seat][i];
     const file = path.join(this.dir, `mix-${++this.mixes}.raw`);
     fs.writeFileSync(file, frames);
-    return file;
+    return { file, seats: SEATS };
   }
 
   /** Let the mics hear it, from now on. */
-  play(mix: string): Playing {
-    const player = this.child('pacat', ['--playback', '--device=air', '--format=float32le', `--rate=${SR}`, `--channels=${SEATS}`, `--channel-map=${channels}`, '--latency-msec=60', '--raw', mix]);
+  async play({ file }: Mix): Promise<Playing> {
+    const player = this.child('pacat', ['--playback', '--device=air', '--format=float32le', `--rate=${SR}`, `--channels=${SEATS}`, `--channel-map=${channels}`, '--latency-msec=60', '--raw', file]);
     const from = performance.now() + 60;
     const done = new Promise<void>((resolve) => player.once('exit', () => resolve()));
     return { from, done, stop: () => player.kill() };
@@ -172,11 +190,11 @@ export class SoundCard {
    * without it the app took the room for quieter than it is at the start of every talk, and gave a first word to the
    * wrong mic (seen 2026-12-24).
    */
-  hum(levels: number[]) {
+  async hum(levels: number[]) {
     const before = this.humming;
-    const noise = this.mix(levels.map((level) => Float32Array.from({ length: 10 * SR }, () => (Math.random() * 2 - 1) * Math.sqrt(3) * 10 ** (level / 20))));
+    const { file } = this.mix(levels.map((level) => Float32Array.from({ length: 10 * SR }, () => (Math.random() * 2 - 1) * Math.sqrt(3) * 10 ** (level / 20))));
     // The file again and again, until pacat is stopped: no help needed from this process, which may be busy.
-    this.humming = this.child('bash', ['-c', `exec pacat --playback --device=air --format=float32le --rate=${SR} --channels=${SEATS} --channel-map=${channels} --latency-msec=500 --raw < <(while cat "$0"; do :; done)`, noise]);
+    this.humming = this.child('bash', ['-c', `exec pacat --playback --device=air --format=float32le --rate=${SR} --channels=${SEATS} --channel-map=${channels} --latency-msec=500 --raw < <(while cat "$0"; do :; done)`, file]);
     before?.kill();
   }
 

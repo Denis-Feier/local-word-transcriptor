@@ -6,6 +6,7 @@ import path from 'node:path';
 import { _electron } from 'playwright-core';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { ROOT, sleep } from '../helpers.ts';
+import { STEADY_CLOCK } from './cables.ts';
 
 /** One finished line of the transcript, as the server sent it (times in the session's seconds) and the page shows it. */
 export interface HeardLine {
@@ -30,7 +31,7 @@ export const ROOT_ARGS = process.platform === 'linux' && process.getuid?.() === 
  * Runs in the page before its own code: what goes over its connection to the server. The 100 ms chunks of sound it sent
  * are the session's clock. (Playwright reports the same messages, but up to a second late while the computer is busy.)
  */
-const OVERHEAR = `{
+export const OVERHEAR = `{
   const room = window.__room = { chunks: 0, finals: [], unfinished: new Set() };
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
@@ -84,6 +85,7 @@ export class DesktopApp {
     const page = await app.firstWindow({ timeout: 60000 });
     const it = new DesktopApp(app, page, dir, all as Record<string, string>);
     await page.addInitScript(OVERHEAR);
+    if (process.platform === 'darwin') await page.addInitScript(STEADY_CLOCK);
     await page.reload(); // now with it
     await page.waitForFunction(`document.getElementById('status').dataset.state === 'ready'`, null, { timeout: 90000 });
     return it;
@@ -100,6 +102,8 @@ export class DesktopApp {
 
   /** Where the session is now: its clock, and how many lines there are. What came after is since(mark). */
   mark = () => this.page.evaluate<{ at: number, lines: number }>(`({ at: __room.chunks / 10, lines: __room.finals.length })`);
+  /** How many seconds of sound are missing since start(): about 0, unless the computer could not keep up. */
+  missing = () => this.page.evaluate<number>('(performance.now() - __room.since) / 1000 - (__room.chunks - __room.from) / 10');
   since = (mark: { lines: number }) => this.page.evaluate<HeardLine[]>(`__room.finals.slice(${mark.lines})`);
 
   /** Wait until every sentence begun is written, and none has begun for a moment. */
@@ -147,6 +151,7 @@ export class DesktopApp {
     await this.page.locator('#toggle').click();
     await this.page.waitForFunction(`document.getElementById('toggleText').textContent === 'Stop'`, null, { timeout: 10000 });
     for (const { at } = await this.mark(); (await this.mark()).at < at + 0.5;) await sleep(50);
+    await this.page.evaluate('Object.assign(__room, { since: performance.now(), from: __room.chunks }); 0');
   }
 
   /** Press Stop and wait for the last words. */
@@ -172,6 +177,7 @@ export class DesktopApp {
    * goes; PulseAudio's software devices are announced by nobody (it is udev that does it), so the test asks instead.
    */
   async lookAtDevices() {
+    if (process.platform !== 'linux') return; // a Mac and Windows do announce theirs
     await this.page.evaluate(`navigator.mediaDevices.enumerateDevices().then(() => {})`);
   }
 

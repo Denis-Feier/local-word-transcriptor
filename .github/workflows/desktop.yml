@@ -2,18 +2,31 @@
 # Each job first runs test/smoke.ts, which transcribes a Romanian clip with the speech engine on that OS. The installers
 # carry the default model, the voice detector and, on Windows, the Visual C++ runtime (scripts/bundle.ts), and after the
 # build test/smoke.ts --app runs the built app's own server: it must transcribe the clip with nothing downloaded.
+# Then the installer itself is used as a person would (test/installed.ts, INST-*): over the last release, without
+# internet, with somebody talking into a virtual microphone. A release is published only when all of it passed.
 #
 #   Actions tab → "Desktop app" → Run workflow     installers appear under the run's Artifacts
 #   git tag v1.0.0 && git push origin v1.0.0       also publishes them on the GitHub Releases page
+#   a pull request that changes what is installed  builds and tests them; nothing is kept
 name: Desktop app
 
 on:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: The Mac to build and test on (macos-latest is Apple Silicon, macos-26-intel an Intel one)
+        default: macos-latest
   push:
     tags: ['v*']
+  pull_request:
+    paths: [desktop/**, package.json, package-lock.json, server.ts, scripts/bundle.ts, lib/config.ts, lib/profiles.ts, test/installed.ts, test/room/cables.ts, test/room/player.cjs, test/room/devices.*, .github/workflows/desktop.yml, .github/actions/**]
 
 permissions:
-  contents: write # for the release step
+  contents: read
+
+concurrency: # a newer push to the same pull request replaces the run of the one before
+  group: desktop-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -21,13 +34,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest # Apple Silicon
+          # The app is made for Apple Silicon. A pull request is tested on an Intel Mac, with both versions built for
+          # it: GitHub often has no Apple Silicon Mac free for hours (2026-12-24), and a pull request should not wait.
+          - os: ${{ inputs.mac || (github.event_name == 'pull_request' && 'macos-26-intel') || 'macos-latest' }}
             dist: dist:mac
             installer: dist/*.dmg
           - os: windows-latest
             dist: dist:win
             installer: dist/*.exe
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false # no certificates yet: the Mac app is ad-hoc signed, Windows unsigned
+      INTEL: ${{ contains(matrix.os, 'intel') && '-- --mac dmg --x64' || '--' }} # the app's own setting is Apple Silicon
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -39,13 +58,46 @@ jobs:
         run: npm run typecheck && node scripts/build-web.ts --check
       - name: Smoke test (voice detector + speech engine on this OS)
         run: node test/smoke.ts
-      - name: Build installer
-        run: npm run ${{ matrix.dist }} -- --publish never
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false # no certificates yet: the Mac app is ad-hoc signed, Windows unsigned
+      - uses: actions/cache@v5
+        with:
+          path: bundle/models # the default model, 1.2 GB; scripts/bundle.ts checks what is there
+          key: bundle-v1-${{ hashFiles('scripts/bundle.ts', 'lib/config.ts') }}
+          enableCrossOsArchive: true
+      - name: Build installer # again when a Mac's own indexing holds the disk image: "couldn't eject … Resource busy"
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then sudo mdutil -a -i off > /dev/null; fi
+          for i in 1 2 3; do npm run ${{ matrix.dist }} $INTEL --publish never && exit 0; sleep 15; done; exit 1
       - name: The built app works out of the box (SMOKE-03; its own model, nothing downloaded; Windows its own C++ runtime)
         run: node test/smoke.ts --app dist
+      - name: The last release's installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODELS_DIR: ${{ github.workspace }}/bundle/models
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          echo "the last release: $tag"
+          if [[ "$INTEL" == *x64* ]]; then # it was published for Apple Silicon only, so the same version is built here
+            git fetch -q --depth 1 origin tag "$tag" && git worktree add -q "$RUNNER_TEMP/last" "$tag" && cd "$RUNNER_TEMP/last"
+            npm ci && npm run dist:mac -- --mac dir --x64 --publish never && mkdir -p "$GITHUB_WORKSPACE/last" && mv dist/mac/*.app "$GITHUB_WORKSPACE/last/"
+          else
+            gh release download "$tag" -p "$(basename '${{ matrix.installer }}')" -D last
+          fi
+      - uses: ./.github/actions/cables
+      - name: The installer, used as a person would (INST-01 to INST-07)
+        shell: bash
+        env:
+          INSTALLED_OUT: installed
+        run: node test/installed.ts --before last/* --now ${{ matrix.installer }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: installed app ${{ matrix.os }}
+          path: installed
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: installer-${{ matrix.os }}
           path: ${{ matrix.installer }}
@@ -55,11 +107,14 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # to publish the release
     steps:
       - uses: actions/checkout@v5 # for the release notes and the user manual
       - uses: actions/download-artifact@v4
         with:
           path: installers
+          pattern: installer-*
           merge-multiple: true
       - name: Publish the installers as a GitHub release
         env:

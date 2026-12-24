@@ -4,6 +4,10 @@
 // real room, so a few rooms, each with an app of its own, are held side by side.
 //
 //   xvfb-run -a -s "-screen 0 3200x1200x24" node test/room/run.ts [--only talking,speaker]     Linux, with PulseAudio
+//   node test/room/run.ts                                                a Mac or Windows with virtual cables (cables.ts)
+//
+// On a Mac and on Windows the rooms with two mics are held, one after the other: the systems' own sound, device lists
+// and menus are what is new there. The rooms with a speaker, four mics or a second display are held on Linux only.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,11 +16,14 @@ import { ROOT, SR, concat, loadWav, scratch, silence, sleep, suite } from '../he
 import { MICS, Room, fixtureClips, judge, meetingFrom, seats, truth } from '../meeting.ts';
 import { DesktopApp, ELECTRON, ROOT_ARGS } from './app.ts';
 import type { HeardLine } from './app.ts';
+import { Cables, micNames } from './cables.ts';
 import { SoundCard } from './sound.ts';
+import type { Sound } from './sound.ts';
 
 const t = suite('room');
 const OUT = process.env.ROOM_OUT;
-const missing = SoundCard.missing();
+const LINUX = process.platform === 'linux';
+const missing = LINUX ? SoundCard.missing() : Cables.missing();
 if (missing) {
   t.skip('ROOM-01', 'the virtual meeting room, all of it', missing);
   t.finish();
@@ -27,15 +34,17 @@ type Clip = typeof LONG;
 type Said = [person: number, start: number, clip: Clip];
 
 /** Who is in each room, on what. The names are the ones the app shows. */
-const SEAT = ['Ana USB mic', 'Bogdan jack mic', 'Clara wireless mic', 'Dan table mic'];
+const NAMES = ['Ana USB mic', 'Bogdan jack mic', 'Clara wireless mic', 'Dan table mic'];
+const SEAT = LINUX ? NAMES : micNames(NAMES);
 const LAPTOP = 'Laptop speakers';
+const PHONES = 'Ana headphones';
 const SPEAKER = 'Room speaker';
 
 const faults: string[] = []; // errors in the pages, and rooms that broke off
 
-interface Venue {
+interface Venue<Card extends Sound = Sound> {
   app: DesktopApp;
-  card: SoundCard;
+  card: Card;
   dir: string;
 }
 
@@ -44,30 +53,34 @@ let opening: Promise<void> = Promise.resolve();
 let [open, together] = [0, 0];
 const everyRoom = () => until(async () => open >= together, 120000);
 
-/** A room with its own sound card and its own desktop app. */
-async function venue(name: string, seats: number, hold: (v: Venue) => Promise<void>, { rate = 48000 } = {}) {
+let cables: Cables | null = null; // a Mac's or Windows' only set, for one room after the other
+
+/** A room with its own sound and its own desktop app. Rooms that say no other Card need what only Linux has. */
+async function venue<Card extends Sound = SoundCard>(name: string, seats: number, hold: (v: Venue<Card>) => Promise<void>, { rate = 48000 } = {}) {
   const dir = scratch(`room-${name}`);
   // One after the other, in the order of the rooms: apps that start in the same second would all find the app's own port
   // free (desktop/port.ts).
   const turn = opening;
   let opened = () => {};
   opening = new Promise((resolve) => (opened = resolve));
-  const card = await SoundCard.start(dir, { rate });
+  const card: Sound = LINUX ? await SoundCard.start(dir, { rate }) : (cables ??= await Cables.start(scratch('cables')));
   let app: DesktopApp | null = null;
   try {
     for (let seat = 1; seat <= seats; seat++) await card.plugMic(SEAT[seat - 1], seat);
-    await card.plugSpeaker(LAPTOP);
-    await card.makeDefault('mic', SEAT[0]);
-    await card.makeDefault('speaker', LAPTOP);
-    card.hum(MICS.slice(0, seats).map(({ noiseDb, gainDb }) => noiseDb + gainDb));
+    if (card instanceof SoundCard) {
+      await card.plugSpeaker(LAPTOP);
+      await card.makeDefault('mic', SEAT[0]);
+      await card.makeDefault('speaker', LAPTOP);
+    }
+    await card.hum(MICS.slice(0, seats).map(({ noiseDb, gainDb }) => noiseDb + gainDb));
     await turn;
     app = await DesktopApp.open(dir, card.env);
     opened();
     open++;
     await everyRoom();
-    await hold({ app, card, dir });
+    await hold({ app, card: card as Card, dir });
     // Chromium's own words for what these rooms do on purpose: a speaker is switched off, the app's server quits.
-    const errors = app.errors.filter((e) => !(name === 'speaker' && e.startsWith('The AudioContext encountered an error from the audio device')) && !(name === 'windows' && e.includes('ERR_CONNECTION_REFUSED')));
+    const errors = app.errors.filter((e) => !(name === 'speaker' && e.startsWith('The AudioContext encountered an error from the audio device')) && !(['windows', 'closing'].includes(name) && e.includes('ERR_CONNECTION_REFUSED')));
     if (errors.length) faults.push(`${name}: ${errors.join(' | ')}`);
   } catch (err: any) {
     if (!app) open++; // the others need not wait for it
@@ -80,7 +93,8 @@ async function venue(name: string, seats: number, hold: (v: Venue) => Promise<vo
       if (app) fs.writeFileSync(path.join(OUT, `${name}-server.log`), app.log());
     }
     await app?.close().catch(() => {});
-    card.stop();
+    if (card === cables) for (let seat = 1; seat <= seats; seat++) await card.unplug(SEAT[seat - 1]).catch(() => {}); // the next room plugs in its own
+    else card.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -103,8 +117,10 @@ async function talk({ app, card }: Venue, said: Said[], { mics = 2, seats: at = 
   const m = meetingFrom(said.map(([person, start, clip]) => ({ person, start, clip })), { mics, bleedDb });
   const mix = card.mix(Room.render(m, { hush: true }));
   const mark = await app.mark();
-  await card.play(mix).done;
+  await (await card.play(mix)).done;
   await app.quiet();
+  const missing = await app.missing();
+  if (missing > 1) console.log(`  ${missing.toFixed(1)} s of sound missing by now`);
   const lines = (await app.since(mark)).map((l) => ({ ...l, mic: at[l.mic], start: l.start - mark.at, end: l.end - mark.at }));
   const placed = seats(m, lines);
   const words = judge(truth(m), lines).all;
@@ -119,13 +135,15 @@ function wer(said: Said[], lines: HeardLine[]) {
   return errors.reduce((sum, [e, count]) => sum + e * count, 0) / errors.reduce((sum, [, count]) => sum + count, 0);
 }
 
+/** The menu offers this device; a Mac adds how it is connected: "Ana USB mic (Aggregate)". */
+const named = (options: string[], name: string) => options.some((option) => option.startsWith(name));
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 /** The transcript's file says what the page says. */
 const filed = async (app: DesktopApp) => same((await app.shown()).map((l) => `${l.mic ? `Mic ${l.mic}: ` : ''}${l.text}`).sort(), [...app.written()].sort());
 
 // ---------- people talking ----------
 
-const talking = () => venue('talk', 2, async (v) => {
+const talking = () => venue<Sound>('talk', 2, async (v) => {
   const { app } = v;
   await app.pickMic(1, SEAT[0]);
   await app.page.locator('#saveAudio').click();
@@ -143,7 +161,7 @@ const talking = () => venue('talk', 2, async (v) => {
   await app.pickMic(2, SEAT[1]);
   const first = await options(1);
   t.check('ROOM-02', 'a mic already in use cannot be picked again in another menu (HW-08)',
-    !second.includes(SEAT[0]) && second.includes(SEAT[1]) && !first.includes(SEAT[1]) && first.includes(SEAT[0]), `Mic 2 offers ${second.join(', ')}; Mic 1 then ${first.join(', ')}`);
+    !named(second, SEAT[0]) && named(second, SEAT[1]) && !named(first, SEAT[1]) && named(first, SEAT[0]), `Mic 2 offers ${second.join(', ')}; Mic 1 then ${first.join(', ')}`);
 
   const began = (await app.mark()).at;
   await app.start();
@@ -161,7 +179,7 @@ const talking = () => venue('talk', 2, async (v) => {
 
   // Stop in the middle of both people's sentences.
   const mark = await app.mark();
-  const room = v.card.play(v.card.mix(Room.render(meetingFrom([{ person: 0, start: 0.5, clip: LONG }, { person: 1, start: 0.8, clip: MIDDLE }], { mics: 2 }), { hush: true })));
+  const room = await v.card.play(v.card.mix(Room.render(meetingFrom([{ person: 0, start: 0.5, clip: LONG }, { person: 1, start: 0.8, clip: MIDDLE }], { mics: 2 }), { hush: true })));
   await sleep(4000);
   await app.stop();
   room.stop();
@@ -174,9 +192,9 @@ const talking = () => venue('talk', 2, async (v) => {
 });
 
 /** A noisy room, without and with the browser's noise filter: the meters show what is left of the noise. */
-const noisy = () => venue('noisy', 2, async (v) => {
+const noisy = () => venue<Sound>('noisy', 2, async (v) => {
   const { app, card } = v;
-  card.hum([-42, -42]); // dBFS: 18 dB under the people
+  await card.hum([-42, -42]); // dBFS: 18 dB under the people
   await app.pickMic(1, SEAT[0]);
   await app.pickMic(2, SEAT[1]);
   await app.start();
@@ -201,10 +219,8 @@ const noisy = () => venue('noisy', 2, async (v) => {
 
 // ---------- mics that come, go and are muted ----------
 
-/** Who talks at the same time as whom: everyone with everyone, the pairs that used to lose a sentence most both ways round. */
-const PAIRS = [[2, 3], [0, 1], [3, 0], [1, 2], [3, 2], [2, 1]];
-
-const devices = () => venue('devices', 4, async (v) => {
+/** Two mics, one of them unplugged and plugged in again while it records. */
+async function comesAndGoes(v: Venue) {
   const { app, card } = v;
   await app.pickMic(1, SEAT[0]);
   await app.pickMic(2, SEAT[1]);
@@ -223,6 +239,19 @@ const devices = () => venue('devices', 4, async (v) => {
   t.check('ROOM-08', 'a mic unplugged while recording: said so, the other mic goes on; plugged in again it joins by itself (HW-06, HW-07)',
     gone && warned.includes('not connected') && without.ok && back && again.ok && !(await app.warning()),
     `${warned}; meanwhile ${without.placed.detail}; after it ${again.placed.detail}`);
+}
+
+const unplugged = () => venue<Sound>('unplugged', 2, async (v) => {
+  await comesAndGoes(v);
+  await v.app.stop();
+});
+
+/** Who talks at the same time as whom: everyone with everyone, the pairs that used to lose a sentence most both ways round. */
+const PAIRS = [[2, 3], [0, 1], [3, 0], [1, 2], [3, 2], [2, 1]];
+
+const devices = () => venue('devices', 4, async (v) => {
+  const { app, card } = v;
+  await comesAndGoes(v);
 
   // Mute, with the speaker playing too: a person is cut off in the middle, and is heard again after Unmute.
   await card.plugSpeaker(SPEAKER);
@@ -232,7 +261,7 @@ const devices = () => venue('devices', 4, async (v) => {
   const heard = await card.listen(SPEAKER);
   const mark = await app.mark();
   const apart = { mics: 2, bleedDb: 60 };
-  const speech = card.play(card.mix(Room.render(meetingFrom([{ person: 1, start: 0.3, clip: LONG }, { person: 1, start: 7.4, clip: MIDDLE }], apart), { hush: true })));
+  const speech = await card.play(card.mix(Room.render(meetingFrom([{ person: 1, start: 0.3, clip: LONG }, { person: 1, start: 7.4, clip: MIDDLE }], apart), { hush: true })));
   await sleep(3300);
   await app.mute(2);
   const mutedAt = performance.now();
@@ -320,7 +349,7 @@ const speaker = () => venue('speaker', 2, async (v) => {
   await sleep(1500);
   const [out, laptop, air] = [await card.listen(SPEAKER), await card.listen(LAPTOP), await card.listen('air')];
   await sleep(300);
-  const speech = card.play(card.mix([LONG.samples]));
+  const speech = await card.play(card.mix([LONG.samples]));
   let meter = 0;
   for (const t0 = Date.now(); Date.now() - t0 < 5000; await sleep(100)) meter = Math.max(meter, (await app.meters())[0]);
   await speech.done;
@@ -349,7 +378,7 @@ const speaker = () => venue('speaker', 2, async (v) => {
     `words wrong: ${Math.round(without.wer * 100)} % without it, ${Math.round(playing.wer * 100)} % with the speaker first, ${Math.round(turnedOn.wer * 100)} % with the recording first: ${[playing, without, turnedOn].filter((x) => !x.ok).map((x) => x.placed.detail).join(' / ') || 'all lines placed'}; the speaker between sentences ${Math.round(pause)} dB`);
 
   // Switched off and on again while someone talks.
-  const long = card.play(card.mix([concat(LONG.samples, silence(0.3), MIDDLE.samples, silence(0.3), LONG.samples, silence(0.3), MIDDLE.samples)]));
+  const long = await card.play(card.mix([concat(LONG.samples, silence(0.3), MIDDLE.samples, silence(0.3), LONG.samples, silence(0.3), MIDDLE.samples)]));
   const elsewhere = await card.listen(LAPTOP);
   await sleep(3000);
   await card.unplug(SPEAKER);
@@ -369,6 +398,23 @@ const speaker = () => venue('speaker', 2, async (v) => {
   await app.stop();
   t.check('ROOM-14', 'the speaker switched off while it plays: said so, and nothing comes out of the laptop instead; switched on again it plays by itself (HW-18)',
     warned && stray < 1e-5 && backAt > -40 && !(await app.warning()), `${words}; laptop ${Math.round(db(stray))} dB; the speaker afterwards ${Math.round(backAt)} dB`);
+
+  // Headphones the computer plays to, taken out just after Start. The recording once ran on that speaker's clock for its
+  // first half minute, and stopped with it, without a word.
+  await app.pickSpeaker('None');
+  await card.plugSpeaker(PHONES);
+  await card.makeDefault('speaker', PHONES);
+  await app.lookAtDevices();
+  await sleep(500);
+  await app.start();
+  await sleep(1000);
+  await card.unplug(PHONES);
+  await app.lookAtDevices();
+  const goesOn = await talk(v, [[0, 0.5, MIDDLE], [1, 7, SHORT]]);
+  const missing = await app.missing();
+  await app.stop();
+  t.check('ROOM-23', 'the computer’s own speaker or headphones taken out just after Start, with no speaker chosen in the app: the recording goes on, whole',
+    goesOn.ok && missing < 0.5 && !(await app.warning()), `${goesOn.placed.detail}; ${missing.toFixed(1)} s of sound missing`);
 });
 
 /** A speaker so close to the mics that what it plays comes back louder than it was: it howls. */
@@ -383,7 +429,7 @@ const howl = () => venue('howl', 1, async ({ app, card }) => {
     await sleep(1000);
     return db(rms((await out.stop()).samples));
   };
-  const speech = card.play(card.mix([SHORT.samples]));
+  const speech = await card.play(card.mix([SHORT.samples]));
   await speech.done;
   await sleep(4000);
   const howling = await level();
@@ -441,7 +487,22 @@ const windows = () => venue('windows', 2, async (v) => {
     `${place ? 'on the right-hand display' : 'not on the other display'}; ${shown.map((l) => `mic ${l.mic} ${l.colour}`).join(', ')}; ${said.placed.detail}`);
   const errors: string[] = [];
   await captions.close().catch((err) => errors.push(String(err)));
+  await menusAndClosing(v, '60');
+});
 
+/** The same app without a speaker or a second display. */
+const closing = () => venue<Sound>('closing', 2, async (v) => {
+  await v.app.pickMic(1, SEAT[0]);
+  await v.app.pickMic(2, SEAT[1]);
+  await v.app.page.locator('header [data-set-theme="sens-light"]').click();
+  await v.app.start();
+  await talk(v, [[0, 1, LONG], [1, 8.5, MIDDLE]]);
+  await menusAndClosing(v, '80');
+});
+
+/** While it records: its menus, a second launch, quitting, and the next day. volume: the speaker's, as it was set. */
+async function menusAndClosing(v: Venue, volume: string) {
+  const { app, card, dir } = v;
   // The menus that open a folder or the manual: what the system is asked to open, without opening it.
   await app.app.evaluate(({ shell }) => {
     const asked: string[] = [];
@@ -463,12 +524,14 @@ const windows = () => venue('windows', 2, async (v) => {
 
   // Quit in the middle of a sentence.
   const kept = { files: Object.keys(app.files()).length, lines: app.written().length };
-  const room = card.play(card.mix(Room.render(meetingFrom([{ person: 0, start: 0.3, clip: LONG }], { mics: 2 }), { hush: true })));
+  const room = await card.play(card.mix(Room.render(meetingFrom([{ person: 0, start: 0.3, clip: LONG }], { mics: 2 }), { hush: true })));
   await sleep(4000);
   const closed = new Promise<void>((resolve) => app.app.once('close', () => resolve()));
   const t0 = Date.now();
-  await menu(app, 'File', 'Quit').catch(() => {}); // it is gone before it can answer
-  await closed;
+  // Quit in the menu. On a Mac the system presses that entry, not Electron, so the app is told what it would be told.
+  const quitting = process.platform === 'darwin' ? app.app.evaluate(({ app: it }) => it.quit()) : menu(app, 'File', 'Quit');
+  quitting.catch(() => {}); // it is gone before it can answer
+  await Promise.race([closed, sleep(30000)]);
   const took = Date.now() - t0;
   room.stop();
   const lastLine = app.written().slice(kept.lines);
@@ -485,21 +548,23 @@ const windows = () => venue('windows', 2, async (v) => {
   const goesOn = await talk(v, [[1, 0.5, SHORT]]);
   await next.stop();
   t.check('ROOM-20', 'the app opened again: its theme, mics and the speaker’s volume are the ones chosen before, the speaker is off until it is picked again, and it writes into a new file (DESK-12)',
-    now.theme === 'sens-light' && same(now.mics as string[], [SEAT[0], SEAT[1], 'Add a microphone']) && now.speaker === 'None' && now.volume === '60' && now.lines === 0 && goesOn.ok && Object.keys(next.files()).length === kept.files + 1,
+    now.theme === 'sens-light' && (now.mics as string[]).length === 3 && [SEAT[0], SEAT[1], 'Add a microphone'].every((name, i) => (now.mics as string[])[i].startsWith(name)) && now.speaker === 'None' && now.volume === volume && now.lines === 0 && goesOn.ok && Object.keys(next.files()).length === kept.files + 1,
     `${JSON.stringify(now)}; ${goesOn.placed.detail}`);
   await next.close();
-});
+}
 
 // ---------- the rooms, side by side ----------
 
 // Two rounds: more apps than this at once and a computer with four cores falls behind the people talking. The windows
 // come first: they need the app's own port, which the first app gets.
-const ROUNDS: Record<string, () => Promise<void>>[] = [{ windows, talking, speaker }, { devices, noisy, headset, howl }];
+// On a Mac and on Windows there is one set of cables, so one room at a time.
+const ROUNDS: Record<string, () => Promise<void>>[] = LINUX ? [{ windows, talking, speaker }, { devices, noisy, headset, howl }] : [{ closing }, { talking }, { unplugged }, { noisy }];
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1].split(',') : null;
 for (const round of ROUNDS) {
   const rooms = Object.entries(round).filter(([name]) => !only || only.includes(name));
   [open, together] = [0, rooms.length];
   await Promise.all(rooms.map(([, hold]) => hold()));
 }
+if (cables) await (cables as Cables).stop();
 t.check('ROOM-21', 'no room broke off, and no page had an error', !faults.length, faults.join('\n'));
 t.finish();

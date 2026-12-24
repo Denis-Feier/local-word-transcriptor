@@ -131,7 +131,9 @@ export async function openCapture(deviceIds, { noiseSuppression, muted, onChunk,
     // and let the worklet downsample.
     let ctx;
     try {
-        ctx = new AudioContext({ sampleRate: 16000 });
+        // No speaker: the recording only plays silence. With one, Chromium runs it on the speaker's clock for the first half
+        // minute, and headphones taken out in that time stopped it for good, without a word (ROOM-23).
+        ctx = new AudioContext({ sampleRate: 16000, sinkId: { type: 'none' } });
         first.source = ctx.createMediaStreamSource(first.stream);
     }
     catch {

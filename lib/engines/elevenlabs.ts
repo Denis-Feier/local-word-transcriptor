@@ -2,12 +2,14 @@ import { SAMPLE_RATE, concatFloat32 } from '../wav.ts';
 import { sleep } from './sidecar.ts';
 import type { StreamOptions, TranscribeOptions, TranscribeResult } from '../../types/engine.ts';
 
-type Sdk = typeof import('@elevenlabs/elevenlabs-js');
-type Client = InstanceType<Sdk['ElevenLabsClient']>;
-type Query = Parameters<Client['speechToText']['realtime']['connect']>[0];
-type Connection = Awaited<ReturnType<Client['speechToText']['realtime']['connect']>>;
+// Only the SDK's realtime speech-to-text, loaded when the cloud model is chosen. The whole SDK is 6,000 files and
+// ~150 MB of memory, with file names too long for the Windows installer, so the installers carry this part alone
+// (package.json build.files).
+type Sdk = typeof import('@elevenlabs/elevenlabs-js/wrapper/realtime/index.js');
+type Client = InstanceType<Sdk['ScribeRealtime']>;
+type Query = Parameters<Client['connect']>[0];
+type Connection = Awaited<ReturnType<Client['connect']>>;
 
-// @elevenlabs/elevenlabs-js costs ~150 MB of memory and up to a second to load: only when the cloud model is chosen.
 let sdk: Sdk | null = null;
 
 const MIN_CHUNK = SAMPLE_RATE / 10; // ElevenLabs asks for chunks of 0.1–1 s
@@ -70,7 +72,7 @@ class Sentence {
     // A sentence dropped (a cough) or failed before anyone waits for it is nobody's error.
     this.ready.catch(() => {});
     this.result.catch(() => {});
-    client.speechToText.realtime.connect(query).then((connection) => {
+    client.connect(query).then((connection) => {
       this.#connection = connection;
       // Listeners first, even for a sentence already over: the SDK re-emits socket errors as 'error' events, which
       // would crash the server with no listener.
@@ -178,8 +180,8 @@ export class ElevenLabsEngine {
   /** Checks the key by starting a session and closing it at once: no audio is sent, so nothing is billed. */
   async load() {
     if (!this.apiKey) throw new Error('No ElevenLabs API key: put it in .env.local as ELEVENLABS_API_KEY=… (see .env.example).');
-    sdk ??= await import('@elevenlabs/elevenlabs-js');
-    this.client = new sdk.ElevenLabsClient({ apiKey: this.apiKey, ...(this.baseUrl !== undefined && { baseUrl: this.baseUrl }) }); // none: the SDK's own
+    sdk ??= await import('@elevenlabs/elevenlabs-js/wrapper/realtime/index.js');
+    this.client = new sdk.ScribeRealtime({ apiKey: this.apiKey, ...(this.baseUrl !== undefined && { baseUrl: this.baseUrl }) }); // none: the SDK's own
     this.query = {
       modelId: this.modelId,
       languageCode: this.language,
