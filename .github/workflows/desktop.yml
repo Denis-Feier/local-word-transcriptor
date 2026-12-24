@@ -63,9 +63,11 @@ jobs:
           path: bundle/models # the default model, 1.2 GB; scripts/bundle.ts checks what is there
           key: bundle-v1-${{ hashFiles('scripts/bundle.ts', 'lib/config.ts') }}
           enableCrossOsArchive: true
-      - name: Build installer
+      - name: Build installer # again when a Mac's own indexing holds the disk image: "couldn't eject … Resource busy"
         shell: bash
-        run: npm run ${{ matrix.dist }} $INTEL --publish never
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then sudo mdutil -a -i off > /dev/null; fi
+          for i in 1 2 3; do npm run ${{ matrix.dist }} $INTEL --publish never && exit 0; sleep 15; done; exit 1
       - name: The built app works out of the box (SMOKE-03; its own model, nothing downloaded; Windows its own C++ runtime)
         run: node test/smoke.ts --app dist
       - name: The last release's installer
@@ -78,7 +80,7 @@ jobs:
           echo "the last release: $tag"
           if [[ "$INTEL" == *x64* ]]; then # it was published for Apple Silicon only, so the same version is built here
             git fetch -q --depth 1 origin tag "$tag" && git worktree add -q "$RUNNER_TEMP/last" "$tag" && cd "$RUNNER_TEMP/last"
-            npm ci && npm run dist:mac $INTEL --publish never && mkdir -p "$GITHUB_WORKSPACE/last" && mv dist/*.dmg "$GITHUB_WORKSPACE/last/"
+            npm ci && npm run dist:mac -- --mac dir --x64 --publish never && mkdir -p "$GITHUB_WORKSPACE/last" && mv dist/mac/*.app "$GITHUB_WORKSPACE/last/"
           else
             gh release download "$tag" -p "$(basename '${{ matrix.installer }}')" -D last
           fi

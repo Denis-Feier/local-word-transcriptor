@@ -3,7 +3,7 @@
 // starts on a computer without internet that never had it. Its window is pressed over Chromium's debugging port, people
 // talk into a virtual microphone (room/cables.ts), and the systems' own installers, permissions and firewalls are used.
 //
-//   node test/installed.ts --before <the last release's .dmg/.exe> --now <the new .dmg/.exe>
+//   node test/installed.ts --before <the last release's .dmg/.exe, or its .app> --now <the new .dmg/.exe>
 //
 // It installs, uses and removes the app of the computer it runs on, with that person's settings and transcripts. So it
 // runs only on a computer GitHub lends for one job (.github/workflows/desktop.yml), never on somebody's own.
@@ -17,7 +17,7 @@ import type { Browser, Page } from 'playwright-core';
 import { wordErrorRate } from '../lib/wer.ts';
 import { ROOT, concat, scratch, silence, sleep, suite } from './helpers.ts';
 import { fixtureClips } from './meeting.ts';
-import { Cables } from './room/cables.ts';
+import { Cables, micNames } from './room/cables.ts';
 
 const t = suite('installed');
 const NAME = 'Live Transcriber';
@@ -57,6 +57,10 @@ async function until(check: () => Promise<boolean> | boolean, ms: number) {
 /** Mac: the app dragged from the .dmg to Applications, over an older one. Windows: the installer, next, next, finish. */
 async function install(installer: string) {
   if (!MAC) return void (await run(installer, ['/S']));
+  if (installer.endsWith('.app')) { // the last release, built from its tag for an Intel Mac (desktop.yml)
+    fs.rmSync(APP, { recursive: true, force: true });
+    return void (await run('ditto', [installer, APP]));
+  }
   const disk = path.join(scratch('dmg'), 'disk');
   await run('hdiutil', ['attach', installer, '-nobrowse', '-readonly', '-mountpoint', disk]);
   try {
@@ -206,9 +210,11 @@ const log = () => {
     return 'no server.log';
   }
 };
-/** Every file under a folder and its content, but the ones an app that only opens and closes changes. */
-const contents = (dir: string): Record<string, string> => Object.fromEntries((fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }) : [])
-  .filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).map((file) => [path.relative(dir, file), fs.readFileSync(file, 'base64')]));
+const read = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'base64') : null);
+/** The transcripts folder: every file and its content. */
+const transcripts = () => Object.fromEntries((fs.existsSync(TRANSCRIPTS) ? fs.readdirSync(TRANSCRIPTS) : []).sort().map((name) => [name, read(path.join(TRANSCRIPTS, name))]));
+/** Everything that is the person's own: the rest of the data folder is Chromium's, which has it open. */
+const mine = () => ({ ...transcripts(), ...Object.fromEntries(['settings.json', 'profiles.json', '.env.local'].map((name) => [name, read(path.join(DATA, name))])) });
 const version = () => JSON.parse(fs.readFileSync(path.join(FILES, 'package.json'), 'utf8')).version as string;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -216,7 +222,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const [LONG, MIDDLE, SHORT] = fixtureClips();
 const cables = await Cables.start(scratch('cables'));
-const mic = cables.name(MIC, 1);
+const [mic] = micNames([MIC]) as [string];
 /** Somebody says these sentences, half a second apart. */
 const speech = (...clips: { samples: Float32Array }[]) => cables.play(cables.mix([concat(silence(0.5), ...clips.flatMap((c) => [c.samples, silence(1)]))]));
 const wrong = (said: { text: string }[], lines: string[]) => wordErrorRate(said.map((c) => c.text).join(' '), lines.join(' '));
@@ -259,7 +265,6 @@ try {
 
   // The new one over it. On Windows with the old one open, as people do; a Mac's Finder refuses to replace an open app.
   if (MAC) await app.close();
-  const mine = () => ({ ...contents(TRANSCRIPTS), ...Object.fromEntries(['settings.json', 'profiles.json', '.env.local'].map((f) => [f, contents(DATA)[f]])) });
   const files = mine();
   await install(now);
   const [updated, untouched] = [version(), same(mine(), files)];
@@ -293,7 +298,7 @@ try {
   const took = await app.close();
   app = null;
   cut.stop();
-  const newest = Object.keys(contents(TRANSCRIPTS)).filter((f) => f.endsWith('.txt')).sort().at(-1) as string;
+  const newest = Object.keys(transcripts()).filter((f) => f.endsWith('.txt')).at(-1) as string;
   const last = fs.readFileSync(path.join(TRANSCRIPTS, newest), 'utf8').trim().split('\n').at(-1) ?? '';
   t.check('INST-04', `closed (${MAC ? 'Cmd+Q' : 'the window’s ×'}) while somebody talks: what they had said is the last line of the transcript, and nothing of the app is left running (DESK-08)`,
     /numesc/i.test(last) && took < 14, `${last}; gone after ${took.toFixed(1)} s`);
@@ -337,10 +342,10 @@ try {
 
   // Removed: the person's own files stay.
   if (!MAC) {
-    const mineBefore = contents(TRANSCRIPTS);
+    const mineBefore = transcripts();
     await run(path.join(APP, `Uninstall ${NAME}.exe`), ['/S']);
     const gone = await until(() => !fs.existsSync(PROGRAM), 60000);
-    t.check('INST-07', 'uninstalled: the app is gone, the transcripts stay', gone && same(contents(TRANSCRIPTS), mineBefore), `${gone ? 'gone' : 'still there'}; ${Object.keys(mineBefore).length} files of transcripts`);
+    t.check('INST-07', 'uninstalled: the app is gone, the transcripts stay', gone && same(transcripts(), mineBefore), `${gone ? 'gone' : 'still there'}; ${Object.keys(mineBefore).length} files of transcripts`);
   }
 } catch (err: any) {
   await app?.picture('broke-off');

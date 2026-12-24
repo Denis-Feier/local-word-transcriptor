@@ -5,8 +5,8 @@
 //   Mac       brew install --cask blackhole-2ch blackhole-16ch blackhole-64ch   (then: sudo killall coreaudiod)
 //   Windows   VB-CABLE and Hi-Fi Cable, vb-audio.com                             (scripts: .github/actions/cables)
 //
-// On a Mac a microphone gets the name the test gives it (devices.swift). Windows shows a cable's own name, which
-// name() tells; there are two cables, so two microphones, or one and a speaker.
+// On a Mac a microphone gets the name the test gives it (devices.swift); on Windows it has its cable's own, micNames().
+// There are two cables on Windows, so two microphones.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { SR } from '../helpers.ts';
-import type { Listening, Playing } from './sound.ts';
+import type { Listening, Mix, Playing, Sound } from './sound.ts';
 
 const HERE = path.resolve(import.meta.dirname);
 const run = promisify(execFile);
@@ -24,21 +24,26 @@ const MAC = process.platform === 'darwin';
 const CABLES = MAC
   ? [2, 16, 64].map((n) => ({ input: `BlackHole ${n}ch`, output: `BlackHole ${n}ch`, id: `BlackHole${n}ch_UID` }))
   : [
-      { input: 'CABLE Input', output: 'CABLE Output', id: 'VB-Audio Virtual Cable' },
-      { input: 'Hi-Fi Cable Input', output: 'Hi-Fi Cable Output', id: 'VB-Audio Hi-Fi Cable' },
+      { input: 'CABLE Input', output: 'CABLE Output (VB-Audio Virtual Cable)', id: 'VB-Audio Virtual Cable' },
+      { input: 'Hi-Fi Cable Input', output: 'Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)', id: 'VB-Audio Hi-Fi Cable' },
     ];
 
 const powershell = (script: string) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }).then(({ stdout }) => stdout.trim());
 
+/** What the app calls the microphones at seats 1, 2…: as the test names them on a Mac, the cables' own names on Windows. */
+export const micNames = (names: string[]) => (MAC ? names : CABLES.map((cable) => cable.output));
+
 type Answer = { id?: number, value?: unknown, error?: string, ended?: number };
 
-export class Cables {
+export class Cables implements Sound {
+  readonly env = {}; // the system's own sound: the app needs no telling
   private readonly dir: string;
   private readonly tool: string; // devices.swift, compiled
   private readonly player: ChildProcess;
   private readonly waiting = new Map<number, { resolve: (value: any) => void, reject: (err: Error) => void }>();
   private readonly ends = new Map<number, () => void>();
   private readonly plugged = new Map<string, number>(); // a device's name and its cable
+  private humming: Mix | null = null;
   private asked = 0;
   private sounds = 0;
 
@@ -91,9 +96,6 @@ export class Cables {
     });
   }
 
-  /** What the app calls the microphone at seat 1, 2…: given by the test on a Mac, the cable's own on Windows. */
-  name = (name: string, seat: number) => (MAC ? name : CABLES[seat - 1].output);
-
   /** Every device Chromium sees here, for whoever reads a failure. */
   devices = () => this.ask<string[]>('outputs');
 
@@ -102,22 +104,24 @@ export class Cables {
     if (MAC) await run(this.tool, ['add', name, CABLES[seat - 1].id]);
     else await this.driver(seat, 'Enable');
     this.plugged.set(name, seat);
+    if (!MAC && this.humming) await this.hiss(); // into this mic again
   }
 
   /** Taken away while in use, as when its cable is pulled. */
   async unplug(name: string) {
     const seat = this.plugged.get(name);
     if (!seat) throw new Error(`${name} is not plugged in`);
-    if (MAC) await run(this.tool, ['remove', name]);
-    else await this.driver(seat, 'Disable');
     this.plugged.delete(name);
+    if (MAC) return void (await run(this.tool, ['remove', name])); // its cable stays
+    await this.driver(seat, 'Disable');
+    await this.ask('forget', { cable: CABLES[seat - 1].input });
   }
 
   private driver = (seat: number, what: 'Enable' | 'Disable') =>
     powershell(`Get-PnpDevice -Class MEDIA | Where-Object FriendlyName -eq '${CABLES[seat - 1].id}' | ${what}-PnpDevice -Confirm:$false -ErrorAction Stop`);
 
   /** Sound for the mics: the n-th signal (16 kHz) is what seat n hears. */
-  mix(signals: Float32Array[]): { file: string, seats: number } {
+  mix(signals: Float32Array[]): Mix {
     const frames = new Float32Array(Math.max(...signals.map((x) => x.length)) * signals.length);
     signals.forEach((signal, seat) => signal.forEach((x, i) => (frames[i * signals.length + seat] = x)));
     const file = path.join(this.dir, `mix-${++this.sounds}.raw`);
@@ -129,7 +133,7 @@ export class Cables {
   private into = (seats: number) => Array.from({ length: seats }, (_, i) => (MAC || [...this.plugged.values()].includes(i + 1) ? CABLES[i].input : null));
 
   /** Let the mics hear it, from now on. */
-  async play({ file, seats }: { file: string, seats: number }): Promise<Playing> {
+  async play({ file, seats }: Mix): Promise<Playing> {
     const number = ++this.asked;
     const done = new Promise<void>((resolve) => this.ends.set(number, resolve));
     const from = (await this.ask<number>('play', { number, file, cables: this.into(seats) })) - performance.timeOrigin;
@@ -138,7 +142,12 @@ export class Cables {
 
   /** The noise each seat's mic hears all the time, dBFS, until the next hum(). */
   async hum(levels: number[]) {
-    const { file, seats } = this.mix(levels.map((level) => Float32Array.from({ length: 10 * SR }, () => (Math.random() * 2 - 1) * Math.sqrt(3) * 10 ** (level / 20))));
+    this.humming = this.mix(levels.map((level) => Float32Array.from({ length: 10 * SR }, () => (Math.random() * 2 - 1) * Math.sqrt(3) * 10 ** (level / 20))));
+    await this.hiss();
+  }
+
+  private async hiss() {
+    const { file, seats } = this.humming as Mix;
     await this.ask('hum', { file, cables: this.into(seats) });
   }
 

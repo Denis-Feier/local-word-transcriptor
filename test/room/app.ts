@@ -172,6 +172,7 @@ export class DesktopApp {
    * goes; PulseAudio's software devices are announced by nobody (it is udev that does it), so the test asks instead.
    */
   async lookAtDevices() {
+    if (process.platform !== 'linux') return; // a Mac and Windows do announce theirs
     await this.page.evaluate(`navigator.mediaDevices.enumerateDevices().then(() => {})`);
   }
 

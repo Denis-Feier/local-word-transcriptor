@@ -667,6 +667,14 @@ function showClock() {
 
 let starting = 0; // Start pressed, the mics still opening
 
+/** Where the microphone is allowed: the desktop app has no address bar, and each system its own place (DESK-06). */
+function micBlocked() {
+  if (!navigator.userAgent.includes('Electron/')) return 'Microphone access was blocked. Allow it in the browser address bar (and in System Settings → Privacy & Security → Microphone), then try again.';
+  return navigator.platform.startsWith('Mac')
+    ? 'Microphone access was blocked. Turn on Live Transcriber in System Settings → Privacy & Security → Microphone, then open the app again.'
+    : 'Microphone access was blocked. Turn on “Let desktop apps access your microphone” in Settings → Privacy & security → Microphone, then press Start again.';
+}
+
 async function start() {
   lost = '';
   hideError();
@@ -678,7 +686,7 @@ async function start() {
     starting--;
     const missing = err.name === 'NotFoundError' || err.name === 'OverconstrainedError';
     showError(err.name === 'NotAllowedError'
-      ? 'Microphone access was blocked. Allow it in the browser address bar (and in System Settings → Privacy & Security → Microphone), then try again.'
+      ? micBlocked()
       : missing ? 'The microphone is not connected. Connect it, or pick another one.' : `Could not open the microphone: ${err.message}`);
     return;
   }
