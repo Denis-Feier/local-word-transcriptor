@@ -17,3 +17,17 @@ jobs:
         run: gh release download v1.1.0 -p '*.exe' -D last
       - shell: pwsh
         run: .github/probe/update.ps1 -Open ${{ matrix.open }}
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - uses: ./.github/actions/cables
+      - run: |
+          swiftc -o /tmp/devices test/room/devices.swift
+          (/tmp/devices add 'Probe one' BlackHole2ch_UID; /tmp/devices add 'Probe two' BlackHole16ch_UID; /tmp/devices list) || true
+          system_profiler SPAudioDataType | grep -B6 -A3 'Default Output' || true
+          env -u ELECTRON_RUN_AS_NODE npx electron .github/probe/clock.cjs

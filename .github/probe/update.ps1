@@ -30,22 +30,16 @@ public static class W {
 '@
 function Say($x) { "$(Get-Date -Format HH:mm:ss) $x" }
 Start-Process $setup '/S' -Wait; Say 'the old one is installed'
-Start-Process "$dir\Live Transcriber.exe"; Start-Sleep 20
-if ($Open -eq 'no') { Get-Process 'Live Transcriber' | Where-Object MainWindowHandle -ne 0 | ForEach-Object { $_.CloseMainWindow() }; Start-Sleep 12 }
-Say "running before the update: $(@(Get-Process 'Live Transcriber' -ErrorAction SilentlyContinue).Count)"
+
+$long = @(cmd /c dir /s /b /a-d "\\?\$dir" | Where-Object { $_ } | ForEach-Object { $_ -replace '^\\\\\?\\', '' } | Where-Object { $_.Length -ge 260 })
+Say "$($long.Count) files with a path of 260 characters or more; long paths allowed on this computer: $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem).LongPathsEnabled)"
+$long | Sort-Object Length -Descending | Select-Object -First 2
+if ($Open -eq 'no') { cmd /c rd /s /q "\\?\$dir\resources\app\node_modules\@elevenlabs"; Say "removed the library with long names: $(!(Test-Path "$dir\resources\app\node_modules\@elevenlabs"))" }
 $p = Start-Process $setup '/S' -PassThru; $null = $p.Handle
-for ($i = 0; $i -lt 160; $i++) {
+for ($i = 0; $i -lt 200; $i++) {
   Start-Sleep 1
-  if ($p.HasExited) { Say "the installer ended with $($p.ExitCode)"; break }
+  if ($p.HasExited) { Say "the installer ended with $($p.ExitCode); files now: $(@(cmd /c dir /s /b /a-d "\\?\$dir").Count)"; break }
   $texts = [W]::Texts($p.Id) | Where-Object { $_ -ne 'window: ' -and $_ -notmatch 'IME|MSCTF|verifying installer|Please wait while Setup|unpacking data' }
-  if ($texts) {
-    Say 'it asks:'; $texts
-    Get-CimInstance Win32_Process | Where-Object { $_.Path -like "$dir*" -or $_.CommandLine -like '*Live*' } | ForEach-Object { "process $($_.ProcessId) $($_.Name) $($_.CommandLine)" }
-    $busy = 0
-    Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { try { $f = [IO.File]::Open($_.FullName, 'Open', 'ReadWrite', 'None'); $f.Close() } catch { $busy++; if ($busy -le 12) { "busy: $($_.FullName): $($_.Exception.InnerException.Message) $([W]::Who($_.FullName))" } } }
-    "$busy busy files of $(@(Get-ChildItem $dir -Recurse -File).Count)"; Get-ChildItem $dir | Select-Object -First 30 | ForEach-Object { "  $($_.Name)" }
-    Get-ChildItem $env:TEMP -Filter 'ns*' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { "  temp: $($_.FullName)" }
-    break
-  }
+  if ($texts) { Say 'it asks:'; $texts; break }
 }
 if (!$p.HasExited) { $p.Kill() }
