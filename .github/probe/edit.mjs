@@ -1,7 +1,7 @@
 // Temporary: the noisy room also saves what the server got from each mic.
 import fs from 'node:fs';
 const p = 'test/room/run.ts';
-let s = fs.readFileSync(p, 'utf8');
+let s = fs.readFileSync(p, 'utf8').replaceAll('\r\n', '\n');
 const at = s.indexOf("const noisy = () =>");
 const put = (a, b) => { const i = s.indexOf(a, at); if (i < 0) throw new Error(a); s = s.slice(0, i) + b + s.slice(i + a.length); };
 put('  await app.start();\n', "  await app.page.locator('#saveAudio').click();\n  await app.start();\n");
