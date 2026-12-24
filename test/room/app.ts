@@ -31,7 +31,7 @@ export const ROOT_ARGS = process.platform === 'linux' && process.getuid?.() === 
  * are the session's clock. (Playwright reports the same messages, but up to a second late while the computer is busy.)
  */
 const OVERHEAR = `{
-  const room = window.__room = { chunks: 0, finals: [], unfinished: new Set() };
+  const room = window.__room = { chunks: 0, since: 0, finals: [], unfinished: new Set() };
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
       super(...args);
@@ -46,7 +46,7 @@ const OVERHEAR = `{
       });
     }
     send(data) {
-      if (typeof data !== 'string') room.chunks++;
+      if (typeof data !== 'string' && room.chunks++ === 0) room.since = performance.now();
       super.send(data);
     }
   };
@@ -100,6 +100,8 @@ export class DesktopApp {
 
   /** Where the session is now: its clock, and how many lines there are. What came after is since(mark). */
   mark = () => this.page.evaluate<{ at: number, lines: number }>(`({ at: __room.chunks / 10, lines: __room.finals.length })`);
+  /** How many seconds of sound are missing since the recording began: 0 unless the computer could not keep up. */
+  missing = async () => Math.max(0, await this.page.evaluate<number>('(performance.now() - __room.since) / 1000 - __room.chunks / 10'));
   since = (mark: { lines: number }) => this.page.evaluate<HeardLine[]>(`__room.finals.slice(${mark.lines})`);
 
   /** Wait until every sentence begun is written, and none has begun for a moment. */

@@ -118,6 +118,8 @@ async function talk({ app, card }: Venue, said: Said[], { mics = 2, seats: at = 
   const mark = await app.mark();
   await (await card.play(mix)).done;
   await app.quiet();
+  const missing = await app.missing();
+  if (missing > 1) console.log(`  ${missing.toFixed(1)} s of sound missing by now`);
   const lines = (await app.since(mark)).map((l) => ({ ...l, mic: at[l.mic], start: l.start - mark.at, end: l.end - mark.at }));
   const placed = seats(m, lines);
   const words = judge(truth(m), lines).all;

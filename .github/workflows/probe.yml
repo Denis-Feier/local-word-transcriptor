@@ -1,4 +1,4 @@
-# Temporary: the installed app's test on Windows with the published installer for both versions, to see where it stops.
+# Temporary: what stops the Windows installer over an open app, and why the Mac falls behind in the room.
 name: Probe
 on:
   push:
@@ -7,17 +7,33 @@ permissions:
   contents: read
 jobs:
   windows:
+    strategy: { fail-fast: false, matrix: { open: ['yes', 'no'] } }
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release download v1.1.0 -p '*.exe' -D last
+      - shell: pwsh
+        run: .github/probe/update.ps1 -Open ${{ matrix.open }}
+  mac:
+    strategy: { fail-fast: false, matrix: { out: [null, 'BlackHole 64ch'] } }
+    runs-on: macos-26-intel
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      - uses: actions/cache@v5
+        with: { path: models, key: models-v1-parakeet-ro-110m, enableCrossOsArchive: true }
+      - run: npm run setup -- parakeet-ro-110m
       - uses: ./.github/actions/cables
-      - shell: bash
-        env: { GH_TOKEN: '${{ github.token }}', DEBUG_INSTALL: '1' }
-        run: |
-          gh release download v1.1.0 -p '*.exe' -D last
-          (for i in $(seq 40); do sleep 10; powershell -NoProfile -Command "Get-Date -Format HH:mm:ss; Get-Process | Where-Object { \$_.MainWindowTitle -or \$_.Name -like 'Live*' -or \$_.Name -like 'Un*' } | ForEach-Object { \"   \$(\$_.Name) \$(\$_.Id) [\$(\$_.MainWindowTitle)]\" }"; done) &
-          node test/installed.ts --before last/*.exe --now last/*.exe
+      - run: |
+          sysctl hw.ncpu hw.memsize machdep.cpu.brand_string
+          swiftc -o /tmp/devices test/room/devices.swift; [ -n "${{ matrix.out }}" ] && /tmp/devices default output "${{ matrix.out }}"
+          system_profiler SPAudioDataType | grep -B3 -A3 'Default Output'
+          (bash .github/probe/load.sh > /tmp/load.log 2>&1 &)
+          node test/room/run.ts --only talking || true
+          cat /tmp/load.log
