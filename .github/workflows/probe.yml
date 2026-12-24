@@ -1,4 +1,4 @@
-# Temporary: what stops the Windows installer over an open app, and why the Mac falls behind in the room.
+# Temporary: what clock a recording runs on after 30 s.
 name: Probe
 on:
   push:
@@ -6,14 +6,19 @@ on:
 permissions:
   contents: read
 jobs:
-  windows:
-    strategy: { fail-fast: false, matrix: { open: ['no'] } }
-    runs-on: windows-latest
-    timeout-minutes: 15
+  clock:
+    strategy: { fail-fast: false, matrix: { os: [macos-26-intel, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - uses: ./.github/actions/cables
+      - if: runner.os == 'macOS'
+        run: |
+          swiftc -o /tmp/devices test/room/devices.swift
+          /tmp/devices add 'Probe one' BlackHole2ch_UID
       - shell: bash
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: gh release download v1.1.0 -p '*.exe' -D last
-      - shell: pwsh
-        run: .github/probe/update.ps1 -Open ${{ matrix.open }}
+        run: env -u ELECTRON_RUN_AS_NODE npx electron .github/probe/clock.cjs

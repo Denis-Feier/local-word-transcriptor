@@ -1,60 +1,42 @@
-// Temporary: how fast each kind of audio context runs next to the wall clock (1.00 = real time).
-const { app, BrowserWindow, session } = require('electron');
+// Temporary: does a recording that plays silence to the speaker slow down after 30 s, and what prevents it?
+const { app, BrowserWindow, session, powerSaveBlocker } = require('electron');
 const http = require('node:http');
 const os = require('node:os');
-const { execFileSync } = require('node:child_process');
-async function measure({ sink, rate, mics, cables, ms }) {
+async function measure() {
   const all = await navigator.mediaDevices.enumerateDevices();
-  const id = (kind, label) => all.find((d) => d.kind === kind && d.deviceId !== 'default' && d.label.startsWith(label))?.deviceId;
-  const open = [];
-  const make = (o) => { const ctx = new AudioContext(o); open.push(ctx); return ctx; };
-  const ctx = make({ ...(rate && { sampleRate: rate }), ...(sink !== undefined && { sinkId: sink }) });
-  const streams = [];
-  for (const label of mics) {
-    const deviceId = id('audioinput', label);
-    if (!deviceId) return `no mic ${label}: ${all.map((d) => `${d.kind} ${d.label}`).join(', ')}`;
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    streams.push(stream);
-    ctx.createMediaStreamSource(stream).connect(ctx.destination);
+  const mic = all.find((d) => d.kind === 'audioinput' && d.label.startsWith('Probe one')) ?? all.find((d) => d.kind === 'audioinput');
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: mic.deviceId }, channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const contexts = {};
+  for (const [name, level] of [['plays silence', 0], ['plays 1e-9', 1e-9]]) {
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    await ctx.resume();
+    const source = ctx.createMediaStreamSource(stream);
+    source.connect(new GainNode(ctx, { gain: 0 })).connect(ctx.destination);
+    if (level) { const o = new ConstantSourceNode(ctx, { offset: level }); o.connect(ctx.destination); o.start(); }
+    contexts[name] = ctx;
   }
-  for (const label of cables) {
-    const c = make({ sampleRate: 48000, latencyHint: 'playback', sinkId: id('audiooutput', label) });
-    const o = new OscillatorNode(c, { frequency: 200 }); o.connect(new GainNode(c, { gain: 0.05 })).connect(c.destination); o.start();
+  const rows = Object.fromEntries(Object.keys(contexts).map((n) => [n, []]));
+  let t = performance.now(), c = Object.values(contexts).map((x) => x.currentTime);
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const now = performance.now(), next = Object.values(contexts).map((x) => x.currentTime);
+    Object.keys(contexts).forEach((n, k) => rows[n].push(((next[k] - c[k]) / ((now - t) / 1000)).toFixed(2)));
+    t = now; c = next;
   }
-  await Promise.all(open.map((c) => c.resume()));
-  await new Promise((r) => setTimeout(r, 700));
-  const t0 = performance.now(), c0 = open.map((c) => c.currentTime);
-  await new Promise((r) => setTimeout(r, ms));
-  const wall = (performance.now() - t0) / 1000;
-  const out = open.map((c, i) => ((c.currentTime - c0[i]) / wall).toFixed(2));
-  streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
-  await Promise.all(open.map((c) => c.close()));
-  return `recording ${out[0]}${cables.length ? ` players ${out.slice(1).join(' ')}` : ''}`;
+  stream.getTracks().forEach((x) => x.stop());
+  await Promise.all(Object.values(contexts).map((x) => x.close()));
+  return `mic ${mic.label}\n` + Object.entries(rows).map(([n, r]) => `    ${n}, every 5 s: ${r.join(' ')}`).join('\n');
 }
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_w, _p, ok) => ok(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
   const server = http.createServer((_q, a) => a.setHeader('content-type', 'text/html').end('<title>clock</title>')).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
-  const win = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
+  const win = new BrowserWindow({ show: true, webPreferences: { backgroundThrottling: false } });
   await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
-  const none = { type: 'none' };
-  const A = ['Probe one', 'Probe two'], C = ['BlackHole 2ch', 'BlackHole 16ch'];
-  const cases = {
-    'speaker, no mic': { mics: [], cables: [] },
-    'NO speaker, no mic': { sink: none, mics: [], cables: [] },
-    'speaker, 2 mics': { mics: A, cables: [] },
-    'speaker, 2 plain mics': { mics: C, cables: [] },
-    'NO speaker, 2 mics': { sink: none, mics: A, cables: [] },
-    'speaker, 2 mics, 2 players': { mics: A, cables: C },
-    'NO speaker, 2 mics, 2 players': { sink: none, mics: A, cables: C },
-    'speaker at 48 kHz, 2 mics, 2 players': { rate: 48000, mics: A, cables: C },
-  };
-  for (let round = 1; round <= Number(process.env.ROUNDS || 3); round++) {
-    for (const [name, c] of Object.entries(cases)) {
-      const said = await win.webContents.executeJavaScript(`(${measure})(${JSON.stringify({ rate: 16000, ms: 5000, ...c })}).catch((e) => String(e))`, true);
-      console.log(`${new Date().toISOString().slice(11, 19)} load ${os.loadavg()[0].toFixed(0)} | ${name}: ${said}`);
-    }
+  for (const awake of [false, true]) {
+    if (awake) powerSaveBlocker.start('prevent-app-suspension');
+    console.log(`${new Date().toISOString().slice(11, 19)} load ${os.loadavg()[0].toFixed(1)}${awake ? ', kept from sleeping' : ''}: ${await win.webContents.executeJavaScript(`(${measure})().catch((e) => String(e))`, true)}`);
   }
   app.exit(0);
 });
