@@ -2518,7 +2518,7 @@ function louder(x, from, to, gainDb) {
 if (!silero) {
   for (const id of ['UNIT-GATE-01', 'UNIT-GATE-02', 'UNIT-GATE-03', 'UNIT-GATE-04', 'UNIT-GATE-05', 'UNIT-GATE-06', 'UNIT-GATE-07',
     'UNIT-GATE-12', 'UNIT-GATE-13', 'UNIT-SESS-36', 'UNIT-SESS-37', 'UNIT-SESS-38', 'UNIT-SESS-01', 'UNIT-SESS-02', 'UNIT-SESS-03', 'UNIT-SESS-04', 'UNIT-SESS-05', 'UNIT-SESS-16', 'UNIT-SESS-17', 'UNIT-SESS-18',
-    'UNIT-SESS-24', 'UNIT-WAIT-01', 'UNIT-WAIT-02', 'UNIT-WAIT-03', 'UNIT-TAIL-01', 'UNIT-TAIL-02', 'UNIT-TAIL-03',
+    'UNIT-SESS-24', 'UNIT-WAIT-01', 'UNIT-WAIT-02', 'UNIT-WAIT-03', 'UNIT-TAIL-01', 'UNIT-TAIL-02', 'UNIT-TAIL-03', 'UNIT-TAIL-04', 'UNIT-TAIL-05',
     'UNIT-WAIT-04', 'UNIT-WAIT-05', 'UNIT-WAIT-06']) {
     t.skip(id, 'crosstalk / two-mic session', `no ${config.vad.sileroModel} (npm run setup)`);
   }
@@ -3300,6 +3300,21 @@ if (!silero) {
   const soft = s.finals.find((f) => f.mic === 0);
   t.check('UNIT-TAIL-03', 'A talks 6 dB softer than B, who starts 3 s into A\'s sentence: A\'s line keeps all of A\'s speech',
     soft && soft.end >= aEnd && s.finals.filter((f) => f.mic === 0).length === 1, spans(s));
+  // The same at a line's start (STRESS-MIC3-01 after #124): mic 1 hears B's last second 8 dB less clearly, and A answers
+  // at once with two words. The line is A's, but B's last words stood at its beginning.
+  const bLen = 4.9; // B stops here, in the middle of a word
+  const answer = 1.5 + bLen + 0.1;
+  const [lead1, lead2] = twoMics(concat(silence(answer), A.subarray(0, Math.round(0.85 * SR)), silence(1)), concat(silence(1.5), B.subarray(0, Math.round(bLen * SR)), silence(2)), { bleedDb: 12 });
+  s = await run(louder(lead1, answer - 1.2, answer - 0.05, 4), lead2, (n, seg) => `fraza${n} mic${seg.mic + 1}`, { margin: config.crosstalkDb });
+  const answered = s.finals.filter((f) => f.mic === 0);
+  t.check('UNIT-TAIL-04', 'mic 1 hears B\'s last second 8 dB less clearly and A answers 0.1 s after B stops, with two words: A\'s line has the answer and starts with it',
+    answered.length === 1 && answered[0].start > answer - 0.2 && answered[0].start < answer + 0.2 && answered[0].end > answer + 0.5, spans(s));
+  // And someone who begins softly (6 dB under B) while B still talks keeps the beginning.
+  const [early1, early2] = twoMics(lead(A.map((x) => x / 2)), concat(B.subarray(0, Math.round(4.5 * SR)), silence(5)), { bleedDb: 12 });
+  s = await run(early1, early2, (n, seg) => `fraza${n} mic${seg.mic + 1}`, { margin: config.crosstalkDb });
+  const early = s.finals.filter((f) => f.mic === 0);
+  t.check('UNIT-TAIL-05', 'A talks 6 dB softer than B and starts 3 s before B stops: A\'s line keeps all of A\'s speech',
+    early.length === 1 && early[0].start < 1.8 && early[0].end >= aEnd, spans(s));
 
   // #46 with #47: a line of one word waits for the other mic's sentence only while it could be that sentence's last
   // word. In real time (timed), mic 2 hears A's last word 3 dB less clearly ("rare."): it must wait for A's line and be
