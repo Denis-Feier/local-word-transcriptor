@@ -28,6 +28,12 @@ const read = (file) => {
 const AUDIO = { a: read('a.wav'), b: read('b.wav'), c: read('c.wav') };
 // A fourth voice, for a test of four mics: it adds a device with audio 'd' to window.__fake and writes d.wav.
 try { AUDIO.d = read('d.wav'); } catch { /* most tests have three voices */ }
+/** The same words again and again, 1.5 s apart (window.__fake.again): somebody who goes on talking, however late the page listens. */
+const overAndOver = (once) => {
+  const buffer = new AudioBuffer({ length: once.length + 24000, sampleRate: 16000 });
+  buffer.copyToChannel(once.getChannelData(0), 0);
+  return buffer;
+};
 const LOOP = process.argv.includes('--ui-loop'); // the stress tier's soak: each mic plays its meeting over and over
 const saved = (() => { try { return JSON.parse(sessionStorage.getItem('__fake')); } catch { return null; } })();
 window.__fake = saved ?? {
@@ -98,10 +104,10 @@ md.getUserMedia = async ({ audio }) => {
   if (dev.audio === 'cue' && !f.silent?.includes(id)) await cueSource(ctx, dest);
   else {
     // A mic in f.silent sends digital silence: muted, or a Bluetooth headset whose mic macOS has stopped.
-    const buffer = f.silent?.includes(id) ? ctx.createBuffer(1, 10 * 16000, 16000) : AUDIO[dev.audio];
+    const buffer = f.silent?.includes(id) ? ctx.createBuffer(1, 10 * 16000, 16000) : f.again ? overAndOver(AUDIO[dev.audio]) : AUDIO[dev.audio];
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.loop = LOOP;
+    src.loop = LOOP || Boolean(f.again);
     src.connect(dest);
     // Looping (the stress tier), a mic plugged back in goes on where the meeting is, not from its start, so it stays in
     // step with the mics that kept playing (STRESS-DEV-01): every mic of the page keeps one clock, the audio clock of

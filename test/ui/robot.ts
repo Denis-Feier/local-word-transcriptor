@@ -598,19 +598,21 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
     // One more recording on ordinary settings, so that there is something to compare whatever the robot left behind.
     // The robot's last Start may still be opening its mics, the button saying Start all the while, and a press just as
     // they open stops that recording instead of starting one (GitHub's Mac, 2026-12-23). So as a person would: press,
-    // look whether the button changed, press again if it has not after 5 s; done once it has stayed so for 1.5 s.
+    // look whether the button changed, press again if it has not after 15 s (that Mac needed 5 s to open two mics); done
+    // once it has stayed so for 1.5 s. The two people say their sentences again and again from here on: said once, they
+    // were nearly over before such a computer listened, and 1.7 s of them gave no words (2026-12-24).
     const record = async (on: boolean) => {
       const from = Date.now();
       for (let held = 0, pressed = 0; held < 5; await sleep(300)) {
         const { recording } = await check(steps);
         held = recording === on ? held + 1 : 0;
-        if (held || Date.now() - pressed < 5000) continue;
-        if (Date.now() - from > 30000) return void faults.add(`after the robot, the recording could not be ${on ? 'started' : 'stopped'} within 30 s`);
+        if (held || Date.now() - pressed < 15000) continue;
+        if (Date.now() - from > 60000) return void faults.add(`after the robot, the recording could not be ${on ? 'started' : 'stopped'} within a minute`);
         await click('#toggle');
         pressed = Date.now();
       }
     };
-    await person.js(`(() => { const f = window.__fake; f.present = f.devices.map((d) => d.deviceId); navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+    await person.js(`(() => { const f = window.__fake; f.again = true; f.present = f.devices.map((d) => d.deviceId); navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
       document.querySelector('[data-mic-mode="shared"]').click(); document.getElementById('tuningReset').click();
       for (const b of document.querySelectorAll('#levels .muted .mute')) b.click(); return true; })()`);
     await record(false);
