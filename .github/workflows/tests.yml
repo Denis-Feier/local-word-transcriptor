@@ -74,7 +74,7 @@ jobs:
         run: cat test-results/*/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: The end of each suite's log, when one failed
         if: failure()
-        run: tail -n 60 test-results/*/*.log
+        run: tail -n 60 test-results/*/*.log test-results/*/room/*.log || true
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -130,7 +130,7 @@ jobs:
       - name: The end of each suite's log, when one failed
         if: failure()
         shell: bash
-        run: tail -n 60 test-results/*/*.log
+        run: tail -n 60 test-results/*/*.log test-results/*/room/*.log || true
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
