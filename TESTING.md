@@ -854,6 +854,7 @@ tested. The rooms with a speaker, four mics, a second display or an 8 kHz device
 | `ROOM-20` | The app opened again (DESK-12) | theme, mics and the speaker's volume as chosen before, the speaker at None (`UI-SPK-06`), an empty transcript; a new recording goes into a new file | auto |
 | `ROOM-21` | All rooms | none broke off; no error in any page, but for Chromium's own words when a speaker is taken away or the server quits | auto |
 | `ROOM-22` | The four mics of `ROOM-10`, two people at the same time, six pairs, everyone with everyone and two of them both ways round (HW-24) | all twelve sentences on their speaker's mic, whole, and nothing anywhere else (until the fix of 2026-12-24: at least 5 of 8, over four pairs) | auto |
+| `ROOM-23` | Headphones the computer plays to by default, no speaker chosen in the app: taken out 1 s after Start, then two people talk | both lines on their own mic; under 0.5 s of sound missing; no warning. Until 2026-12-24 the recording ran on that speaker's clock for its first half minute and stopped with it, without a word | auto |
 | `KNOWN-02` | The same pairs, every sentence whole on its speaker's mic: a known limit until 2026-12-24 | now what `ROOM-22` checks (removed in the branch that fixed it, §13) | removed |
 
 ### 7.9 The installed app (`test/installed.ts`)

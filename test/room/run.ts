@@ -37,6 +37,7 @@ type Said = [person: number, start: number, clip: Clip];
 const NAMES = ['Ana USB mic', 'Bogdan jack mic', 'Clara wireless mic', 'Dan table mic'];
 const SEAT = LINUX ? NAMES : micNames(NAMES);
 const LAPTOP = 'Laptop speakers';
+const PHONES = 'Ana headphones';
 const SPEAKER = 'Room speaker';
 
 const faults: string[] = []; // errors in the pages, and rooms that broke off
@@ -397,6 +398,23 @@ const speaker = () => venue('speaker', 2, async (v) => {
   await app.stop();
   t.check('ROOM-14', 'the speaker switched off while it plays: said so, and nothing comes out of the laptop instead; switched on again it plays by itself (HW-18)',
     warned && stray < 1e-5 && backAt > -40 && !(await app.warning()), `${words}; laptop ${Math.round(db(stray))} dB; the speaker afterwards ${Math.round(backAt)} dB`);
+
+  // Headphones the computer plays to, taken out just after Start. The recording once ran on that speaker's clock for its
+  // first half minute, and stopped with it, without a word.
+  await app.pickSpeaker('None');
+  await card.plugSpeaker(PHONES);
+  await card.makeDefault('speaker', PHONES);
+  await app.lookAtDevices();
+  await sleep(500);
+  await app.start();
+  await sleep(1000);
+  await card.unplug(PHONES);
+  await app.lookAtDevices();
+  const goesOn = await talk(v, [[0, 0.5, MIDDLE], [1, 7, SHORT]]);
+  const missing = await app.missing();
+  await app.stop();
+  t.check('ROOM-23', 'the computer’s own speaker or headphones taken out just after Start, with no speaker chosen in the app: the recording goes on, whole',
+    goesOn.ok && missing < 0.5 && !(await app.warning()), `${goesOn.placed.detail}; ${missing.toFixed(1)} s of sound missing`);
 });
 
 /** A speaker so close to the mics that what it plays comes back louder than it was: it howls. */

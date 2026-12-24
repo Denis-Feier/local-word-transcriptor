@@ -17,7 +17,7 @@ import type { Browser, Page } from 'playwright-core';
 import { wordErrorRate } from '../lib/wer.ts';
 import { ROOT, concat, scratch, silence, sleep, suite } from './helpers.ts';
 import { fixtureClips } from './meeting.ts';
-import { Cables, micNames } from './room/cables.ts';
+import { Cables, STEADY_CLOCK, micNames } from './room/cables.ts';
 
 const t = suite('installed');
 const NAME = 'Live Transcriber';
@@ -148,6 +148,10 @@ class Installed {
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEBUGGING}`);
     const page = browser.contexts()[0]?.pages().find((p) => p.url().startsWith('http://127.0.0.1')) as Page;
     try {
+      if (MAC) {
+        await page.addInitScript(STEADY_CLOCK);
+        await page.reload();
+      }
       await page.waitForFunction(`document.getElementById('status')?.dataset.state === 'ready'`, null, { timeout: 120000 });
     } catch (err) {
       await page.screenshot({ path: path.join(OUT, 'not-ready.png') }).catch(() => {});
@@ -302,7 +306,7 @@ try {
   const after = mine();
   t.check('INST-03', 'the updated app opens with the theme, microphone, settings and profile chosen in the old one, and goes on writing, into a new file; the old transcripts are as they were',
     same(still, chosen) && wrong([MIDDLE], goesOn) < 0.3 && Object.keys(files).filter((f) => f.endsWith('.txt')).every((f) => after[f] === files[f]) && Object.keys(after).length > Object.keys(files).length,
-    `${same(still, chosen) ? `kept: ${still.theme}, ${still.mic}, ${(still.profiles as unknown[]).length} profile` : `before ${JSON.stringify(chosen)}, now ${JSON.stringify(still)}`}; ${percent(wrong([MIDDLE], goesOn))} of the words wrong`);
+    `${same(still, chosen) ? `kept: ${still.theme}, ${still.mic}, ${(still.profiles as unknown[]).length} profile` : `before ${JSON.stringify(chosen)}, now ${JSON.stringify(still)}`}; ${percent(wrong([MIDDLE], goesOn))} of the words wrong${wrong([MIDDLE], goesOn) < 0.3 ? '' : `: ${goesOn.join(' | ') || 'nothing written'}\n${log().slice(-1800)}`}`);
 
   // Quit in the middle of a sentence.
   await app.page.locator('#clear').click();

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { _electron } from 'playwright-core';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { ROOT, sleep } from '../helpers.ts';
+import { STEADY_CLOCK } from './cables.ts';
 
 /** One finished line of the transcript, as the server sent it (times in the session's seconds) and the page shows it. */
 export interface HeardLine {
@@ -84,6 +85,7 @@ export class DesktopApp {
     const page = await app.firstWindow({ timeout: 60000 });
     const it = new DesktopApp(app, page, dir, all as Record<string, string>);
     await page.addInitScript(OVERHEAR);
+    if (process.platform === 'darwin') await page.addInitScript(STEADY_CLOCK);
     await page.reload(); // now with it
     await page.waitForFunction(`document.getElementById('status').dataset.state === 'ready'`, null, { timeout: 90000 });
     return it;

@@ -31,6 +31,23 @@ const CABLES = MAC
 /** What the app calls the microphones at seats 1, 2…: as the test names them on a Mac, the cables' own names on Windows. */
 export const micNames = (names: string[]) => (MAC ? names : CABLES.map((cable) => cable.output));
 
+/**
+ * For the page on GitHub's Macs, before its own code. The app records without a speaker, on a timer of Chromium's, and
+ * these virtual Macs run that timer at a third of its speed (0.32 to 0.45, 2026-12-24), so two thirds of the sound never
+ * arrives. Windows, and Linux with every core busy, keep time to a hundredth. Here the recording runs on the virtual
+ * speaker's clock instead, which is right; the hum (-180 dB) keeps Chromium from going back to the timer after 30 s.
+ */
+export const STEADY_CLOCK = `window.AudioContext = class extends AudioContext {
+  constructor({ sinkId, ...options } = {}) {
+    const none = sinkId?.type === 'none';
+    super(none || sinkId === undefined ? options : { ...options, sinkId });
+    if (!none) return;
+    const hum = new ConstantSourceNode(this, { offset: 1e-9 });
+    hum.connect(this.destination);
+    hum.start();
+  }
+};`;
+
 type Answer = { id?: number, value?: unknown, error?: string, ended?: number };
 
 export class Cables implements Sound {
