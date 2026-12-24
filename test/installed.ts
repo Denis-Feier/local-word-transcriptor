@@ -56,7 +56,14 @@ async function until(check: () => Promise<boolean> | boolean, ms: number) {
 
 /** Mac: the app dragged from the .dmg to Applications, over an older one. Windows: the installer, next, next, finish. */
 async function install(installer: string) {
-  if (!MAC) return void (await run(installer, ['/S']));
+  if (!MAC) {
+    try {
+      await run(installer, ['/S'], { timeout: 4 * 60000 }); // it takes a minute and a half
+    } catch (err) {
+      throw new Error(`the installer did not finish: ${await powershell(`Get-Process | Where-Object { $_.MainWindowTitle -or $_.Name -like 'Live*' -or $_.Name -like 'Un*' } | ForEach-Object { "$($_.Name) $($_.Id) [$($_.MainWindowTitle)]" }`)}`, { cause: err });
+    }
+    return;
+  }
   if (installer.endsWith('.app')) { // the last release, built from its tag for an Intel Mac (desktop.yml)
     fs.rmSync(APP, { recursive: true, force: true });
     return void (await run('ditto', [installer, APP]));
@@ -267,6 +274,9 @@ try {
   if (MAC) await app.close();
   const files = mine();
   await install(now);
+  // macOS asks about the microphone again after every update: without a certificate, it takes the new app for another one.
+  // Until that is answered the app shows no window (seen on GitHub's Mac, 2026-12-24).
+  if (MAC) await allowMicrophone(true);
   const [updated, untouched] = [version(), same(mine(), files)];
   const ours = ['desktop/main.ts', 'server.ts', 'public/app.js'].filter((f) => fs.readFileSync(path.join(FILES, f), 'utf8') !== fs.readFileSync(path.join(ROOT, f), 'utf8'));
   app = null;

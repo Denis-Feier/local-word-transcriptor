@@ -1,0 +1,23 @@
+# Temporary: the installed app's test on Windows with the published installer for both versions, to see where it stops.
+name: Probe
+on:
+  push:
+    branches: [claude/project-thread-stj4uq]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - uses: ./.github/actions/cables
+      - shell: bash
+        env: { GH_TOKEN: '${{ github.token }}', DEBUG_INSTALL: '1' }
+        run: |
+          gh release download v1.1.0 -p '*.exe' -D last
+          (for i in $(seq 40); do sleep 10; powershell -NoProfile -Command "Get-Date -Format HH:mm:ss; Get-Process | Where-Object { \$_.MainWindowTitle -or \$_.Name -like 'Live*' -or \$_.Name -like 'Un*' } | ForEach-Object { \"   \$(\$_.Name) \$(\$_.Id) [\$(\$_.MainWindowTitle)]\" }"; done) &
+          node test/installed.ts --before last/*.exe --now last/*.exe
