@@ -126,14 +126,16 @@ This is the maintenance loop. Do all steps; skipping one is how the plan goes st
 | nothing: the ElevenLabs stand-in runs inside the tests (no key, no network) | `UNIT-CLOUD-*`, `PROT-CLOUD-*`, `UI-MODEL-02` | — |
 | the user's own ElevenLabs key in `.env.local` | `ENG-05` only, by hand, **only when the user asks** (§2 rule 9) | the user adds it (`.env.example`) |
 | Linux with PulseAudio (`pulseaudio`, `pactl`, `pacat`) and a screen, or `xvfb-run` | the virtual meeting room, `ROOM-*`; elsewhere it is skipped | `sudo apt install pulseaudio pulseaudio-utils xvfb` |
+| a Mac or Windows with virtual cables (`.github/actions/cables`), on GitHub's computers only | the virtual meeting room there, and the installed app, `INST-*` (they change the computer's sound devices, permissions and installed app, so they refuse to run on anybody's own) | none: the workflows install them |
 | macOS `say` with the Romanian voice *Ioana* | stress tier: the voiced sentence bank (§14.2); without it the fixture's three sentences | built into macOS (System Settings → Accessibility → Spoken Content → System voice → Manage voices) |
 | `hdiutil` (macOS), ~3 GB free disk | stress tier: `STRESS-DISK-01`; WAVs of hours-long meetings | built in |
 | the FLEURS Romanian test set (~500 MB) | the benchmark; off a Mac also the stress tier's voices (§14.1) | `npm run setup:tests` (or the benchmark's first run) |
 | `ps` and `lsof` (macOS, Linux), PowerShell 5.1 (Windows) | stress tier: processes, memory, open files, freezing the server (`test/system.ts`); checked by `STRESS-PRE` | built in |
 
 On GitHub (`.github/workflows/tests.yml`): every pull request and every push to main runs the standard tier on Linux, in
-five jobs at once, and opens the desktop app on Windows and on a Mac (`SMOKE-04/05`; the robot and the accessibility check
-run on that Mac too). The report is on the run's
+five jobs at once, and on Windows and on a Mac opens the desktop app (`SMOKE-04/05`; the robot and the accessibility check
+run on that Mac too) and holds the virtual meeting (§7.8). A pull request that changes what is installed also builds both
+installers and uses them as a person would (`desktop.yml`, §7.9). The report is on the run's
 Summary page, the logs and screenshots of a failed job under its Artifacts. It needs nobody's computer, but it does not
 replace §3: speed is not judged there, and the full and stress tiers need the large models. On Linux the suites run
 under `xvfb-run -a -s "-screen 0 3200x1200x24"`, and Ubuntu 24.04 lets Chromium have its sandbox only after `sudo sysctl
@@ -167,7 +169,9 @@ parallel lanes, phase B ~2.5 h alone); with the groups of 2026-12-18 (`DEV` afte
 | `test/ui/robot.ts` | The robot user (`UI-ROBOT-*`): random, seeded presses, keys, names, mics and server news, and the rules that must hold after every step. A new rule goes into `LOOK` (what the page shows) with a fault planted for it in `UI-ROBOT-02` |
 | `test/ui/a11y.ts` | The page's screens against axe-core's WCAG rules (`UI-A11Y-*`) |
 | `test/private.ts` + `test/record-connections.cjs` | Which computers the desktop app and the server talk to (`SMOKE-04/05`) |
-| `test/room/run.ts`, `app.ts`, `sound.ts` | The virtual meeting room (`ROOM-*`): the rooms and their checks; the desktop app driven by Playwright (`playwright-core`, a dev dependency); the software sound card |
+| `test/room/run.ts`, `app.ts`, `sound.ts` | The virtual meeting room (`ROOM-*`): the rooms and their checks; the desktop app driven by Playwright (`playwright-core`, a dev dependency); the software sound card on Linux |
+| `test/room/cables.ts`, `player.cjs`, `devices.swift` | The room's sound on a Mac and on Windows: virtual cables (drivers: BlackHole; VB-CABLE and Hi-Fi Cable), a hidden Electron window that plays each person into their cable, and on a Mac microphones with names of their own that can be unplugged (aggregate devices). On Windows a mic is unplugged by switching its driver off |
+| `test/installed.ts` | The installed app from its installer to its removal (`INST-*`), its window driven over Chromium's debugging port; only on GitHub's computers |
 | `test/fixtures/ro.wav` | 16 s of clean synthetic Romanian speech, three sentences, silence at −88 dBFS |
 | `test/meeting.ts` | The synthetic meeting for the stress tier: script, N-mic room (up to four), ground truth, streaming and WAV output (§14.2). Also the short room every suite plays for four mics (`fourMicRoom()`), its player (`playMeeting()`) and its judge (`seats()`, `UNIT-SEATS-01`) |
 | `test/stress.ts`, `test/ui/stress.ts` | The stress tier: server-side groups (`--group meet`, `mic3`, `mic4`, `load`, `cap`, `eng`, `conn,conc,tune,disk`) and the page's groups in Electron (`page`, `soak`, `net`) (`STRESS-*`, §14) |
@@ -225,9 +229,10 @@ with their times, from its connection to the server. Five traps, all met on 2026
 
 1. Pick the suite: pure logic → `unit.ts`; server behaviour → `protocol.ts`; speech through a model →
    `scenarios.ts`; anything a person sees or clicks → `ui/run.ts`; what needs the desktop app's own windows, real devices
-   or sound coming out → `room/run.ts`; something that must hold whatever a person does → a
+   or sound coming out → `room/run.ts`; what only the installed app has (its installer, its data folder, the
+   system's permissions) → `installed.ts`; something that must hold whatever a person does → a
    rule of the robot (`ui/robot.ts`).
-2. Give it an id `AREA-TOPIC-NN` (areas: `UNIT`, `PROT`, `SCN`, `KNOWN`, `UI`, `ROOM`, `STATIC`, `SMOKE`, `STRESS`). Write
+2. Give it an id `AREA-TOPIC-NN` (areas: `UNIT`, `PROT`, `SCN`, `KNOWN`, `UI`, `ROOM`, `INST`, `STATIC`, `SMOKE`, `STRESS`). Write
    ids in full in the code: STATIC-03 reads any `AREA-NAME` as an id, so refer to a group as `STRESS-<GROUP>`. Never reuse an
    id; when a test is removed, keep its row with "removed in <commit>".
 3. Write it with `t.check(id, title, ok, detail)`: `title` says what must be true in plain words, `detail` shows the
@@ -238,7 +243,7 @@ with their times, from its connection to the server. Five traps, all met on 2026
 
 ## 7. Test catalogue
 
-How: `auto` = run by `run-all.ts`; `ci` = run by the *Desktop app* workflow on GitHub, on the app it has just built;
+How: `auto` = run by `run-all.ts`; `ci` = run by the *Desktop app* workflow on GitHub, on the app it has just built or installed;
 `manual` = steps an agent can do on this computer; `review` = an agent looks at screenshots or logs; `hardware` = a
 person with real devices (§9); `planned` = designed but not written yet, becomes `auto` when its test exists
 (STATIC-03 does not check `planned` rows).
@@ -807,10 +812,14 @@ Windows and Linux (§14.1): on Windows and Linux the meetings are voiced by FLEU
 
 ### 7.8 The virtual meeting room (`test/room/run.ts`)
 
-The hardware checklist (§9) and part of §8.2, done by the desktop app itself on Linux: its real windows, a real mouse,
+The hardware checklist (§9) and part of §8.2, done by the desktop app itself: its real windows, a real mouse,
 devices of a software sound card, two to four people talking (the fixture's voice, each mic hearing the others 12 dB
 down, with its own noise, lag and gain, as in §14.2). Words are Parakeet 110M's. Each line is judged with `seats()`
 (on its speaker's mic, none twice, nobody missing). §5 says how the room is built, §9 what it leaves to people.
+
+All of it is held on Linux. On GitHub's Mac and Windows computers the rooms with two mics are held as well (`ROOM-01…08`,
+`ROOM-17…21`), through virtual cables: there it is the system's own sound, device lists, unplugging and menus that are
+tested. The rooms with a speaker, four mics, a second display or an 8 kHz device are Linux's alone.
 
 | Id | What is checked | Pass when | How |
 |---|---|---|---|
@@ -837,6 +846,24 @@ down, with its own noise, lag and gain, as in §14.2). Words are Parakeet 110M's
 | `ROOM-21` | All rooms | none broke off; no error in any page, but for Chromium's own words when a speaker is taken away or the server quits | auto |
 | `ROOM-22` | The four mics of `ROOM-10`, two people at the same time, four pairs (HW-24) | at least 5 of the 8 sentences on their speaker's mic for the most part of their length | auto |
 | `KNOWN-02` | The same four pairs | every sentence on its speaker's mic, whole — **known limit** (§10.2) | auto |
+
+### 7.9 The installed app (`test/installed.ts`)
+
+What a person who downloads the app does with it, on GitHub's Mac and Windows computers (`desktop.yml`: before every release,
+and on a pull request that changes what is installed): the last release is installed and used, the new installer goes over
+it, and then the new app starts as on a computer that never had it. Somebody talks into a virtual microphone; the model is
+the one the app carries. A pull request is tested on an Intel Mac, with both versions built for it, as GitHub's Apple
+Silicon Macs are often taken for hours; a release on Apple Silicon, with the `.dmg` people download.
+
+| Id | What is checked | Pass when | How |
+|---|---|---|---|
+| `INST-01` | The last release: installed (Windows: the installer, silently; Mac: from the `.dmg` into Applications), opened, a mic and a theme chosen, settings changed, a profile *Ana* made and given to Mic 1, a sentence said | ready with the model it carries; under 30 % of the words wrong | ci |
+| `INST-02` | The new version installed over it, on Windows while the old one is open (a Mac's Finder refuses that) | the app's files are this build's; on Windows one entry under installed programs and both shortcuts open it; the transcripts, `settings.json`, `profiles.json` and `.env.local` are byte for byte as they were | ci |
+| `INST-03` | The updated app opened | the theme, the mic, the settings, the profile and its mic as before; a sentence is written, into a new file; the old transcripts as they were | ci |
+| `INST-04` | Closed (Cmd+Q; the window's ×) 4 s into a sentence (`DESK-08`) | what was said is the last line of the `.txt`; within 14 s no process of the app is left | ci |
+| `INST-05` | The first time, without internet: no data folder, the app's connections blocked (the firewall; on a Mac the whole computer's) (`DESK-03`) | its own program cannot reach the internet; ready; under 30 % of the words wrong; no warning; nothing downloaded | ci |
+| `INST-06` | The microphone refused in the system's settings, then Start (`DESK-06`) | the message says the microphone is blocked and where it is allowed on this system, not in a browser; nothing records | ci |
+| `INST-07` | Windows: uninstalled | the app is gone, the transcripts stay | ci |
 
 ## 8. Checks not automated yet
 
@@ -865,13 +892,13 @@ Open `test-results/<run>/screenshots/` and check:
 | Id | Steps | Pass when |
 |---|---|---|
 | DESK-01 | `LT_TEST=1 SETTINGS_FILE=<tmp>/s.json TRANSCRIPTS_DIR=<tmp>/t env -u ELECTRON_RUN_AS_NODE npm run app`; wait 15 s; read `~/Library/Application Support/<app>/logs/server.log` (the app's log, append-only) | the log shows "ready"; quit with Ctrl+C |
-| DESK-02 | GitHub Actions → *Desktop app* → Run workflow (only when the user asks) | both jobs green (smoke test, then `SMOKE-03` on the built app, on macOS and Windows), `.dmg` and `.exe` artifacts present (each ~1.2 GB: they carry the default model) |
-| DESK-03 | First run with no models: from source, `MODELS_DIR=<empty tmp>` with DESK-01; the installed app on a computer that never had it (or with its data folder's `models/` emptied), offline | from source the page shows download progress, then ready; the installed app is ready with the model it carries and downloads nothing |
+| DESK-02 | GitHub Actions → *Desktop app* → Run workflow (only when the user asks) | both jobs green (smoke test, then `SMOKE-03` on the built app and `INST-*` on the installed one, on macOS and Windows), `.dmg` and `.exe` artifacts present (each ~1.2 GB: they carry the default model) |
+| DESK-03 (`INST-05`) | First run with no models: from source, `MODELS_DIR=<empty tmp>` with DESK-01; the installed app on a computer that never had it (or with its data folder's `models/` emptied), offline | from source the page shows download progress, then ready; the installed app is ready with the model it carries and downloads nothing |
 | DESK-04 (`ROOM-16`) | Caption window with a second display (person) | opens on the other display, full screen |
 | DESK-05 (`ROOM-18`) | Second launch while running | focuses the existing window |
-| DESK-06 | macOS microphone permission denied (person) | the page explains how to allow it |
+| DESK-06 (`INST-06`) | macOS microphone permission denied (person) | the page explains how to allow it |
 | DESK-07 (`ROOM-17`) | File / Help menu items | open the transcripts, logs and models folders |
-| DESK-08 (`ROOM-19`) | Quit while someone speaks (person) | the last sentence is in the transcript file |
+| DESK-08 (`ROOM-19`, `INST-04`) | Quit while someone speaks (person) | the last sentence is in the transcript file |
 | DESK-09 | The desktop window (sandboxed, the app's permission rules) can pick an output: Electron with `--use-fake-device-for-media-stream`, `enumerateDevices()` + `AudioContext.setSinkId(<output id>)`, no sound played | outputs listed with names, `setSinkId` succeeds, an unknown id fails with `NotFoundError` |
 | DESK-10 (`ROOM-17`) | Help → *User manual* (`npm run app`, or the packaged app) | opens `Live-Transcriber-Manual-RO.pdf` when the system language is Romanian, `-EN.pdf` otherwise, in the system's PDF viewer |
 | DESK-11 | The ElevenLabs key in the desktop app, never a real one: start a stand-in (`fakeElevenLabs`, e.g. from a scratch script), then DESK-01 with `ENV_FILE=<tmp>/.env.local` holding `ELEVENLABS_API_KEY=test-key` and `ELEVENLABS_BASE_URL=<its url>`; the packaged app reads `.env.local` from its data folder | the cloud model is in the menu and gets ready (`server.log`); without the file it is not offered |
@@ -922,8 +949,8 @@ runs it, and the agent analyses the recordings.
 request, with the real app and software devices on Linux. What it cannot say, and a person still does before a release
 that touches audio: two real Bluetooth headsets on one Mac (HW-22), a Mac that switches its input to a Bluetooth
 speaker (HW-20), a Bluetooth speaker's delay (HW-15), where a real speaker howls (HW-16), and one real meeting
-(HW-21, which also covers HW-11). Until the room also runs on a Mac and on Windows (step 3 of the QA plan), those two systems' own sound is
-checked only here.
+(HW-21, which also covers HW-11). The rooms with two mics are held on a Mac and on Windows too, through virtual
+cables; a real microphone's own driver is met only here.
 
 **Setup:** `DEBUG=1 npm start` in a terminal (keep its output), open the page, turn on **Save audio**, choose the
 devices. Note the devices (name, type: built-in / USB / jack / Bluetooth / wireless kit), the room, and the
@@ -1050,7 +1077,7 @@ Useful tools: `DEBUG=1` server logs (`[final #n mic m] … ms: text`, `dropped, 
 | Two mics: devices coming and going, 8 kHz, a mic that sends no sound | `UI-DEV-*`, `SCN-06`; unplugged 10 times over 40 minutes while recording (attribution, the first sentence back, files): `STRESS-DEV-01`; with the real app and software devices: `ROOM-08`, `ROOM-11` | real Bluetooth (`HW-22`) |
 | Muting a mic (the page's Mute button): silence to the transcript, saved audio and speaker; not remembered | `UI-MUTE-*`, `VIS-09`; in the real app, with the speaker: `ROOM-09` | the saved WAV of a muted mic is not checked (it gets the same zeros the server gets) |
 | Speaker in the room: choosing, volume, coming and going, meters before Start | `UI-SPK-*`, `DESK-09`, `VIS-07`; what really comes out of it, its delay, howling, the text while it plays: `ROOM-12…15` | real speakers only in §9 (`HW-15`, `HW-16`, `HW-20`); auto gain on the speaker (§10.2) |
-| Desktop app | `STATIC-02`, CI smoke, `DESK-*`; its windows, menus, second launch, quitting and coming back, on Linux: `ROOM-16…20`; its `.env.local` (the ElevenLabs key): `DESK-11`; quitting while a model loads: `PROT-RUN-03/04` (the same `shutdown()` the app's message runs, started by a signal); plug and play (nothing to install or download: the default model, the voice detector and the Visual C++ runtime inside the installers): `STATIC-08`, `UNIT-BUNDLE-01…03`, `UNIT-MODEL-04` (no NeMo model offered without `python/`), and on the built app `SMOKE-03` (CI) | packaged app UI not automated; the quit itself only by `DESK-08`; `SMOKE-03` runs on GitHub's machines, which have the Visual C++ runtime installed, so it shows the app loads its own copy first, not that a computer without one works: that is `DESK-03` on such a computer |
+| Desktop app | `STATIC-02`, CI smoke, `DESK-*`; its windows, menus, second launch, quitting and coming back: `ROOM-16…20` (on a Mac and Windows `ROOM-17…20`); installed, updated from the last release, first opened offline, closed, its microphone refused, removed: `INST-*`; its `.env.local` (the ElevenLabs key): `DESK-11`; quitting while a model loads: `PROT-RUN-03/04` (the same `shutdown()` the app's message runs, started by a signal); plug and play (nothing to install or download: the default model, the voice detector and the Visual C++ runtime inside the installers): `STATIC-08`, `UNIT-BUNDLE-01…03`, `UNIT-MODEL-04` (no NeMo model offered without `python/`), and on the built app `SMOKE-03` (CI) | the systems' own warnings about an app without a signature, and their question about the microphone (the tests answer it beforehand); an update on Apple Silicon only before a release; `SMOKE-03` runs on GitHub's machines, which have the Visual C++ runtime installed, so it shows the app loads its own copy first, not that a computer without one works: that is `DESK-03` on such a computer |
 | User manual (PDFs, Help menu, release assets) | `STATIC-05`, `DESK-10`; content and screenshots reviewed by the user-manual skill on every rebuild | whether the text still matches the app is checked only when the manual is rebuilt (before each tag) |
 | Docker | `DOCK-01`; the image leaves out the recordings and settings: `STATIC-09`; `docker compose down` while the model loads: `PROT-RUN-03/04` (the same SIGTERM, outside a container) | manual only |
 | Source code: syntax and types (the TypeScript migration, `docs/typescript-migration.md`) | `STATIC-01` (every `.js` parses), `STATIC-06` (`tsc` passes on the server side, the page and the tests; every file is checked under `strict`, the tests without `noImplicitAny`), `STATIC-07` (the committed `public/*.js` is a fresh emit of `web/*.ts`) | `test/ui/preload.cjs` (Electron's preload, CommonJS) is parsed but not type-checked |

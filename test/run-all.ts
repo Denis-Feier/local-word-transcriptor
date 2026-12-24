@@ -212,7 +212,7 @@ function staticChecks() {
   // The plan and the tests must agree: every test id in the code is described in TESTING.md, and every
   // automated id in TESTING.md exists in the code.
   const plan = fs.readFileSync(path.join(ROOT, 'TESTING.md'), 'utf8');
-  const ID = /\b(?:STATIC|UNIT|PROT|SMOKE|SCN|KNOWN|UI|ROOM|STRESS)-[A-Z0-9]+(?:-[0-9]+)?\b/g;
+  const ID = /\b(?:STATIC|UNIT|PROT|SMOKE|SCN|KNOWN|UI|ROOM|INST|STRESS)-[A-Z0-9]+(?:-[0-9]+)?\b/g;
   const inCode = new Set(files.filter((f) => f.startsWith('test')).flatMap((f) => fs.readFileSync(path.join(ROOT, f), 'utf8').match(ID) ?? []));
   for (const c of cases) inCode.add(c.id);
   const planRows = plan.split('\n').filter((l) => /^\| `?[A-Z]+-[A-Z0-9-]+`? \|/.test(l));

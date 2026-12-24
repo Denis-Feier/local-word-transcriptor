@@ -349,7 +349,7 @@ try {
   }
 } catch (err: any) {
   await app?.picture('broke-off');
-  t.check('INST-00', 'the installed app’s test ran to its end', false, `${err.stack ?? err}\ndevices: ${(await cables.devices().catch(() => [])).join(', ')}`);
+  t.check('INST-RUN', 'the installed app’s test ran to its end', false, `${err.stack ?? err}\ndevices: ${(await cables.devices().catch(() => [])).join(', ')}`);
 } finally {
   await internet(true).catch(() => {});
   fs.writeFileSync(path.join(OUT, 'server.log'), log());
