@@ -147,7 +147,8 @@ const TARGET = (part: number, at: number, along: number) => `(() => {
     kind: el.tagName === 'SELECT' ? 'choose' : el.tagName === 'INPUT' && (el.type === 'text' || el.type === 'search') ? 'type' : 'press',
     x, y,
     cover: reached ? null : hit ? hit.outerHTML.slice(0, 100) : 'nothing: it is outside the window',
-    behind: Boolean(hit && !reached && [drawer, stage].some((top) => top.contains(hit) && !top.contains(el))),
+    // An open profile menu lies over what is under it until it is closed, as the drawer and the projector do.
+    behind: Boolean(hit && !reached && [drawer, stage, document.querySelector('.mic-menu')].some((top) => top?.contains(hit) && !top.contains(el))),
   };
 })()`;
 
@@ -191,8 +192,13 @@ class Person {
     this.win.webContents.on('render-process-gone', (_e, d) => this.errors.push(`the page's process ended: ${d.reason}`));
   }
 
+  /** The page's answer. A page that gives none in 30 s stands still: said so, instead of waiting with it. */
   js<T = any>(code: string): Promise<T> {
-    return this.win.webContents.executeJavaScript(code);
+    let timer: NodeJS.Timeout;
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`the page gave no answer in 30 s to: ${code.trim().slice(0, 100)}`)), 30000);
+    });
+    return Promise.race([this.win.webContents.executeJavaScript(code), late]).finally(() => clearTimeout(timer));
   }
 
   pick<T>(list: readonly T[]): T {
@@ -604,7 +610,7 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
     };
     await person.js(`(() => { const f = window.__fake; f.present = f.devices.map((d) => d.deviceId); navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
       document.querySelector('[data-mic-mode="shared"]').click(); document.getElementById('tuningReset').click();
-      for (const b of document.querySelectorAll('#levels .mute[aria-pressed="true"]')) b.click(); return true; })()`);
+      for (const b of document.querySelectorAll('#levels .muted .mute')) b.click(); return true; })()`);
     await record(false);
     const had = (await check(steps)).finals.length;
     await record(true);
@@ -612,10 +618,14 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
     while (Date.now() - started < 30000 && (await check(steps)).finals.length === had) await sleep(300);
     await record(false);
     let look = await check(steps);
+    const stopped = Date.now();
     for (let calm = 0; calm < 8; await sleep(300)) { // 2.4 s with nothing new
       const next = await check(steps);
       calm = next.partials.length || next.finals.length !== look.finals.length ? 0 : calm + 1;
       look = next;
+      if (Date.now() - stopped < 30000) continue;
+      faults.add(`30 s after the last Stop the page is not at rest: ${look.recording ? 'recording' : 'stopped'}, ${look.finals.length} lines, not finished: ${look.partials.join(' | ') || 'none'}; the server: ${server.log().trim().split('\n').slice(-6).join(' / ')}`);
+      break;
     }
     const name = /([\w.-]+\.txt)/.exec(await person.js<string>(`document.getElementById('file').textContent`))?.[1];
     const saved = name ? fs.readFileSync(path.join(server.transcripts, name), 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] (Mic \d: )?/, '')) : [];

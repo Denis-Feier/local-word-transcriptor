@@ -47,6 +47,11 @@ app.whenReady().then(async () => {
   };
   const win = newWindow();
   const js = (code, w = win) => w.webContents.executeJavaScript(code);
+  /**
+   * A page hears of the system's new appearance with its next frame, and a hidden window may not draw one for seconds
+   * (measured 2026-12-24: 5 of 10 changes unheard after 3 s; with a picture asked for, all within 0.1 s).
+   */
+  const frame = (w = win) => w.webContents.capturePage().catch(() => {});
   // capturePage now and then fails with UnknownVizError (Chromium's compositor, not the page; 2 of 6 runs on
   // 2026-11-01, each time at another screenshot). Retry; a screenshot that still fails is left out of the visual
   // review (§8.1) instead of ending the run before the remaining checks.
@@ -145,7 +150,10 @@ app.whenReady().then(async () => {
     await openShelf();
     const firstDark = await look();
     nativeTheme.themeSource = 'light';
-    await until(async () => (await look()).theme !== 'simple-dark', 3000);
+    await until(async () => {
+      await frame(tw);
+      return (await look()).theme !== 'simple-dark';
+    }, 3000);
     const followed = await look();
     await tw.loadURL(shelf.url);
     await waitFor((x) => x.status === 'ready', 10000, tw);
@@ -758,7 +766,7 @@ app.whenReady().then(async () => {
     }
     nativeTheme.themeSource = 'light';
     await until(() => js(`matchMedia('(prefers-color-scheme: light)').matches`, tw), 3000);
-    await sleep(500); // the page has heard of the change by now (UI-THEME-01)
+    for (let i = 0; i < 5; i++, await sleep(100)) await frame(tw); // the page has heard of the change by now (UI-THEME-01)
     const afterSystem = await look();
     await press('Escape');
     t.check('UI-THEME-10', 'storage that takes no theme (full, or the site\'s data blocked): the chosen theme lasts until the page closes; T goes on from it, and the system turning light does not replace it',
