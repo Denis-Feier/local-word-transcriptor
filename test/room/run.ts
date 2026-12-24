@@ -384,13 +384,11 @@ const howl = () => venue('howl', 1, async ({ app, card }) => {
   await speech.done;
   await sleep(4000);
   const howling = await level();
-  const volume = app.page.locator('#speakerVolume');
-  const loud = await volume.inputValue();
-  await volume.focus();
-  while (Number(await volume.inputValue()) > 20) await volume.press('ArrowLeft'); // 5 % each
+  const loud = await app.page.locator('#speakerVolume').inputValue();
+  await app.setVolume(20);
   await sleep(4000);
   const turnedDown = await level();
-  t.check('ROOM-15', 'a speaker too close to the mic howls; turning its volume down stops it (HW-16)', howling > -20 && turnedDown < -45, `at ${loud} % ${Math.round(howling)} dB, then at ${await volume.inputValue()} % ${Math.round(turnedDown)} dB`);
+  t.check('ROOM-15', 'a speaker too close to the mic howls; turning its volume down stops it (HW-16)', howling > -20 && turnedDown < -45, `at ${loud} % ${Math.round(howling)} dB, then at ${await app.page.locator('#speakerVolume').inputValue()} % ${Math.round(turnedDown)} dB`);
 });
 
 // ---------- windows ----------
@@ -415,8 +413,7 @@ const windows = () => venue('windows', 2, async (v) => {
   await app.pickMic(2, SEAT[1]);
   await app.pickSpeaker(SPEAKER);
   await app.page.locator('header [data-set-theme="sens-light"]').click();
-  await app.page.locator('#speakerVolume').focus();
-  for (let i = 0; i < 4; i++) await app.page.keyboard.press('ArrowLeft'); // 80 → 60 %
+  await app.setVolume(60); // it is 80 at first
 
   // The projector: a second display. The virtual screen is one wide one, so the app is told that its right half is another.
   await app.app.evaluate(({ screen }) => {
