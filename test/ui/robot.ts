@@ -629,8 +629,17 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
       faults.add(`30 s after the last Stop the page is not at rest: ${look.recording ? 'recording' : 'stopped'}, ${look.finals.length} lines, not finished: ${look.partials.join(' | ') || 'none'}; the server: ${server.log().trim().split('\n').slice(-6).join(' / ')}`);
       break;
     }
-    const name = /([\w.-]+\.txt)/.exec(await person.js<string>(`document.getElementById('file').textContent`))?.[1];
-    const saved = name ? fs.readFileSync(path.join(server.transcripts, name), 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] (Mic \d: )?/, '')) : [];
+    // The page and the file, until they agree: on a slow computer a last sentence can still be on its way to both.
+    const file = async () => {
+      const name = /([\w.-]+\.txt)/.exec(await person.js<string>(`document.getElementById('file').textContent`))?.[1];
+      return { name, saved: name ? fs.readFileSync(path.join(server.transcripts, name), 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] (Mic \d: )?/, '')) : [] };
+    };
+    let { name, saved } = await file();
+    while (!same(look.finals, saved) && Date.now() - stopped < 60000) {
+      await sleep(500);
+      look = await check(steps);
+      ({ name, saved } = await file());
+    }
     if (look.finals.length <= had) {
       const shown = await person.js<string>(`JSON.stringify({ status: document.getElementById('statusText').textContent, start: !document.getElementById('toggle').disabled, mics: [...document.querySelectorAll('#mics select')].map((x) => x.selectedOptions[0]?.text),
         levels: [...document.querySelectorAll('#levels .level')].map((l) => l.innerText.replace(/\\s+/g, ' ')), error: document.getElementById('error').textContent, behind: document.getElementById('behind').hidden ? '' : document.getElementById('behind').textContent })`);

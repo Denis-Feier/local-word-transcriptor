@@ -111,6 +111,12 @@ app.whenReady().then(async () => {
     for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (await fn()) return true;
     return false;
   };
+  /** Gives a window's page this size, and waits until the page has heard of it: with its next frame, which a hidden window may not draw for long. A menu closes on it. */
+  const resize = async (w, width, height) => {
+    await js(`window.__size = ''; addEventListener('resize', () => (window.__size = innerWidth + ' ' + innerHeight)); true`, w);
+    w.setContentSize(width, height);
+    await until(async () => (await frame(w), (await js('window.__size', w)) === `${width} ${height}`), 3000);
+  };
   const closeWindow = (w) => new Promise((resolve) => (w.once('closed', resolve), w.close())); // close() lets the page say goodbye
 
   try {
@@ -1379,14 +1385,14 @@ app.whenReady().then(async () => {
 
       // The button takes the 40 px the design left after the menu: nothing else moves, also at phone width.
       const layoutOwn = { start: await box('#toggle'), settings: await box('#openSettings'), select: await box('#mics .field select'), free: await box('#mics .field.free select'), button: await box('.mic-prof[data-for-mic="0"]') };
-      pw.setContentSize(390, 900);
+      await resize(pw, 390, 900);
       await sleep(400);
       const phone = await p(`(() => { const b = document.querySelector('.mic-prof').getBoundingClientRect(); const s = document.querySelector('#mics .field select').getBoundingClientRect(); return { scroll: document.documentElement.scrollWidth > document.documentElement.clientWidth, button: [Math.round(b.width), Math.round(b.height)], gap: Math.round(b.left - s.right), right: Math.round(b.right), freeRight: Math.round(document.querySelector('#mics .field.free select').getBoundingClientRect().right) }; })()`);
       await shot('profiles-phone', pw);
 
       // Calibrating from the main page (step 5): Calibrate Mic 2… in Mic 2's menu and Calibrate a person… in Settings ›
       // Profiles open the calibration's window (window.open, recorded here); a profile a calibration made says so on its card.
-      pw.setContentSize(1100, 900);
+      await resize(pw, 1100, 900);
       await p(`window.__opened = []; window.__focused = 0; window.__told = []; window.open = (url, name, features) => (window.__opened.push([url, name, features]), (window.__win = { closed: false, focus: () => window.__focused++, postMessage: (msg, origin) => window.__told.push([msg, origin]) })); true`);
       await clickSel('.mic-prof[data-for-mic="1"]');
       await sleep(150);
