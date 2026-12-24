@@ -2516,6 +2516,25 @@ t.check('UNIT-CLOUD-06', 'closed mid-sentence (Ctrl+C, the window closed): the s
   t.check('UNIT-VOICE-04', 'a mic that delivers its audio 0.26 to 0.35 s after another, or before it: what it only overhears still stands out by hardly anything, and its own person by far more',
     lags.every(({ overhears, people }) => overhears.every((x) => x < 1) && people.every((x) => x > 4)),
     lags.map(({ ms, overhears, people }) => `${ms} ms: overhears ${overhears.map((x) => x.toFixed(1)).join(', ')} dB, own ${people.map((x) => x.toFixed(1)).join(', ')} dB`).join('; '));
+  // 0.6 s of speech in a noisy room (-45 dBFS), which mic 2 hears 7 dB quieter than mic 1; in one of its frames there is
+  // a click, all of it over 2 kHz. Ten draws of the noise and of what is said.
+  const scores = (click: boolean) => Array.from({ length: 10 }, () => {
+    const g = new CrosstalkGate(2, config.crosstalkDb);
+    const said = syllables();
+    const [from, to] = [60, 78]; // frames
+    const samples = (heard: (i: number) => number, i: number, clicks: boolean) => Float32Array.from({ length: 512 }, (_, k) => {
+      const at = (hz: number) => Math.sin((2 * Math.PI * hz * (i * 512 + k)) / SR);
+      return (i >= from && i < to ? 1.2 * Math.sqrt(heard(i)) * (at(400) + 0.4 * at(1100)) : 0) + 0.0195 * (random() - 0.5) + (clicks ? 0.03 * at(3000) : 0);
+    });
+    for (let i = 0; i < to + 30; i++) {
+      const mics = [samples((n) => said[n], i, false), samples((n) => 0.2 * said[n], i, click && i === from + 8)];
+      g.push(mics.map((x) => ({ samples: x, level: rms(x), loud: i >= from && i < to, index: i })));
+    }
+    return g.ownVoice(1, (from * 512) / SR, (to * 512) / SR);
+  });
+  const [without, clicked] = [scores(false), scores(true)].map((xs) => Math.max(...xs));
+  t.check('UNIT-VOICE-05', 'a click of one frame in 0.6 s that a mic only overhears, in a noisy room: still nobody\'s own voice (under 1)',
+    without < 1 && clicked < 1, `ten times: at most ${without.toFixed(2)}, with a click ${clicked.toFixed(2)}`);
 }
 
 // ---------- crosstalk gate and two-mic session (need Silero) ----------

@@ -1,5 +1,5 @@
 import { FRAME } from './vad.ts';
-import { BANDS, REACH, bandPowers, standsOut } from './voices.ts';
+import { BANDS, REACH, SMEARED, bandPowers, standsOut } from './voices.ts';
 import { SAMPLE_RATE } from './wav.ts';
 import type { Frame, NoiseFloor as Floor } from '../types/audio.ts';
 
@@ -18,7 +18,8 @@ const SETTLE = 16; // frames (~0.5 s) after the mics changed in mid-meeting in w
 const FEW = 12; // frames of speech (~0.4 s): fewer say nothing about whose voice they are (ownVoice)
 const STANDS_OUT = 0.9; // how far a mic's speech must stand out to be its own person's, as a share of how much its level swings,
 const AND_IN_SHORT = 6; // plus this divided by the frames of speech: a word or two can stand out by chance (ownVoice)
-const OUTSTANDING = 0.9; // ownVoice() asks how far a sentence's most outstanding frames stand out: the one 90 % are below
+const OUTSTANDING = 0.9; // ownVoice() asks how far a sentence's most outstanding frames stand out: the one 90 % are below,
+// and in a short one the one under a click's (SMEARED), which nobody's voice is as short as
 const THEIRS_DB = 3; // a moment that stands out no more than this from what the other mics heard may be another person's (ownPart)
 const OURS_DB = 4; // and one that stands out more than this is this mic's own person's
 const OURS_WEIGHT = 4; // one moment of the mic's own person outweighs this many of another's: two people at once share most moments
@@ -241,7 +242,8 @@ export class CrosstalkGate {
   ownVoice(mic: number, start: number, end: number) {
     const { frames, swing } = this.#standsOut(mic, start, end);
     if (!frames.length) return NaN;
-    const most = (band: number) => frames.map(({ over }) => over[band]).sort((a, b) => a - b)[Math.floor(OUTSTANDING * (frames.length - 1))];
+    const outstanding = Math.min(Math.floor(OUTSTANDING * (frames.length - 1)), frames.length - 1 - SMEARED); // FEW is well over SMEARED
+    const most = (band: number) => frames.map(({ over }) => over[band]).sort((a, b) => a - b)[outstanding];
     return mean(swing.map((deviation, band) => most(band) / Math.max(1, deviation))) / (STANDS_OUT + AND_IN_SHORT / frames.length);
   }
 
