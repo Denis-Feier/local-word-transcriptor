@@ -125,8 +125,26 @@ function unexplained(target: Float64Array, sources: Float64Array[]) {
   return rest;
 }
 
-/** Per frame looked at and per band: how far the mic stands out (dB); and per band, how much its own level swings (dB). */
+/**
+ * For each mic, the frames that say nothing because its sound was lost there: a computer that cannot keep up for a
+ * moment gets no sound from one mic and puts digital silence in its place, while the other mics go on. With the frames
+ * whose average reaches into it, and those that lack its echo. A mic silent for most of the frames `at` lost nothing: it
+ * is muted, not connected, or sends nothing while its person says nothing.
+ */
+function soundLost(power: Float64Array[][], at: number[]): boolean[][] {
+  return power[0].map((frames, mic) => {
+    const silent = Array.from(frames, (_, i) => power.every((mics) => mics[mic][i] === 0));
+    const often = at.filter((i) => silent[i]).length > at.length / 2;
+    return silent.map((_, i) => !often && silent.slice(Math.max(0, i - SMEARED), i + SMOOTH + 1).includes(true));
+  });
+}
+
+/**
+ * The frames that could be judged (not those where a mic's sound was lost); per frame and band, how far the mic stands
+ * out (dB); and per band, how much its own level swings (dB).
+ */
 export interface StandsOut {
+  at: number[];
   over: number[][];
   swing: number[];
 }
@@ -138,19 +156,23 @@ export interface StandsOut {
  * those frames: the more it goes up and down, by a clean voice in a quiet room or by a filter that takes away part of
  * what a mic overhears, now more, now less, the more is left unexplained of what it only overhears.
  */
-export function standsOut(power: Float64Array[][], mic: number, at: number[]): StandsOut {
+export function standsOut(power: Float64Array[][], mic: number, frames: number[]): StandsOut {
   const smoothed = power.map((mics) => mics.map(smooth));
   const levels = smoothed.map((mics) => mics.map((frames) => frames.map(dB)));
+  const lost = soundLost(power, frames);
+  const both = (other: number, lag: number) => frames.filter((i) => !lost[mic][i] && !lost[other][i + lag]);
   // One lag per mic, the same in every band: where the two mics' levels are most alike.
   const lags = power[0].map((_, other) => {
     let best = { lag: 0, alike: -Infinity };
     if (other === mic) return 0;
     for (let lag = -LAG; lag <= LAG; lag++) {
-      const alike = levels.reduce((sum, mics) => sum + correlation(mics[mic], mics[other], at, lag), 0);
+      const heard = both(other, lag);
+      const alike = levels.reduce((sum, mics) => sum + correlation(mics[mic], mics[other], heard, lag), 0);
       if (alike > best.alike) best = { lag, alike };
     }
     return best.lag;
   });
+  const at = frames.filter((i) => lags.every((lag, other) => !lost[other][i + lag]));
   // A mic without signal (muted, or not connected) explains nothing, and beside it no moment would count as a quiet one.
   const live = power[0].map((_, other) => other).filter((other) => other !== mic && power.some((mics) => at.some((i) => mics[other][i + lags[other]] > SILENCE)));
   const bands = smoothed.map((mics) => {
@@ -168,5 +190,5 @@ export function standsOut(power: Float64Array[][], mic: number, at: number[]): S
     const rest = unexplained(target, [own.map(() => quietest), ...others, ...echoes].map(share));
     return target.map((p, k) => dB(p / Math.max(SILENCE, p - rest[k])));
   });
-  return { over: at.map((_, k) => bands.map((band) => band[k])), swing: levels.map((mics) => deviation(at.map((i) => mics[mic][i]))) };
+  return { at, over: at.map((_, k) => bands.map((band) => band[k])), swing: levels.map((mics) => deviation(at.map((i) => mics[mic][i]))) };
 }

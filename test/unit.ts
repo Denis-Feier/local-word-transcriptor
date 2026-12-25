@@ -2566,6 +2566,16 @@ t.check('UNIT-CLOUD-06', 'closed mid-sentence (Ctrl+C, the window closed): the s
   const alone = most([sum(first), silent], 0);
   t.check('UNIT-VOICE-03', 'a silent mic (muted, or not connected) changes nothing in how far another stands out; with no other mic to be heard, a person\'s own does',
     withSilent.every((x) => x < 2 && x === withSilent[0]) && alone > 4, `${withSilent.map((x) => `${x.toFixed(1)} dB`).join(', ')} beside none, one and two silent mics; alone ${alone.toFixed(1)} dB`);
+  // The first mic's sound lost for 0.3 s and 0.6 s (digital silence): what the second overhears there stands out from
+  // nothing, so those frames are not judged; two people at once are still told apart by the others.
+  const holes = [10, 20].map((length) => {
+    const lose = (x: Float64Array) => x.map((p, i) => (i >= 80 && i < 80 + length ? 0 : p));
+    return { judged: standsOut([[lose(sum(first)), sum(late(first))]], 1, at).at.length, overhears: most([lose(sum(first)), sum(late(first))], 1),
+      people: [0, 1].map((mic) => most([lose(sum(first, late(second))), sum(second, late(first))], mic)) };
+  });
+  t.check('UNIT-VOICE-06', 'one mic\'s sound lost for 0.3 s and 0.6 s while the other goes on: those moments are left out, what a mic only overhears still stands out by hardly anything, and each of two people talking at once by far more',
+    holes.every(({ judged, overhears, people }, k) => judged < 200 - 10 * (k + 1) && judged > 180 - 10 * (k + 1) && overhears < 1 && people.every((x) => x > 4)),
+    holes.map(({ judged, overhears, people }) => `${judged} of 200 frames judged, overhears ${overhears.toFixed(1)} dB, own ${people.map((x) => x.toFixed(1)).join(', ')} dB`).join('; '));
   // How much later the second mic delivers what it hears: 0.26 s to 0.35 s, and the same for the first mic.
   const lags = [8, 9, 11].map((by) => ({
     ms: by * 32,
@@ -3180,7 +3190,7 @@ if (!silero) {
   // other three people 12 dB down through the room), frame by frame as the page sends it. The stand-in model writes
   // the words heard for most of a line's time on that line's mic, as a model that hears the bleed would: the mic's own
   // person counts four times (12 dB) as much as someone it overhears.
-  const playRoom = async (m: any, { ownWords = false, jumble = false, onFrame = () => {} }: { ownWords?: boolean, jumble?: boolean, onFrame?: (i: number, session: Session) => void } = {}) => {
+  const playRoom = async (m: any, { ownWords = false, jumble = false, noiseDb = -Infinity, lost = [], onFrame = () => {} }: { ownWords?: boolean, jumble?: boolean, noiseDb?: number, lost?: { mic: number, from: number, to: number }[], onFrame?: (i: number, session: Session) => void } = {}) => {
     const sent: any[] = [];
     const out = scratch('session-room');
     const items = truth(m);
@@ -3204,12 +3214,21 @@ if (!silero) {
     session.setOptions({ saveAudio: true });
     const room = new Room(m);
     const sentSec = MICS.map(() => 0);
+    const noise = 10 ** (noiseDb / 20) * Math.sqrt(3); // the room's own, dBFS, the same on every mic
+    let seed = 11;
     for (let i = 0; i < m.chunks; i++) {
       const frame = room.frame(i); // null while the page reopens its capture
       if (!frame) continue;
       const count = new Uint32Array(frame, 0, 1)[0];
       for (let mic = 0; mic < count; mic++) sentSec[mic] += 0.1;
-      session.audio(new Float32Array(frame, 4), count);
+      const samples = new Float32Array(frame, 4);
+      const each = samples.length / count;
+      if (noise) for (let k = 0; k < samples.length; k++) samples[k] += noise * (2 * ((seed = (seed * 16807) % 2147483647) / 2147483647) - 1);
+      for (const { mic, from, to } of lost) { // sound the computer lost on the way from a mic: digital silence instead
+        const at = (sec: number) => mic * each + Math.min(each, Math.max(0, Math.round(sec * SR) - i * each));
+        samples.fill(0, at(from), at(to));
+      }
+      session.audio(samples, count);
       onFrame(i, session);
     }
     session.flush();
@@ -3239,6 +3258,20 @@ if (!silero) {
   // hear another person almost as clearly as that person's own mic. The copies of a sentence said alone have its
   // words, and the copy check drops them; but while the people on mics 3 and 4 talk at once, mics 1 and 2 hear the sum
   // of both, and the model writes a jumble no other line has (the stand-in does as the real model did in SCN-11).
+  // A computer that cannot keep up for a moment loses one mic's sound while the other mic goes on (ROOM-06 on GitHub's
+  // Mac). What mic 2 overheard of the person on mic 1 then had nothing to be compared with and passed for a second person.
+  {
+    const [long, middle, short] = fixtureClips();
+    const m = () => meetingFrom([{ person: 0, start: 3, clip: long }, { person: 1, start: 10.5, clip: middle }, { person: 0, start: 17, clip: short }], { mics: 2 });
+    const played: string[] = [];
+    const moments = [[4.2, 0.3], [4.2, 0.6], [6.1, 0.3], [6.1, 0.6], [7.4, 0.3], [7.4, 0.6]];
+    for (const [from, sec] of moments) {
+      const { seats: r } = await playRoom(m(), { ownWords: true, noiseDb: -42, lost: [{ mic: 0, from, to: from + sec }] });
+      if (!r.ok) played.push(`${sec} s from ${from} s: ${r.detail}`);
+    }
+    t.check('UNIT-SESS-44', 'two people in turn in a noisy room, and 0.3 to 0.6 s of mic 1\'s sound lost while its person talks: nothing of what mic 2 overhears is written under mic 2',
+      !played.length, played.join('; ') || `lost at ${moments.length} moments, one at a time: every line on its own mic`);
+  }
   room4 = await playRoom(fourMicRoom({ bleedDb: 6 }), { jumble: true });
   const jumbles = room4.finals.filter((f: any) => /vorba\d/.test(f.text)).length;
   t.check('UNIT-SESS-35', 'four people on table mics (the other three only 6 dB down), the people on mics 3 and 4 at once: mics 1 and 2 hear the sum of both, and no jumble of the two sentences is written; the 7 lines are on their speakers\' mics, none twice',
