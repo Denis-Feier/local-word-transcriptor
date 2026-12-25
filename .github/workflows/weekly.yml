@@ -1,0 +1,49 @@
+# Do the tests still notice? Every week 40 bugs are put into the app, one at a time, and the tests must find each
+# (TESTING.md §7.10, test/planted.ts), and 60 small slips at places nobody chose show where the next tests are needed.
+# Nothing here can reach the app: each bug is put into a copy that is thrown away.
+name: Weekly
+
+on:
+  schedule:
+    - cron: '37 2 * * 0' # Sundays, 2:37 UTC, after the night's run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  planted:
+    name: Planted bugs (${{ matrix.part }} of 6)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      PLANTED_PART: ${{ matrix.part }}/6
+      PLANTED_NEW: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v5
+        with:
+          path: models
+          key: models-v1-parakeet-ro-110m orukeet
+          enableCrossOsArchive: true
+      - name: Models (downloaded once, then from the cache)
+        run: for i in 1 2 3; do npm run setup -- parakeet-ro-110m orukeet && break || sleep 10; done
+      - name: Let Chromium use its sandbox (Ubuntu 24.04 keeps user namespaces from programs without a profile)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 3200x1200x24" node test/run-all.ts --only planted
+      - name: Report
+        if: always()
+        run: cat test-results/*/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The end of the log, when one was not noticed
+        if: failure()
+        run: tail -n 60 test-results/*/*.log || true

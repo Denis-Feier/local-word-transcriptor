@@ -2237,6 +2237,26 @@ app.whenReady().then(async () => {
       steadyDefault && told.some((m) => m.steadyLive === false) && !steadyAfter.checked && steadyAfter.saved === 'false',
       `default ${steadyDefault ? 'ticked' : 'unticked'}; sent ${JSON.stringify(told)}; after a reload ${steadyAfter.checked ? 'ticked' : 'unticked'}, saved ${steadyAfter.saved}`);
     s = await open(); // the default again (open() clears the saved choices)
+    await click('toggle'); // A's sentence is 6.8 s long
+    await sleep(3000);
+    const before = finals(await state()).length;
+    await click('toggle');
+    s = await waitFor((x) => finals(x).length > before, 10000);
+    t.check('UI-1MIC-04', 'Stop in the middle of a sentence: what was said until then is written, not kept back until the next Start',
+      before === 0 && !s.recording && finals(s).length === 1, `${finals(s).length} lines: ${finals(s).map((l) => l.text.slice(0, 40)).join(' | ')}`);
+    // Clear is told to the server too: what is said next goes into a file of its own.
+    const saved = () => Object.fromEntries(fs.readdirSync(server.transcripts).filter((f) => f.endsWith('.txt')).map((f) => [f, fs.readFileSync(path.join(server.transcripts, f), 'utf8')]));
+    const kept = saved();
+    await click('clear');
+    await click('toggle');
+    await sleep(3000);
+    await click('toggle');
+    s = await waitFor((x) => finals(x).length > 0 && x.file, 10000);
+    const now = saved();
+    const fresh = Object.keys(now).filter((f) => !(f in kept));
+    t.check('UI-TX-08', 'Clear, then another recording: it goes into a new file, named at the foot of the page; the file from before stays as it was',
+      fresh.length === 1 && s.file.includes(fresh[0]) && Object.entries(kept).every(([f, text]) => now[f] === text), `${Object.keys(kept).length} files before, ${fresh.length} new; the page: "${s.file}"`);
+    s = await open();
 
     // ---------- two mics ----------
     await pick(1, 'mic-b');
@@ -2294,6 +2314,13 @@ app.whenReady().then(async () => {
     await key('+');
     await key('l');
     const p1 = await stage();
+    const shown = () => js(`document.querySelectorAll('.stage-line:not(.placeholder)').length`);
+    const four = await shown();
+    await key('l');
+    await key('l'); // after 5 comes 1
+    const [fewest, last] = [(await stage()).lines, await shown()];
+    t.check('UI-PROJ-08', 'projector: as many sentences are shown as L says',
+      fewest === '1 line' && last === 1 && four === Math.min(4, finals(s).length), `${p1.lines}: ${four} of ${finals(s).length}; ${fewest}: ${last}`);
     t.check('UI-PROJ-02', 'projector: coloured lines; T changes the theme, + text size, L number of sentences',
       !p0.hidden && p0.mics.includes('1') && p0.mics.includes('2') && p1.theme !== p0.theme && p1.size !== p0.size && p1.lines !== p0.lines, `${p0.theme}→${p1.theme}, ${p0.size}→${p1.size}, ${p0.lines}→${p1.lines}`);
     await shot('projector');
@@ -2579,6 +2606,21 @@ app.whenReady().then(async () => {
     t.check('UI-MUTE-04', 'Mute while recording: exact zeros from Mic 2 from then on; what it heard before is still transcribed under Mic 2; Mic 1 records on',
       remuted.length >= 10 && peak(remuted, 1) === 0 && peak(remuted, 0) > 0.01 && s.levels[1].state === 'muted' && finals(s).some((l) => l.mic === '2') && s.recording,
       `${remuted.length} chunks, peak Mic 1 ${peak(remuted, 0).toFixed(3)}, Mic 2 ${peak(remuted, 1)}; Mic 2 lines: ${finals(s).filter((l) => l.mic === '2').map((l) => l.text.slice(0, 30)).join(' | ')}`);
+    // Unplugged and back, still recording: its clip starts again as it opens, so B talks at once.
+    const openings = await js('window.__mics.length');
+    await unplug('mic-b');
+    await waitFor((x) => x.error.includes('not connected'), 5000);
+    await plug('mic-b');
+    const isBack = await until(async () => (await js('window.__mics.length')) > openings, 5000);
+    const backAt = await js('performance.now()');
+    await sleep(2000);
+    const asMuted = await sentBetween(backAt);
+    const backState = (await state()).levels[1].state;
+    const heardAt = await muteMic(1);
+    await sleep(1500);
+    const asUnmuted = await sentBetween(heardAt + 300);
+    t.check('UI-MUTE-07', 'a muted mic unplugged while recording and plugged in again: it comes back muted, exact zeros while its person talks; Unmute brings its sound',
+      isBack && asMuted.length >= 10 && peak(asMuted, 1) === 0 && backState === 'muted' && peak(asUnmuted, 1) > 0.01, `back: ${isBack}, ${backState}; ${asMuted.length} chunks, peak ${peak(asMuted, 1)}; unmuted ${peak(asUnmuted, 1).toFixed(3)}`);
     await click('toggle');
     // The speaker: a muted mic is not played. Mic 1 alone; its clip (6.8 s) starts when the speaker opens.
     s = await open();
@@ -2768,6 +2810,20 @@ app.whenReady().then(async () => {
     await sleep(1300);
     const copyThen = await js(`document.getElementById('copy').textContent`);
     t.check('UI-TX-07', 'Copy pressed twice quickly: "Copied" for a moment, then "Copy" again', copyNow === 'Copied' && copyThen === 'Copy', `"${copyNow}", then "${copyThen}"`);
+
+    // What a model writes is text, whatever it looks like: a cloud model's words come from another computer.
+    const looksLikeHtml = 'Scrieți <b data-heard>tare</b> &amp; <img src=x onerror="window.__ran = 1"> aici.';
+    stand.send({ type: 'partial', mic: 0, id: 8, start: 1820, text: looksLikeHtml });
+    await waitFor((x) => x.lines.some((l) => l.partial), 3000);
+    const liveText = (await state()).lines.find((l) => l.partial)?.text;
+    stand.send({ type: 'final', mic: 0, id: 8, start: 1820, end: 1823, text: looksLikeHtml, model: 'fake', ms: 30 });
+    s = await waitFor((x) => finals(x).length === 4, 3000);
+    await click('projector');
+    await sleep(500);
+    const became = await js(`({ made: document.querySelectorAll('[data-heard], img[src="x"]').length, ran: Boolean(window.__ran), projected: [...document.querySelectorAll('.stage-line')].some((l) => l.textContent.includes('<b data-heard>')) })`);
+    await key('Escape');
+    t.check('UI-TX-09', 'words that look like HTML stay words, live and final, on the page and in the projector: nothing of them becomes part of the page or runs',
+      liveText === looksLikeHtml && finals(s).at(-1).text === looksLikeHtml && became.made === 0 && !became.ran && became.projected, `live "${liveText}"; final "${finals(s).at(-1).text}"; ${JSON.stringify(became)}`);
 
     // The Model menu rebuilt (a new list, a download's progress, a model switch): still only its two groups. Each
     // rebuild used to leave the old <optgroup>s behind, empty, as stacked "Recommended" / "Other models" headers.

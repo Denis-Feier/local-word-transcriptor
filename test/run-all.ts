@@ -4,10 +4,12 @@
 //                                  robot, a11y, private; on Linux also pictures and room
 //   npm run test:quick             quick tier (~1 min): static, unit, protocol
 //   npm run test:full              full tier (~20 min): standard + new robot seeds + every engine + 10-minute conversation
+//                                  + accuracy and speed against the approved version
 //   npm run test:stress            stress tier (~5 h, TESTING.md §14): long meetings and failures; --short ~1 h,
 //                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET), --allow-battery
 //   node test/run-all.ts --only ui            one suite, or several with commas (--only robot,a11y): static, unit, protocol,
-//                                  smoke, scenarios, ui, robot, pictures, a11y, private, room, robot-new, engines, long, hour (every night on GitHub)
+//                                  smoke, scenarios, ui, robot, pictures, a11y, private, room, robot-new, engines, long, quality,
+//                                  hour (every night on GitHub), planted (every week)
 //   node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   also real voices (stay local)
 import { spawn, execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -214,7 +216,7 @@ function staticChecks() {
   // The plan and the tests must agree: every test id in the code is described in TESTING.md, and every
   // automated id in TESTING.md exists in the code.
   const plan = fs.readFileSync(path.join(ROOT, 'TESTING.md'), 'utf8');
-  const ID = /\b(?:STATIC|UNIT|PROT|SMOKE|SCN|KNOWN|UI|ROOM|INST|STRESS)-[A-Z0-9]+(?:-[0-9]+)?\b/g;
+  const ID = /\b(?:STATIC|UNIT|PROT|SMOKE|SCN|KNOWN|UI|ROOM|INST|QUAL|STRESS)-[A-Z0-9]+(?:-[0-9]+)?\b/g;
   const inCode = new Set(files.filter((f) => f.startsWith('test')).flatMap((f) => fs.readFileSync(path.join(ROOT, f), 'utf8').match(ID) ?? []));
   for (const c of cases) inCode.add(c.id);
   const planRows = plan.split('\n').filter((l) => /^\| `?[A-Z]+-[A-Z0-9-]+`? \|/.test(l));
@@ -320,10 +322,12 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   }],
   ['long', 'full', () => run('long', node, ['test/scenarios.ts', '--long', '--only', 'SCN-07'], { minutes: 20 })],
   ['recordings', 'full', () => (recordings ? run('recordings', node, ['test/scenarios.ts', '--recordings', recordings], { minutes: 20 }) : null)],
+  ['quality', 'full', () => run('quality', node, ['test/quality.ts'], { minutes: 45 })],
+  ['planted', 'week', () => run('planted', node, ['test/planted.ts'], { minutes: 340 })],
   ['hour', 'night', () => run('hour', node, ['test/room/run.ts', '--only', 'hour'], { minutes: 20 + Number(process.env.ROOM_MINUTES ?? 60), env: { ROOM_OUT: path.join(OUT, 'room') } })],
   ['stress', 'stress', stressTier],
 ];
-const rank: Record<string, number> = { quick: 0, standard: 1, full: 2, stress: 3, night: 4 }; // night: only by name (--only hour)
+const rank: Record<string, number> = { quick: 0, standard: 1, full: 2, stress: 3, night: 4, week: 4 }; // night and week: only by name (--only hour)
 // The stress tier runs alone (with the static checks); --only STRESS-<GROUP> runs one of its groups.
 const wanted = (name: string, level: string) => (only?.startsWith('STRESS-') ? name === 'stress' : only ? only.split(',').includes(name) : tier === 'stress' ? ['static', 'stress'].includes(name) : rank[level] <= rank[tier]);
 for (const [name, level, step] of plan) {

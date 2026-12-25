@@ -21,6 +21,8 @@ import { Segmenter } from '../lib/segmenter.ts';
 import { EnergyDetector, SileroDetector, VadPool, createDetector, vadPool } from '../lib/vad.ts';
 import { autoMarks, calibrate, renderReport as renderCalibration, choose, decide, fewerChanges, fewestShortMissedOf, linesPerMark, parseMarks, percentile, rank, replay, score, toLabels, toldLanguage, toSummary } from '../lib/calibrate.ts';
 import type { Transcribe } from '../lib/calibrate.ts';
+import { PLANTED, slips } from './planted.ts';
+import { worse } from './quality.ts';
 import { GITHUB, verdict } from './verdict.ts';
 import { calibrationScript } from '../lib/calibration-script.ts';
 import { CrosstalkGate } from '../lib/crosstalk.ts';
@@ -1339,6 +1341,46 @@ const so = await speakingOrder();
 t.check('UNIT-SESS-15', 'mic 2\'s short line is transcribed before mic 1\'s longer one that started earlier: the .txt still has them in speaking order (as the page\'s Download), and the page gets the short line at once',
   so.finals === 'mic2, mic1' && so.txt === so.spoken,
   `page got ${so.finals || 'nothing'}; .txt ${so.txt === so.spoken ? 'in speaking order' : JSON.stringify(so.txt)}`);
+
+// The same two sentences, the model still busy with the long one when Clear is pressed. And a live guess it finishes only
+// after the sentence's final line. Both found missing by slips nobody noticed (test/planted.ts, PLANT-NEW).
+{
+  const sent: any[] = [];
+  const out = scratch('waiting');
+  const conf = { ...structuredClone(config), transcriptsDir: out, vad: { ...config.vad, engine: 'energy' as const } };
+  const later: (() => void)[] = [];
+  const answer = (text: string) => ({ text, model: 'stub', ms: 1 });
+  let guess = (_: any) => {};
+  const stub = { supportsPrompt: false, avgMs: 10,
+    tryTranscribe: () => (later.length ? null : new Promise<any>((resolve) => (guess = resolve, later.push(() => {})))),
+    transcribe: (samples: Float32Array) => (samples.length > 2 * SR ? new Promise<any>((resolve) => later.push(() => resolve(answer('o propoziție lungă de la primul')))) : Promise.resolve(answer('una scurtă la al doilea'))) };
+  const session = new Session({ send: (m) => sent.push(m), transcriber: stub, config: conf });
+  session.setOptions({ steadyLive: false }); // every guess is shown as it comes, so a late one would be too
+  const mics = [concat(quiet(1), loud(3), quiet(4)), concat(quiet(5), loud(0.7), quiet(2.3))];
+  for (let i = 0; i < mics[0].length; i += 1600) {
+    const frame = new Float32Array(3200);
+    mics.forEach((m, mic) => frame.set(m.subarray(i, i + 1600), mic * 1600));
+    session.audio(frame, 2);
+  }
+  session.flush();
+  await sleep(20);
+  const early = sent.filter((m) => m.type === 'final' && m.text).map((m) => m.text);
+  const file = () => fs.readdirSync(out).filter((f) => f.endsWith('.txt')).map((f) => fs.readFileSync(path.join(out, f), 'utf8')).join('');
+  const waiting = file();
+  session.reset();
+  const cleared = file();
+  t.check('UNIT-SESS-42', 'Clear while a line waits for an earlier sentence that is still with the model: the line is saved in the transcript it belongs to',
+    early.join() === 'una scurtă la al doilea' && waiting === '' && /Mic 2: una scurtă la al doilea\n$/.test(cleared), `the page has "${early.join(' | ')}"; saved before Clear ${JSON.stringify(waiting)}, after it ${JSON.stringify(cleared)}`);
+  for (const go of later) go();
+  await sleep(20);
+  const whole = sent.findIndex((m) => m.type === 'final' && m.text.startsWith('o propoziție'));
+  guess(answer('o propoziție lungă'));
+  await sleep(20);
+  t.check('UNIT-SESS-43', 'a live guess the model finishes only after the sentence\'s final line is not shown: it would put a grey line back that nothing takes away',
+    whole >= 0 && later.length > 1 && !sent.slice(whole).some((m) => m.type === 'partial'), `after the final line: ${sent.slice(whole + 1).map((m) => m.type).join(', ') || 'nothing'}`);
+  session.close();
+  fs.rmSync(out, { recursive: true, force: true });
+}
 
 // Mic 1 catches a cough, and mic 2's sentence starts just after it. The line waits for mic 1's, which comes to nothing:
 // at Stop (`end` seconds in), or while the recording goes on.
@@ -5285,6 +5327,27 @@ fs.rmSync(dir, { recursive: true, force: true });
   const [windows, mac] = ['windows-latest', 'inputs.mac'].map((os) => others.split('- name: ').filter((job) => job.split('runs-on')[0].includes(`os: ${os === 'inputs.mac' ? '${{ inputs.mac' : os}`)).map((job) => job.split('runs-on')[0]).join('\n'));
   t.check('UNIT-VERDICT-02', 'the parts the page waits for are the ones GitHub runs for a pull request (tests.yml), on each system',
     suitesIn(linux) === [...GITHUB.Linux].sort().join() && suitesIn(windows) === [...GITHUB.Windows].sort().join() && suitesIn(mac) === [...GITHUB.Mac].sort().join(), `Linux ${suitesIn(linux)}; Windows ${suitesIn(windows)}; Mac ${suitesIn(mac)}`);
+}
+
+// ---------- the tests of the tests: planted bugs, and the comparison with the approved version ----------
+{
+  const lost = PLANTED.filter(({ file, find, put }) => {
+    const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    return text.split(find).length !== 2 || put.includes(find);
+  });
+  t.check('UNIT-PLANT-01', 'every planted bug still finds its place in the code, once, and has a number of its own', !lost.length && new Set(PLANTED.map((b) => b.id)).size === PLANTED.length,
+    lost.map((b) => `${b.id}: ${b.file} has changed there`).join('; ') || `${PLANTED.length} bugs`);
+
+  const source = `import { a } from './a.ts';\nexport const f = (x: number, y?: string): boolean => {\n  if (process.env.DEBUG) g(1);\n  console.log('x' + 1);\n  h(x);\n  return x < 2 && !y;\n};\n`;
+  const at = slips('f.ts', source);
+  t.check('UNIT-PLANT-02', 'small slips: found where they are in the source, types and all; none in what is only printed or logged',
+    at.every((s) => source.slice(s.at, s.end) === s.was) && at.map((s) => `${s.line} ${s.was} ${s.put}`).join('|') === '5 h(x); ;|6 && |||6 < <=|6 2 3|6 !y y', at.map((s) => `${s.line}: ${s.was} → ${s.put}`).join(', '));
+
+  const before = { one: 10, two: 12, model: 40, delay: 900 };
+  const says = (now: Partial<typeof before>) => worse({ ...before, ...now }, before).map((line) => line.split(':')[0].split(' ').slice(0, 2).join(' ')).join();
+  t.check('UNIT-QUAL-01', 'worse than the approved version: more than 0.3 points more words wrong, a quarter slower; not by less, nor when better',
+    says({}) === '' && says({ one: 10.2, two: 11, model: 48, delay: 1100 }) === '' && says({ one: 10.4 }) === 'one mic' && says({ two: 13 }) === 'two people' && says({ model: 60 }) === 'the model' && says({ delay: 1400 }) === 'a sentence',
+    [says({ one: 10.6, two: 13, model: 60, delay: 1400 })].join());
 }
 
 t.finish();
