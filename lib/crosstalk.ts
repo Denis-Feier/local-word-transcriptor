@@ -247,7 +247,10 @@ export class CrosstalkGate {
     return mean(swing.map((deviation, band) => most(band) / Math.max(1, deviation))) / (STANDS_OUT + AND_IN_SHORT / frames.length);
   }
 
-  /** standsOut() at every frame between two session times in which this mic's detector heard speech; no frames if there are too few. */
+  /**
+   * standsOut() at every frame between two session times in which this mic's detector heard speech, but where a mic's
+   * sound was lost; no frames if there are too few.
+   */
   #standsOut(mic: number, start: number, end: number) {
     const from = Math.max(Math.floor(start / FRAME_SEC), this.latest - HISTORY + 1 + REACH, REACH);
     const to = Math.min(Math.ceil(end / FRAME_SEC), this.latest + 1 - REACH);
@@ -256,8 +259,9 @@ export class CrosstalkGate {
     if (heard.length < FEW) return { frames: [], swing: [] };
     const first = from - REACH;
     const power = this.power.map((mics) => mics.map((ring) => Float64Array.from({ length: to + REACH - first }, (_, i) => ring[(first + i) % HISTORY])));
-    const { over, swing } = standsOut(power, mic, heard.map((i) => i - first));
-    return { frames: over.map((over, k) => ({ index: heard[k], over })), swing };
+    const { at, over, swing } = standsOut(power, mic, heard.map((i) => i - first));
+    if (at.length < FEW) return { frames: [], swing: [] };
+    return { frames: over.map((over, k) => ({ index: first + at[k], over })), swing };
   }
 
   /**

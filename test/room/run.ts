@@ -129,10 +129,11 @@ async function talk(v: Venue, said: Said[], { mics = 2, seats: at = [0, 1, 2, 3]
   const placed = seats(m, lines);
   const words = judge(truth(m), lines).all;
   const ok = placed.ok && words.solo.caught === words.solo.n;
+  if (!ok) console.log(`  ${placed.detail}; sound lost: ${(await app.lost(mark)).join(', ') || 'none on one mic alone'}, ${gone.toFixed(1)} s in all`);
   // GitHub's virtual Mac stands still for a second now and then, and what was said meanwhile never reaches the page
   // (2026-12-24: 1.1 s gone during ROOM-05). Words nobody heard say nothing about the app, so they are said once more.
   if (!ok && again && gone > 0.5) {
-    console.log(`  ${gone.toFixed(1)} s of this talk never reached the page: said once more (it gave ${placed.detail}; ${words.solo.caught} of ${words.solo.n} heard)`);
+    console.log(`  ${gone.toFixed(1)} s of this talk never reached the page: said once more (${words.solo.caught} of ${words.solo.n} heard)`);
     return talk(v, said, { mics, seats: at, bleedDb, again: false });
   }
   return { m, lines, placed, words, ok, wer: wer(said, lines), detail: `${placed.detail}; ${words.solo.caught} of ${words.solo.n} sentences heard, ${gone.toFixed(1)} s of sound missing` };
