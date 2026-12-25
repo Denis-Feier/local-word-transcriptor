@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Segmenter } from './segmenter.ts';
 import { createDetector, FRAME, vadPool } from './vad.ts';
@@ -51,6 +52,22 @@ const BEHIND_SEC = 30; // tell the page once the oldest sentence waiting for the
 const CAUGHT_UP_SEC = 10; // and clear the warning once it is back within this
 const BEHIND_STEP_SEC = 5; // while behind, update the page when the delay changes by this much
 const REPORT_FRAMES = 312; // ~10 s: how often DEBUG logs what the crosstalk gate did
+
+/**
+ * A file as the page names it: from the folder the server runs in when it is in there (a server run by hand), else its
+ * whole path, with ~ for the person's own folder. The desktop app keeps transcripts far from its own folder, and
+ * "../../../../Users/ana/Documents/…" told nobody where they were (found by the tester, 2026-12-24).
+ */
+export function shownPath(file: string, { cwd = process.cwd(), home = os.homedir(), system = process.platform }: { cwd?: string; home?: string; system?: string } = {}) {
+  const { relative, isAbsolute, join } = system === 'win32' ? path.win32 : path.posix;
+  const inside = (folder: string, what = file) => {
+    const from = relative(folder, what);
+    return from && !from.startsWith('..') && !isAbsolute(from) ? from : null;
+  };
+  const here = inside(cwd, home) ? null : inside(cwd); // the Mac starts an app in "/", which everything is in
+  const own = system === 'win32' ? null : inside(home); // Windows has no ~
+  return here ?? (own ? join('~', own) : file);
+}
 
 export const fmtTime = (sec: number) => {
   const s = Math.floor(sec);
@@ -841,7 +858,7 @@ export class Session {
     try {
       if (!this.textFile) {
         this.textFile = `${this.#base()}.txt`;
-        this.send({ type: 'file', kind: 'text', name: this.stamp as string, path: path.relative(process.cwd(), this.textFile) }); // #base() claimed the name
+        this.send({ type: 'file', kind: 'text', name: this.stamp as string, path: shownPath(this.textFile) }); // #base() claimed the name
       }
       appendWhole(this.textFile, this.unsaved.join(''));
       this.unsaved = [];
@@ -869,7 +886,7 @@ export class Session {
       // One file per mic, opened once per transcript, so changing mics never overwrites a recording.
       const file = `${this.#base()}${this.mics.length > 1 ? `-mic${mic + 1}` : ''}.wav`;
       this.audioFiles[mic] = { file, writer: new WavWriter(file, { resume: this.resumed }) };
-      this.send({ type: 'file', kind: 'audio', mic, name: this.stamp as string, path: path.relative(process.cwd(), file) }); // #base() claimed the name
+      this.send({ type: 'file', kind: 'audio', mic, name: this.stamp as string, path: shownPath(file) }); // #base() claimed the name
     }
     return (this.audioFiles[mic] as AudioFile).writer;
   }

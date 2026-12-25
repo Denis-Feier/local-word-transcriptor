@@ -281,5 +281,5 @@ app.on('before-quit', (event) => {
   setTimeout(() => {
     server?.kill();
     done();
-  }, 10000);
+  }, 35000); // it writes the last sentence for up to 30 s (LAST_WORDS_MS in server.ts)
 });

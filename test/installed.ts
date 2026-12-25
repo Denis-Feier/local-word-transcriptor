@@ -78,12 +78,20 @@ async function install(installer: string) {
   }
 }
 
+const ID = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).build.appId as string;
+const TCC = path.join(HOME, 'Library/Application Support/com.apple.TCC/TCC.db'); // the Mac's record of what each app may do
+
+/** What the Mac has on record for the app, and what its keeper of permissions said lately: for a refusal nobody asked for. */
+const permissions = async () => (MAC ? (await Promise.all([
+  run('sqlite3', [TCC, `select service, auth_value, auth_reason, datetime(last_modified, 'unixepoch') from access where client = '${ID}'`]),
+  run('bash', ['-c', `log show --last 4m --info --predicate 'process == "tccd"' | grep -i 'microphone\\|${ID}' | cut -c1-400 | tail -n 40`]),
+].map((part) => part.catch((err) => String(err))))).join('\n') : '');
+
 /** Answer the system's question about the microphone, as a person does once; on a Mac the Documents folder's too. */
 async function allowMicrophone(yes: boolean) {
   if (MAC) {
-    const id = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).build.appId;
-    const row = (service: string, value: number) => `insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, flags) values ('${service}', '${id}', 0, ${value}, 2, 1, 0);`;
-    await run('sqlite3', [path.join(HOME, 'Library/Application Support/com.apple.TCC/TCC.db'), row('kTCCServiceMicrophone', yes ? 2 : 0) + row('kTCCServiceSystemPolicyDocumentsFolder', 2)]);
+    const row = (service: string, value: number) => `insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, flags) values ('${service}', '${ID}', 0, ${value}, 2, 1, 0);`;
+    await run('sqlite3', [TCC, row('kTCCServiceMicrophone', yes ? 2 : 0) + row('kTCCServiceSystemPolicyDocumentsFolder', 2)]);
     await run('killall', ['tccd']).catch(() => {}); // it starts again by itself, and reads the answers anew
   } else {
     await powershell(['', '\\NonPackaged'].map((sub) => {
@@ -362,7 +370,7 @@ try {
   }
 } catch (err: any) {
   await app?.picture('broke-off');
-  t.check('INST-RUN', 'the installed app’s test ran to its end', false, `${err.stack ?? err}\ndevices: ${(await cables.devices().catch(() => [])).join(', ')}`);
+  t.check('INST-RUN', 'the installed app’s test ran to its end', false, `${err.stack ?? err}\ndevices: ${(await cables.devices().catch(() => [])).join(', ')}\n${await permissions()}`);
 } finally {
   await internet(true).catch(() => {});
   fs.writeFileSync(path.join(OUT, 'server.log'), log());

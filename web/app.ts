@@ -69,7 +69,7 @@ const els: {
   speaker: HTMLSelectElement, speakerVolume: HTMLInputElement, speakerVolumeField: HTMLElement, noise: HTMLInputElement,
   saveAudio: HTMLInputElement, steadyLive: HTMLInputElement, error: HTMLElement, behind: HTMLElement,
   settingsError: HTMLElement, settingsBehind: HTMLElement, micWarning: HTMLElement,
-  transcript: HTMLElement, empty: HTMLElement, file: HTMLElement, projector: HTMLButtonElement,
+  transcript: HTMLElement, empty: HTMLElement, emptyOff: HTMLElement, emptyOn: HTMLElement, file: HTMLElement, projector: HTMLButtonElement,
   openSettings: HTMLButtonElement, privacy: HTMLElement,
 } = {
   status: $('status'),
@@ -98,6 +98,8 @@ const els: {
   micWarning: $('micWarning'),
   transcript: $('transcript'),
   empty: $('empty'),
+  emptyOff: $('emptyOff'),
+  emptyOn: $('emptyOn'),
   file: $('file'),
   projector: $('projector'),
   openSettings: $('openSettings'),
@@ -1096,6 +1098,8 @@ function render() {
   els.toggle.disabled = !recording && !usable;
   els.toggle.classList.toggle('recording', recording);
   els.toggleText.textContent = recording ? 'Stop' : 'Start';
+  els.emptyOff.hidden = recording; // "Press Start" is wrong once it is pressed
+  els.emptyOn.hidden = !recording;
   const hasText = lines.size > live.size; // some line is final
   els.copy.disabled = !hasText;
   els.download.disabled = !hasText;

@@ -1,11 +1,13 @@
 // Runs the test plan (TESTING.md) and writes a report to test-results/<date>_<commit>/.
 //
-//   npm test                       standard tier (~8 min): static, unit, protocol, smoke, scenarios, ui, robot, a11y, private
+//   npm test                       standard tier (~8 min): static, unit, protocol, smoke, scenarios, ui,
+//                                  robot, a11y, private; on Linux also pictures and room
 //   npm run test:quick             quick tier (~1 min): static, unit, protocol
 //   npm run test:full              full tier (~20 min): standard + new robot seeds + every engine + 10-minute conversation
 //   npm run test:stress            stress tier (~5 h, TESTING.md §14): long meetings and failures; --short ~1 h,
 //                                  --hours 8, --only STRESS-<GROUP> (one group, e.g. MEET), --allow-battery
-//   node test/run-all.ts --only ui            one suite, or several with commas (--only robot,a11y): static, unit, protocol, smoke, scenarios, ui, robot, a11y, private, room, robot-new, engines, long
+//   node test/run-all.ts --only ui            one suite, or several with commas (--only robot,a11y): static, unit, protocol,
+//                                  smoke, scenarios, ui, robot, pictures, a11y, private, room, robot-new, engines, long, hour (every night on GitHub)
 //   node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   also real voices (stay local)
 import { spawn, execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -300,9 +302,10 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   ['ui', 'standard', () => run('ui', electron, ['test/ui/run.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'screenshots') } })],
   ['robot', 'standard', () => run('robot', electron, ['test/ui/robot.ts'], { minutes: 15, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'robot') } })],
   ['a11y', 'standard', () => run('a11y', electron, ['test/ui/a11y.ts'], { minutes: 5, env: { NODE_BIN: node } })],
+  ['pictures', 'standard', () => run('pictures', electron, ['test/ui/pictures.ts'], { minutes: 8, env: { NODE_BIN: node, UI_OUT: path.join(OUT, 'pictures'), FONTCONFIG_FILE: path.join(ROOT, 'test', 'ui', 'fonts.conf') } })],
   ['private', 'standard', () => run('private', node, ['test/private.ts'], { minutes: 5 })],
   ['room', 'standard', () => run('room', node, ['test/room/run.ts'], { minutes: 12, env: { ROOM_OUT: path.join(OUT, 'room') } })],
-  ['robot-new', 'full', () => run('robot-new', electron, ['test/ui/robot.ts'], { minutes: 20, env: { NODE_BIN: node, ROBOT_SEEDS: 'new', UI_OUT: path.join(OUT, 'robot-new') } })],
+  ['robot-new', 'full', () => run('robot-new', electron, ['test/ui/robot.ts'], { minutes: 20 + Number(process.env.ROBOT_MINUTES ?? 0), env: { NODE_BIN: node, ROBOT_SEEDS: 'new', UI_OUT: path.join(OUT, 'robot-new') } })],
   ['engines', 'full', async () => {
     const { MODELS, isInstalled, isAvailable } = await import('../lib/models.ts');
     for (const id of ENGINES) {
@@ -317,9 +320,10 @@ const plan: [name: string, level: string, step: () => unknown][] = [
   }],
   ['long', 'full', () => run('long', node, ['test/scenarios.ts', '--long', '--only', 'SCN-07'], { minutes: 20 })],
   ['recordings', 'full', () => (recordings ? run('recordings', node, ['test/scenarios.ts', '--recordings', recordings], { minutes: 20 }) : null)],
+  ['hour', 'night', () => run('hour', node, ['test/room/run.ts', '--only', 'hour'], { minutes: 20 + Number(process.env.ROOM_MINUTES ?? 60), env: { ROOM_OUT: path.join(OUT, 'room') } })],
   ['stress', 'stress', stressTier],
 ];
-const rank: Record<string, number> = { quick: 0, standard: 1, full: 2, stress: 3 };
+const rank: Record<string, number> = { quick: 0, standard: 1, full: 2, stress: 3, night: 4 }; // night: only by name (--only hour)
 // The stress tier runs alone (with the static checks); --only STRESS-<GROUP> runs one of its groups.
 const wanted = (name: string, level: string) => (only?.startsWith('STRESS-') ? name === 'stress' : only ? only.split(',').includes(name) : tier === 'stress' ? ['static', 'stress'].includes(name) : rank[level] <= rank[tier]);
 for (const [name, level, step] of plan) {

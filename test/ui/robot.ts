@@ -6,6 +6,7 @@
 //   npm run test:robot                              (or: npx electron test/ui/robot.ts; needs ELECTRON_RUN_AS_NODE unset)
 //   ROBOT_SEEDS=7 ROBOT_STEPS=400 npm run test:robot      the same presses again, as a report names them
 //   ROBOT_SEEDS=new npm run test:robot                    presses no run has made yet (the full tier does this)
+//   ROBOT_SEEDS=new ROBOT_MINUTES=60 npm run test:robot   the same for an hour (nightly.yml does this)
 //
 // Everything is random but seeded: a seed gives the same choices again, as far as the page's own timing allows.
 import { app, BrowserWindow, session } from 'electron';
@@ -60,6 +61,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const FRESH = process.env.ROBOT_SEEDS === 'new';
 const SEEDS = FRESH ? [1, 2, 3, 4].map(() => Math.floor(Math.random() * 1e6)) : (process.env.ROBOT_SEEDS ?? '1,2,3').split(',').map(Number);
 const STEPS = Number(process.env.ROBOT_STEPS ?? 250);
+const MINUTES = Number(process.env.ROBOT_MINUTES ?? 0); // new seeds, one after the other, for this long
 const SETTLE = 40; // every so many steps the robot stops, lets the page come to rest and checks more
 const VOICES = scratch('robot-voices');
 const { A, B } = speakers();
@@ -596,19 +598,21 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
     // One more recording on ordinary settings, so that there is something to compare whatever the robot left behind.
     // The robot's last Start may still be opening its mics, the button saying Start all the while, and a press just as
     // they open stops that recording instead of starting one (GitHub's Mac, 2026-12-23). So as a person would: press,
-    // look whether the button changed, press again if it has not after 5 s; done once it has stayed so for 1.5 s.
+    // look whether the button changed, press again if it has not after 15 s (that Mac needed 5 s to open two mics); done
+    // once it has stayed so for 1.5 s. The two people say their sentences again and again from here on: said once, they
+    // were nearly over before such a computer listened, and 1.7 s of them gave no words (2026-12-24).
     const record = async (on: boolean) => {
       const from = Date.now();
       for (let held = 0, pressed = 0; held < 5; await sleep(300)) {
         const { recording } = await check(steps);
         held = recording === on ? held + 1 : 0;
-        if (held || Date.now() - pressed < 5000) continue;
-        if (Date.now() - from > 30000) return void faults.add(`after the robot, the recording could not be ${on ? 'started' : 'stopped'} within 30 s`);
+        if (held || Date.now() - pressed < 15000) continue;
+        if (Date.now() - from > 60000) return void faults.add(`after the robot, the recording could not be ${on ? 'started' : 'stopped'} within a minute`);
         await click('#toggle');
         pressed = Date.now();
       }
     };
-    await person.js(`(() => { const f = window.__fake; f.present = f.devices.map((d) => d.deviceId); navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+    await person.js(`(() => { const f = window.__fake; f.again = true; f.present = f.devices.map((d) => d.deviceId); navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
       document.querySelector('[data-mic-mode="shared"]').click(); document.getElementById('tuningReset').click();
       for (const b of document.querySelectorAll('#levels .muted .mute')) b.click(); return true; })()`);
     await record(false);
@@ -627,8 +631,17 @@ async function meeting(seed: number, steps: number): Promise<{ faults: string[];
       faults.add(`30 s after the last Stop the page is not at rest: ${look.recording ? 'recording' : 'stopped'}, ${look.finals.length} lines, not finished: ${look.partials.join(' | ') || 'none'}; the server: ${server.log().trim().split('\n').slice(-6).join(' / ')}`);
       break;
     }
-    const name = /([\w.-]+\.txt)/.exec(await person.js<string>(`document.getElementById('file').textContent`))?.[1];
-    const saved = name ? fs.readFileSync(path.join(server.transcripts, name), 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] (Mic \d: )?/, '')) : [];
+    // The page and the file, until they agree: on a slow computer a last sentence can still be on its way to both.
+    const file = async () => {
+      const name = /([\w.-]+\.txt)/.exec(await person.js<string>(`document.getElementById('file').textContent`))?.[1];
+      return { name, saved: name ? fs.readFileSync(path.join(server.transcripts, name), 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] (Mic \d: )?/, '')) : [] };
+    };
+    let { name, saved } = await file();
+    while (!same(look.finals, saved) && Date.now() - stopped < 60000) {
+      await sleep(500);
+      look = await check(steps);
+      ({ name, saved } = await file());
+    }
     if (look.finals.length <= had) {
       const shown = await person.js<string>(`JSON.stringify({ status: document.getElementById('statusText').textContent, start: !document.getElementById('toggle').disabled, mics: [...document.querySelectorAll('#mics select')].map((x) => x.selectedOptions[0]?.text),
         levels: [...document.querySelectorAll('#levels .level')].map((l) => l.innerText.replace(/\\s+/g, ' ')), error: document.getElementById('error').textContent, behind: document.getElementById('behind').hidden ? '' : document.getElementById('behind').textContent })`);
@@ -652,6 +665,7 @@ const tell = (seed: number, f: Fault) => `seed ${seed}, step ${f.step}: ${f.rule
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, p, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
+  session.defaultSession.setSpellCheckerLanguages([]); // Chromium would fetch a spelling dictionary from Google (as desktop/main.ts)
   try {
     // ---------- the rules themselves: each one broken on purpose, once ----------
     if (!FRESH) {
@@ -695,7 +709,9 @@ app.whenReady().then(async () => {
     const runs: string[] = [];
     const faults: string[] = [];
     let steps = 0;
-    for (const seed of SEEDS) {
+    const until = Date.now() + MINUTES * 60000;
+    for (let i = 0; i < SEEDS.length || (FRESH && Date.now() < until && faults.length < 5); i++) {
+      const seed = SEEDS[i] ?? Math.floor(Math.random() * 1e6);
       const r = await robot(seed, STEPS);
       steps += r.steps;
       runs.push(`seed ${seed}: ${r.steps} steps, up to ${r.lines} lines`);
