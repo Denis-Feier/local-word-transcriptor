@@ -1,6 +1,6 @@
 # The test plan (TESTING.md) on every pull request and on main, on GitHub's own computers: nobody's Mac is needed, and
-# for a public repository they cost nothing. The standard tier (npm test) in five parts at once on Linux, and the
-# desktop app itself opened on Windows and on a Mac. The report of each part is on the run's Summary page; the logs and
+# for a public repository they cost nothing. The standard tier (npm test) in five parts at once on Linux, the
+# text's accuracy and speed against the version approved last, and the desktop app itself opened on Windows and on a Mac. The report of each part is on the run's Summary page; the logs and
 # screenshots of a part that failed are under the run's Artifacts.
 #
 # What stays with a person's computer: the full tier (every engine, the 10-minute conversation) and the stress tier,
@@ -46,6 +46,9 @@ jobs:
           - name: Virtual meeting room
             suites: room
             models: parakeet-ro-110m
+          - name: Accuracy and speed
+            suites: quality
+            models: parakeet-ro-110m
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -62,6 +65,11 @@ jobs:
           enableCrossOsArchive: true
       - name: Models (downloaded once, then from the cache)
         run: for i in 1 2 3; do npm run setup -- ${{ matrix.models }} && break || sleep 10; done
+      - uses: actions/cache@v5
+        if: matrix.suites == 'quality'
+        with:
+          path: benchmarks/data/quality
+          key: fleurs-ro-60 # the sentences test/quality.ts listens to: 60 out of 500 MB
       - name: Let Chromium use its sandbox (Ubuntu 24.04 keeps user namespaces from programs without a profile)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: A sound system for the room's software microphones and speakers

@@ -28,11 +28,13 @@ export const AREAS: [suites: string[], what: string][] = [
   [['private'], 'Nothing leaves the computer'],
   [['installed'], 'The installer: installing, updating, opening'],
   [['engines', 'long', 'recordings'], 'The large models and a ten-minute meeting'],
+  [['quality'], 'The text is as right, and comes as fast, as before'],
+  [['planted'], 'The tests notice a bug put in on purpose'],
   [['stress'], 'Hours of meeting, and what happens at the limits'],
 ];
 /** What tests.yml runs for a pull request: a part missing here did not finish. */
 export const GITHUB: Record<System, string[]> = {
-  Linux: ['static', 'unit', 'protocol', 'smoke', 'scenarios', 'ui', 'robot', 'pictures', 'a11y', 'private', 'room'],
+  Linux: ['static', 'unit', 'protocol', 'smoke', 'scenarios', 'ui', 'robot', 'pictures', 'a11y', 'private', 'room', 'quality'],
   Windows: ['private', 'room'],
   Mac: ['private', 'robot', 'a11y', 'room'],
 };

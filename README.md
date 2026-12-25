@@ -580,9 +580,12 @@ where macOS decides. In Docker there is no GPU, so everything runs on the CPU th
 | `test/smoke.ts` | End-to-end check on any OS: server, automatic model download, transcription of `test/fixtures/ro.wav` (one mic and two); with `--app dist`, the same through a built app, which must need no download |
 | `test/run-all.ts` | Runs the whole test plan (`TESTING.md`): logic, server, two-mic conversations, the page in Electron, a robot user, accessibility, privacy, and on Linux every screen's look and a virtual meeting room (the desktop app with software microphones and a speaker); `npm test` |
 | `test/verdict.ts` | One page out of every run of a commit: safe or not, and why (`npm run verdict`; also in each GitHub run) |
+| `test/quality.ts` | Is the text still as right, and as fast, as in the version approved last? Both hear the same recordings in turn (`npm run test:quality`; `npm run quality:approve` moves the mark) |
+| `test/planted.ts` | Do the tests notice a bug? Puts 40 bugs, one at a time, into a copy of the app and runs the tests (`npm run test:planted`, hours) |
 | `test/tester.ts` | Lets Claude use the real app as a given person would (`/tester`, `.claude/skills/tester/`) |
 | `.github/workflows/tests.yml` | Runs the test plan on every pull request and on main, on GitHub's Linux machines, and opens the desktop app on Windows and a Mac; ends with one page, *Safe or not, and why* |
 | `.github/workflows/nightly.yml` | Every night on main: the robot user for an hour, and a meeting of an hour in the virtual meeting room |
+| `.github/workflows/weekly.yml` | Every Sunday: do the tests notice the bugs of `test/planted.ts`? |
 | `.github/workflows/desktop.yml` | Builds and tests the Mac and Windows installers on GitHub; publishes them on version tags |
 
 Live guesses refresh every 0.5 s, or less often for slow models (twice the model's average inference time), so they never delay the final text.
@@ -617,7 +620,7 @@ Any of these can also go in `.env.local` (git ignores it; see `.env.example`), o
 ## Tests
 
 `npm test` runs the test plan in [TESTING.md](TESTING.md) (~8 min; `npm run test:quick` ~1 min, `npm run test:full`
-~20 min with every speech engine). It includes a robot user, which presses, types and unplugs mics at random while rules that must always hold are checked, an accessibility check, a check that the app contacts no other computer by itself, and on Linux a comparison of every screen, in the four themes, with its last approved picture (`npm run pictures:approve` after a change that is meant). GitHub runs it on every pull request and says in one page whether the change is safe, and why. Each run writes a signed report to `test-results/` (the exact moment it started as its id, the computer's hardware and software, one row per test). The plan, the per-merge routine and
+~35 min with every speech engine, and accuracy and speed compared with the version approved last). It includes a robot user, which presses, types and unplugs mics at random while rules that must always hold are checked, an accessibility check, a check that the app contacts no other computer by itself, and on Linux a comparison of every screen, in the four themes, with its last approved picture (`npm run pictures:approve` after a change that is meant). GitHub runs it on every pull request and says in one page whether the change is safe, and why. Each run writes a signed report to `test-results/` (the exact moment it started as its id, the computer's hardware and software, one row per test). The plan, the per-merge routine and
 the checklist for testing with real microphones are in TESTING.md. `npm run typecheck` runs the TypeScript checker
 alone; every tier runs it as `STATIC-06`. The stress tier (`npm run test:stress`, ~5 h, TESTING.md §14) runs on macOS,
 Windows and Linux; `npm run setup:tests` gets another computer ready for it (see *Benchmarking*). The page's sources are `web/*.ts`: after editing them, `npm run build:web` emits them into `public/`
