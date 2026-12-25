@@ -985,6 +985,7 @@ async function reloads(m, period) {
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(true));
   session.defaultSession.setPermissionCheckHandler(() => true);
+  session.defaultSession.setSpellCheckerLanguages([]); // Chromium would fetch a spelling dictionary from Google (as desktop/main.ts)
   try {
     await { page: pageGroup, soak, net, dev }[group]();
   } catch (err: any) {

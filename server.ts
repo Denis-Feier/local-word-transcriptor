@@ -702,6 +702,13 @@ const quit = () => {
   if (pool.loading) process.kill(process.pid, 'SIGKILL');
   process.exit(0);
 };
+/**
+ * How long the last sentences may take to be written when the server stops: words are lost after that. A second or two
+ * on most computers; on one slower than the speech, sentences still wait for their turn (GitHub's Mac: 3 to 24 s for
+ * one, and closing took up to 12.5 s; the limit was 8 s until 2026-12-24, and ROOM-19 lost its sentence). The desktop
+ * app waits a little longer than this (desktop/main.ts), and a second Ctrl+C or Quit does not wait.
+ */
+const LAST_WORDS_MS = 30000;
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return quit(); // second Ctrl+C: quit immediately
@@ -714,7 +721,7 @@ const shutdown = async () => {
   for (const ws of wss.clients) ws.close(1001, 'stopping');
   if (pool.busy) {
     console.log('\n  Saving the last sentence… (Ctrl+C again to quit now)');
-    await pool.drain(8000);
+    await pool.drain(LAST_WORDS_MS);
   }
   // Also a model being loaded (#62): its process is killed, which ends its load; a load in this process is waited for.
   pool.kill();

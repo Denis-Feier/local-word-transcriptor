@@ -30,9 +30,11 @@ export const ROOT_ARGS = process.platform === 'linux' && process.getuid?.() === 
 /**
  * Runs in the page before its own code: what goes over its connection to the server. The 100 ms chunks of sound it sent
  * are the session's clock. (Playwright reports the same messages, but up to a second late while the computer is busy.)
+ * And how long each mic was perfectly silent in them: every mic of the room has its noise all the time, so that is sound
+ * the computer lost on the way from the mic, while the clock went on (4 ms of zeros or more).
  */
 export const OVERHEAR = `{
-  const room = window.__room = { chunks: 0, finals: [], unfinished: new Set() };
+  const room = window.__room = { chunks: 0, finals: [], unfinished: new Set(), silent: [0, 0, 0, 0] };
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
       super(...args);
@@ -47,7 +49,20 @@ export const OVERHEAR = `{
       });
     }
     send(data) {
-      if (typeof data !== 'string') room.chunks++;
+      if (typeof data !== 'string') {
+        room.chunks++;
+        const mics = new Uint32Array(data, 0, 1)[0];
+        const samples = new Float32Array(data, 4);
+        for (let mic = 0, each = samples.length / mics; mic < mics; mic++) {
+          for (let i = mic * each, zeros = 0; i <= (mic + 1) * each; i++) {
+            if (i < (mic + 1) * each && !samples[i]) zeros++;
+            else {
+              if (zeros >= 64) room.silent[mic] += zeros / 16000;
+              zeros = 0;
+            }
+          }
+        }
+      }
       super.send(data);
     }
   };
@@ -104,12 +119,24 @@ export class DesktopApp {
   mark = () => this.page.evaluate<{ at: number, lines: number }>(`({ at: __room.chunks / 10, lines: __room.finals.length })`);
   /** How many seconds of sound are missing since start(): about 0, unless the computer could not keep up. */
   missing = () => this.page.evaluate<number>('(performance.now() - __room.since) / 1000 - (__room.chunks - __room.from) / 10');
+  /** How long each mic (from 0) sent nothing at all so far, in seconds: muted, not connected, or its sound lost on the way. */
+  silent = () => this.page.evaluate<number[]>('[...__room.silent]');
   since = (mark: { lines: number }) => this.page.evaluate<HeardLine[]>(`__room.finals.slice(${mark.lines})`);
 
-  /** Wait until every sentence begun is written, and none has begun for a moment. */
+  /**
+   * Wait until every sentence begun is written, and none has begun for a moment. A slow computer needs its time (GitHub's
+   * Mac now and then 20 s for one sentence): given up only when a minute passes in which none is finished.
+   */
   async quiet(ms = 1200) {
-    const t0 = Date.now();
-    for (let calm = 0; calm < ms && Date.now() - t0 < 30000; await sleep(100)) calm = (await this.page.evaluate<number>('__room.unfinished.size')) ? 0 : calm + 100;
+    const from = Date.now();
+    let moved = from;
+    let last = -1;
+    for (let calm = 0; calm < ms && Date.now() - moved < 60000; await sleep(100)) {
+      const left = await this.page.evaluate<number>('__room.unfinished.size');
+      if (left !== last) [last, moved] = [left, Date.now()];
+      calm = left ? 0 : calm + 100;
+    }
+    if (Date.now() - from > 15000) console.log(`  waited ${Math.round((Date.now() - from) / 1000)} s for the last words${last ? `, ${last} never came` : ''}`);
   }
 
   shown = () => this.page.evaluate<ShownLine[]>(`[...document.querySelectorAll('#transcript .line')].map((el) => ({
@@ -192,6 +219,18 @@ export class DesktopApp {
     const newest = Object.entries(this.files()).filter(([name]) => name.endsWith('.txt')).at(-1);
     return newest ? fs.readFileSync(newest[1], 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^\[[\d:]+\] /, '')) : [];
   }
+
+  /** An entry of the app's menu, pressed as a person would, by its words: menu('File', 'Quit'). */
+  menu = (...labels: string[]) => this.app.evaluate(({ Menu }, path) => {
+    let items = Menu.getApplicationMenu()?.items ?? [];
+    let found: Electron.MenuItem | undefined;
+    for (const label of path) {
+      found = items.find((item) => item.label.replace('&', '') === label || item.role === label.toLowerCase());
+      items = found?.submenu?.items ?? [];
+    }
+    if (!found) throw new Error(`no menu entry ${path.join(' › ')}`);
+    found.click();
+  }, labels);
 
   /** What the app's server printed (DEBUG=1: each sentence, and what became of it). */
   log = () => fs.readFileSync(path.join(this.dir, 'data', 'logs', 'server.log'), 'utf8').trim();

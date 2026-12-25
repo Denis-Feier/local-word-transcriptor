@@ -137,6 +137,19 @@ export function createStage(root, hooks = {}) {
         action();
         wake();
     }
+    /**
+     * The page under the projector takes no keys while it is open. Tab used to go to its buttons, which nobody saw, and
+     * from one of its menus Esc no longer closed the projector (found by the tester, 2026-12-24).
+     */
+    let opener = null; // what had the focus before, which gets it back
+    function cover(on) {
+        if (on)
+            opener = document.activeElement;
+        for (const el of document.querySelectorAll('body > header, body > main'))
+            el.inert = on;
+        if (!on && opener !== document.body)
+            opener?.focus({ preventScroll: true });
+    }
     toolbar.addEventListener('click', (e) => {
         const action = e.target.closest('button')?.dataset.action;
         if (action === 'toggle')
@@ -156,6 +169,7 @@ export function createStage(root, hooks = {}) {
     });
     root.addEventListener('dblclick', (e) => !e.target.closest('.stage-toolbar') && toggleFullscreen());
     root.addEventListener('pointermove', wake);
+    root.addEventListener('focusin', wake); // Tab reached the toolbar
     document.addEventListener('keydown', onKey);
     document.addEventListener('fullscreenchange', () => {
         const full = Boolean(document.fullscreenElement);
@@ -179,6 +193,8 @@ export function createStage(root, hooks = {}) {
             return !root.hidden;
         },
         show({ fullscreen = true } = {}) {
+            if (root.hidden)
+                cover(true);
             root.hidden = false;
             render();
             wake();
@@ -190,6 +206,8 @@ export function createStage(root, hooks = {}) {
                 leavingFullscreen = true;
                 document.exitFullscreen().catch(() => { });
             }
+            if (!root.hidden)
+                cover(false);
             root.hidden = true;
         },
         update(next) {
