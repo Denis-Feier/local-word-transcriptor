@@ -19,6 +19,7 @@ permissions:
 jobs:
   night:
     name: ${{ matrix.name }}
+    if: github.server_url == 'https://github.com' # not on the company server: see tests.yml
     strategy:
       fail-fast: false
       matrix:
