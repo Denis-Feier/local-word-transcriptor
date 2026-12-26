@@ -5,6 +5,9 @@
 #
 # What stays with a person's computer: the full tier (every engine, the 10-minute conversation) and the stress tier,
 # which measure speed and need the large models (TESTING.md §3).
+#
+# On GitHub only: the company server (Forgejo) reads these files too, but its machines lack what the tests need, so every
+# push there would end in a red run that says nothing about the app.
 name: Tests
 
 on:
@@ -27,6 +30,7 @@ concurrency: # a newer push to the same pull request replaces the run of the one
 jobs:
   linux:
     name: ${{ matrix.name }}
+    if: github.server_url == 'https://github.com'
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +104,7 @@ jobs:
   # (SMOKE-04), and its server transcribes. Its installer is tested by desktop.yml.
   desktop:
     name: ${{ matrix.name }} (${{ matrix.os }})
+    if: github.server_url == 'https://github.com'
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +169,7 @@ jobs:
   verdict:
     name: Safe or not, and why
     needs: [linux, desktop]
-    if: always() && !cancelled()
+    if: always() && !cancelled() && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
