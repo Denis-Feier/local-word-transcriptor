@@ -55,6 +55,10 @@ Ultra again beside it (the same WER as on 11-02; Parakeet Ultra faster than then
 evening before (`benchmarks/runs/2026-12-22_19-44_darwin`) gave the same WER, but a game was using the GPU, so its speeds
 and live-text timings are not used.
 
+The 2026-12-25 run (`benchmarks/runs/2026-12-25_17-30_mac-m5/report.md`) measured the 11 models then installed on the same 100
+clips. Each one's WER without diacritics is within 0.2 points of its earlier run. Whisper turbo was slower than on 11-02
+(13× against 17×; the cause is not known). The table above keeps the earlier figures.
+
 ## Added in December 2026: Qwen3-ASR
 
 Alibaba's [Qwen3-ASR](https://huggingface.co/collections/Qwen/qwen3-asr) 1.7B and 0.6B (Apache-2.0): an audio encoder
