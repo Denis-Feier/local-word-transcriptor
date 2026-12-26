@@ -16,9 +16,11 @@ again after each merge, so that a new feature cannot quietly break an old one.
 npm test                    # standard tier, ~8 min: static, unit, protocol, smoke, scenarios, ui, robot, a11y, pictures, private;
                             # on Linux also room (~4 min)
 npm run test:quick          # quick tier, ~1 min: static, unit, protocol (no browser, small model only)
-npm run test:full           # full tier, ~20 min: standard + new robot seeds + every speech engine + a 10-minute conversation
-npm run test:ui             # one suite (also: --only static|unit|protocol|smoke|scenarios|robot|a11y|pictures|private|room|robot-new|engines|long|hour,
+npm run test:full           # full tier, ~35 min: standard + new robot seeds + every speech engine + a 10-minute conversation
+                            # + accuracy and speed against the version approved last (§7.11)
+npm run test:ui             # one suite (also: --only static|unit|protocol|smoke|scenarios|robot|a11y|pictures|private|room|robot-new|engines|long|quality|hour|planted,
                             # or several: --only robot,a11y)
+npm run test:planted        # do the tests notice bugs put in on purpose? (§7.10), hours; every week on GitHub
 npm run verdict             # one page about this commit out of all its runs: safe or not, and why (§3)
 npm run test:stress         # stress tier (§14), ~4.5 h: hours-long meetings and failures; before a release. --short ~25 min
 node test/run-all.ts full --recordings transcripts/a.wav,transcripts/b.wav   # + real voices (§2, privacy)
@@ -130,18 +132,18 @@ This is the maintenance loop. Do all steps; skipping one is how the plan goes st
 | a Mac or Windows with virtual cables (`.github/actions/cables`), on GitHub's computers only | the virtual meeting room there, and the installed app, `INST-*` (they change the computer's sound devices, permissions and installed app, so they refuse to run on anybody's own) | none: the workflows install them |
 | macOS `say` with the Romanian voice *Ioana* | stress tier: the voiced sentence bank (§14.2); without it the fixture's three sentences | built into macOS (System Settings → Accessibility → Spoken Content → System voice → Manage voices) |
 | `hdiutil` (macOS), ~3 GB free disk | stress tier: `STRESS-DISK-01`; WAVs of hours-long meetings | built in |
-| the FLEURS Romanian test set (~500 MB) | the benchmark; off a Mac also the stress tier's voices (§14.1) | `npm run setup:tests` (or the benchmark's first run) |
+| the FLEURS Romanian test set (~500 MB) | the benchmark; `QUAL-*` (which download it once and keep the 60 sentences they need, 21 MB, when it is not there); off a Mac also the stress tier's voices (§14.1) | `npm run setup:tests` (or the benchmark's first run) |
 | `ps` and `lsof` (macOS, Linux), PowerShell 5.1 (Windows) | stress tier: processes, memory, open files, freezing the server (`test/system.ts`); checked by `STRESS-PRE` | built in |
 
 On GitHub (`.github/workflows/tests.yml`): every pull request and every push to main ends in **one page**, *Safe or not,
 and why* (`test/verdict.ts`, on the run's Summary): a yes only when every part finished and nothing failed, what failed in
 words, and what the run cannot say. The parts: the standard tier on Linux, in
-five jobs at once, and on Windows and on a Mac opens the desktop app (`SMOKE-04/05`; the robot and the accessibility check
+five jobs at once, the comparison with the approved version (§7.11) in a sixth, and on Windows and on a Mac opens the desktop app (`SMOKE-04/05`; the robot and the accessibility check
 run on that Mac too) and holds the virtual meeting (§7.8). A pull request that changes what is installed also builds both
 installers and uses them as a person would (`desktop.yml`, §7.9). Every night `nightly.yml` lets the robot user press new
-things for an hour (`UI-ROBOT-04`) and holds a meeting of an hour in the virtual room (`ROOM-24`). Each part's report is on the run's
+things for an hour (`UI-ROBOT-04`) and holds a meeting of an hour in the virtual room (`ROOM-24`); every Sunday `weekly.yml` plants bugs (§7.10). Each part's report is on the run's
 Summary page, the logs and screenshots of a failed job under its Artifacts. It needs nobody's computer, but it does not
-replace §3: speed is not judged there, and the full and stress tiers need the large models. On Linux the suites run
+replace §3: speed is judged there only against the version approved last, on the same computer (§7.11), and the full and stress tiers need the large models. On Linux the suites run
 under `xvfb-run -a -s "-screen 0 3200x1200x24"`, and Ubuntu 24.04 lets Chromium have its sandbox only after `sudo sysctl
 -w kernel.apparmor_restrict_unprivileged_userns=0`. Use Node 24: on Node 22 `UNIT-MEM-04` fails on Linux, because there
 Node's own young generation is already as small as the cap it checks (heap limit 2096 MB with and without; Node 24:
@@ -179,6 +181,8 @@ parallel lanes, phase B ~2.5 h alone); with the groups of 2026-12-18 (`DEV` afte
 | `test/room/run.ts`, `app.ts`, `sound.ts` | The virtual meeting room (`ROOM-*`): the rooms and their checks; the desktop app driven by Playwright (`playwright-core`, a dev dependency); the software sound card on Linux |
 | `test/room/cables.ts`, `player.cjs`, `devices.swift`, `devices.ps1` | The room's sound on a Mac and on Windows: virtual cables (drivers: BlackHole; VB-CABLE and Hi-Fi Cable), a hidden Electron window that plays each person into their cable, and on a Mac microphones with names of their own that can be unplugged (aggregate devices). On Windows a mic is taken away as *Disable* in the system's sound settings does |
 | `test/installed.ts` | The installed app from its installer to its removal (`INST-*`), its window driven over Chromium's debugging port; only on GitHub's computers |
+| `test/planted.ts` | Bugs put into a copy of the app one at a time, to see whether the tests notice (`PLANT-*`, §7.10); a bug the tests let through once belongs in its list |
+| `test/quality.ts`, `quality.json` | Accuracy and speed of this version against the approved one, both run in turn (`QUAL-*`, §7.11); which commit that is |
 | `test/fixtures/ro.wav` | 16 s of clean synthetic Romanian speech, three sentences, silence at −88 dBFS |
 | `test/meeting.ts` | The synthetic meeting for the stress tier: script, N-mic room (up to four), ground truth, streaming and WAV output (§14.2). Also the short room every suite plays for four mics (`fourMicRoom()`), its player (`playMeeting()`) and its judge (`seats()`, `UNIT-SEATS-01`) |
 | `test/stress.ts`, `test/ui/stress.ts` | The stress tier: server-side groups (`--group meet`, `mic3`, `mic4`, `load`, `cap`, `eng`, `conn,conc,tune,disk`) and the page's groups in Electron (`page`, `soak`, `net`) (`STRESS-*`, §14) |
@@ -333,6 +337,7 @@ person with real devices (§9); `planned` = designed but not written yet, become
 | `UNIT-VOICE-03` | A silent mic (muted, or not connected) beside the ones compared: one person's mic, and one that overhears them with a noise filter that cuts it off for 0.1 s now and then | the second stands out by under 2 dB, the same with none, one and two silent mics (without the fix 1.5, 8.7 and 8.7 dB); a person whose mic is the only one with sound stands out by over 4 dB | auto |
 | `UNIT-VOICE-04` | One mic delivers its audio 0.26, 0.29 and 0.35 s after the other, or before it (`ROOM-06` on Windows with noise suppression on: 0.22 to 0.27 s): two mics, one person, then two at once | what a mic only overhears: under 1 dB (without the fix up to 5.4 dB); each of two people on their own mic: over 4 dB | auto |
 | `UNIT-VOICE-05` | 0.6 s of another person's speech, 7 dB quieter on mic 2 than on mic 1, in noise at -45 dBFS, with a click in one frame of mic 2 (`ROOM-06` on Windows, once in 12 runs) | `ownVoice()` of mic 2 under 1, with and without the click (without the fix 1.51 with it) | auto |
+| `UNIT-VOICE-06` | Mic 1's sound lost for 0.3 s and 0.6 s (digital silence) while mic 2 goes on: one person, whom mic 2 overhears, then two at once | the lost moments, and the few frames an average or an echo carries them into, are not judged; what mic 2 overhears: under 1 dB (without the fix 7.2 dB); each of two people on their own mic: over 4 dB | auto |
 | `UNIT-GATE-01` | Crosstalk gate: only A talks, mic 2 hears A 12 dB quieter, 150 ms late | mic 2 keeps fewer frames than a sentence needs (8); mic 1 keeps > 50 % of its speech | auto |
 | `UNIT-GATE-02` | Same, mic 2 is 12 dB louder and noisier (−50 dBFS) | mic 2 keeps < 8 frames | auto |
 | `UNIT-GATE-03` | Both talk at once (12 dB bleed) | each mic keeps > 30 % of its speech frames | auto |
@@ -389,6 +394,9 @@ person with real devices (§9); `planned` = designed but not written yet, become
 | `UNIT-SESS-39` | The same with a first recording of 0.5 and 2 s, begun 0.6 and 0.9 s into the speech, where the detector takes more than 0.25 s to notice it | both people's 6.8 s are written on their own mics, over 5 and 4.5 s of it in lines (without the fix one of the two keeps 0 or 0.5 s: a few frames of speech stayed the mic's noise level) | auto |
 | `UNIT-SESS-40` | Mic 1 catches a cough (two bits of sound 0.6 s apart, too little for a sentence) and mic 2's short sentence starts 0.15 s after it, so its line waits for mic 1's; Stop before the cough is given up, and without Stop (loudness detector, stand-in model) | the line is in the `.txt` at Stop, and while recording as soon as the cough is given up (without the fix in neither case: only the next sentence wrote it) | auto |
 | `UNIT-SESS-41` | The path the page shows for a transcript (`shownPath`): a server run by hand in its folder; the desktop app on a Mac (also started from `/`, as Finder does) and on Windows; another disk | `transcripts/a.txt`; `~/Documents/…`; the whole path on Windows and on another disk; never one that starts with `..` (the desktop app showed `../../../../Users/…`) | auto |
+| `UNIT-SESS-42` | Mic 2's short line waits for mic 1's longer sentence, which is still with the model, and *Clear* is pressed | the short line is in the `.txt` it belongs to (a slip nobody noticed: `PLANT-NEW`) | auto |
+| `UNIT-SESS-43` | A live guess that the model finishes only after the sentence's final line | not sent (a slip nobody noticed: `PLANT-NEW`) | auto |
+| `UNIT-SESS-44` | `ROOM-06`'s room through the session (two people in turn, −42 dBFS of noise on both mics), and 0.3 or 0.6 s of mic 1's sound lost at three moments while its person talks | nothing under mic 2 in that time (without the fix 1.8 to 2.7 s of mic 1's words, at each of the six) | auto |
 | `UNIT-WAIT-01` | A line waits for the other mic only while that mic's sentence could still show it to be a copy ([#47](https://github.com/Denis-Feier/local-word-transcriptor/issues/47), D5; Silero, stand-in model answering between chunks, as in real time): A says one sentence (1.5–7.5 s), B says a word (0.6 s) on mic 2 in the middle of it, written `Da.` | B's line arrives before A has finished, at 6.3 s (without the fix with A's line, at 8.5 s: it waited for A's whole sentence) | auto |
 | `UNIT-WAIT-02` | The same two people, B starting 1 s before A has finished and talking on for 8 s (a turn taken a little early) | A's line arrives first, when A has finished (8.5 s), before any of B's (without the fix at 12.0 s, with B's first line) | auto |
 | `UNIT-WAIT-03` | The wait still where it matters: mic 2 picks up the first 3.5 s of A's sentence 6 dB less clearly (margin 30 dB, so it is transcribed) and that part ends before A's sentence | only A's line, on mic 1: mic 2's part waited for it and was dropped as a copy (published at 6.1 s if the line did not wait) | auto |
@@ -509,6 +517,9 @@ person with real devices (§9); `planned` = designed but not written yet, become
 | `UNIT-SETUP-02` | When the setup (`npm run setup:tests`, `npm run benchmark-then-stress`) reinstalls the dependencies (`installedAsLocked()` in `test/preflight.ts`): by the versions npm installed (`node_modules/.package-lock.json`) against `package-lock.json`, not by the files' times, which git rewrites | an install older than the lockfile with the same versions counts as installed (no `npm ci`); another version, a missing package or no install at all needs `npm ci`; a package optional for another system is not needed | auto |
 | `UNIT-VERDICT-01` | The page about a commit (`test/verdict.ts`), from made-up runs: everything passed; one failure; a part that did not finish; nothing at all; a part run twice | "Safe: yes" only when every part finished and nothing failed; a failure named with its system, its id and what happened; a part that did not finish: "not known yet", with its name; nothing ran is no yes; of two runs of a part the newest counts | auto |
 | `UNIT-VERDICT-02` | The parts that page waits for, against `tests.yml` | the same suites on each system, so a job added to one cannot be forgotten in the other | auto |
+| `UNIT-PLANT-01` | Every planted bug's place in the code (`test/planted.ts`) | found, once; numbers used once. Whoever changes that line brings the bug up to date with it, in the same pull request | auto |
+| `UNIT-PLANT-02` | The small slips made at random, in a six-line source with types, a debug line and a printed line | each at its place in the source; none in what is only printed or logged | auto |
+| `UNIT-QUAL-01` | When a version is worse than the approved one | more than 0.3 points more words wrong, or a quarter slower (and a little); not at 0.2 points or 20 %; better is never worse | auto |
 
 ### 7.3 Server and protocol (`test/protocol.ts`)
 
@@ -625,6 +636,7 @@ With `--recordings a.wav,b.wav` the same scenarios run on 60 s of two real voice
 | `UI-1MIC-01` | One mic | lines without mic name or colour | auto |
 | `UI-1MIC-02` | One mic, Copy | plain lines, no "Mic N:" | auto |
 | `UI-1MIC-03` | The words in the empty transcript: before Start, just after it, after Stop and Clear | "Press Start and talk."; "Listening…"; the first again (it asked for Start while it recorded) | auto |
+| `UI-1MIC-04` | Stop 3 s into a sentence | what was said until then is a line, within seconds. Found missing by `PLANT-26`: a page that never told the server of Stop passed every page check | auto |
 | `UI-TX-01` | Clear | transcript empty, Copy disabled, file label cleared | auto |
 | `UI-STEADY-01` | The *Steady live text* box ([#26](https://github.com/Denis-Feier/local-word-transcriptor/issues/26)) | ticked by default; unticking sends `options` with `steadyLive: false` to the server; still unticked after a reload | auto |
 | `UI-MIC-03` | Choosing Mic 2 | coloured dots, two labelled meters, Mic separation slider enabled | auto |
@@ -642,6 +654,8 @@ With `--recordings a.wav,b.wav` the same scenarios run on 60 s of two real voice
 | `UI-TX-05` | Copy and Download with two mics | `Mic N: …` and `[mm:ss] Mic N: …` lines | auto |
 | `UI-TX-06` | Lines in speaking order ([#50](https://github.com/Denis-Feier/local-word-transcriptor/issues/50)), from a stand-in server (`fakeServer`): two mics; mic 1's line at 30:05 (#5), mic 2's at 30:13 (#6), then the rest of mic 1's cut sentence at 30:11 (#7), live lines first, then the finals | the page, Copy and Download all read 30:05 Mic 1, 30:11 Mic 1, 30:13 Mic 2 (without the fix 30:13 came before 30:11: the page went by id) | auto |
 | `UI-TX-07` | *Copy* pressed twice within 1.2 s (found by the robot user, `UI-ROBOT-01`, on its first day) | "Copied" for a moment, then "Copy" again; it used to stay "Copied" until the page was loaded again | auto |
+| `UI-TX-08` | *Clear*, then another recording | a new file, the one the page names at its foot; the file from before unchanged. Found missing by `PLANT-29`: a page that did not tell the server of Clear passed every page check | auto |
+| `UI-TX-09` | A sentence with a tag, an entity and an image that would run a script, live and final | shown as written, on the page and in the projector; no element of it in the page, nothing run. Found missing by `PLANT-30` | auto |
 | `UI-PROJ-01` | Caption window (`/?display`) | shows the lines in their mic colours | auto |
 | `UI-PROJ-02` | Projector view | coloured lines; T changes the theme (`UI-THEME-04`), + text size, L number of sentences | auto |
 | `UI-PROJ-03` | Leaving the projector | Esc hides it | auto |
@@ -649,6 +663,7 @@ With `--recordings a.wav,b.wav` the same scenarios run on 60 s of two real voice
 | `UI-PROJ-05` | The main window reloaded with two caption windows open | the new page feeds both again ("Microphone is off", then "Listening…" after Start) | auto |
 | `UI-PROJ-06` | Closing the caption windows | with one closed the other is still fed; with both closed the page sends nothing | auto |
 | `UI-PROJ-07` | The projector open over the page: every control asked to take the keyboard | only the projector's own do; closed, the page's do again. Tab used to go to buttons nobody saw, and from a menu there Esc closed nothing | auto |
+| `UI-PROJ-08` | The projector's number of sentences (L) at 4 and at 1 | as many are shown (only the button's words were checked: `PLANT-35`) | auto |
 | `UI-THEME-01` | The four themes ([#77](https://github.com/Denis-Feier/local-word-transcriptor/issues/77)), on a stand-in server (`fakeServer`, an origin of its own), first run: nothing chosen, the system dark, then turned light, then a reload | Simple dark, then Simple light while the page is open, and Simple light from the first paint after the reload; nothing stored | auto |
 | `UI-THEME-02` | A header swatch (SENS dark) | one click: `data-theme="sens-dark"` on `<html>`, the deep-green header with the logo, the page ground; stored (`theme` in localStorage); ticked in the header, the projector toolbar and Settings; the window colour (`<meta name="theme-color">`) is the theme's ground | auto |
 | `UI-THEME-03` | The Theme section in Settings | first in the drawer, four tiles; a tile sets its theme; → moves the choice to the next tile and the focus with it; the projector's Colours menu is gone | auto |
@@ -713,6 +728,7 @@ With `--recordings a.wav,b.wav` the same scenarios run on 60 s of two real voice
 | `UI-MUTE-04` | Mute while recording | exact zeros from Mic 2 from 0.3 s after the click; what it heard before is still transcribed under Mic 2; Mic 1 records on | auto |
 | `UI-MUTE-05` | Muted mic and the speaker | opened muted: nothing plays (< −90 dBFS); unmuted it plays (> −50); muted while playing, silent again | auto |
 | `UI-MUTE-06` | Mute is not remembered | a mic picked in its menu starts unmuted; after a reload the mics are remembered and none is muted | auto |
+| `UI-MUTE-07` | A muted mic unplugged while recording and plugged in again, its person talking | back by itself, still muted, exact zeros sent; Unmute brings its sound (missing until 2026-12-24: `PLANT-31`, a mic that came back unmuted while the page said "muted", passed every page check) | auto |
 | `UI-NET-01` | Server restarted mid-recording, while two people talk | the page reconnects; what it recorded meanwhile is transcribed, with a line on each person's mic | auto |
 | `UI-NET-02` | The mics changed while the server is away (found by the second review; on the stand-in, everything the page sends recorded): three mics recording, the connection dropped, a fourth mic added half a second later, the page reconnects after its 1.5 s | on the new connection the kept audio comes in order, each capture's after its own list: the list of three devices, the three mics' chunks, the list of four (the first three and a fourth number), the four mics' chunks, and the audio from then on is of four mics; no chunk holds another number of mics than the list before it (the page sent the newest list alone, so the server took the three mics' kept audio for the four devices') | auto |
 | `UI-NET-03` | The server stops answering but keeps the connection open (D6, [#101](https://github.com/Denis-Feier/local-word-transcriptor/issues/101); on the stand-in, which stops its heartbeats as a frozen server would; after `UI-NET-02`, four mics recording) | within 15 s the status says "Server not answering; still recording…" (state `error`) and the page sends nothing more; once the stand-in speaks again the audio kept goes on the same connection, none lost (≥ 90 % of the chunks recorded from the quiet to Stop, no more than 5 over), and the status is back to ready | auto |
@@ -897,6 +913,85 @@ Silicon Macs are often taken for hours; a release on Apple Silicon, with the `.d
 | `INST-05` | The first time, without internet: no data folder, the app's connections blocked (the firewall; on a Mac the whole computer's) (`DESK-03`) | its own program cannot reach the internet; ready; under 30 % of the words wrong; no warning; nothing downloaded | ci |
 | `INST-06` | The microphone refused in the system's settings, then Start (`DESK-06`) | the message says the microphone is blocked and where it is allowed on this system, not in a browser; nothing records | ci |
 | `INST-07` | Windows: uninstalled | the app is gone, the transcripts stay | ci |
+
+### 7.10 Do the tests notice? Planted bugs (`test/planted.ts`)
+
+A test that never fails may be watching nothing. This puts bugs into a copy of the app, one at a time, and runs the suites
+that should notice; the app itself is never touched. Some of the bugs were real once (`PLANT-27`), the others are ones
+that people would mind most. Every week on GitHub (`weekly.yml`, in six parts), and by hand with `npm run test:planted`
+(hours, alone) or `PLANTED_ONLY=PLANT-07 npm run test:planted` for one.
+
+- **Not noticed** means a hole in the tests, not a bug in the app: write the missing test, and never take the bug off the list.
+- **A bug that people found** and the tests did not: after it is fixed, put it on the list with its new test.
+- **Its place is gone** (`UNIT-PLANT-01`): the code changed there; make the same mistake in the new code.
+- `PLANT-NEW` makes small slips at places nobody chose (a `<` for a `<=`, a number one higher, a call left out). Many change
+  nothing anyone could see, so it has no limit: its list says where to look for the next test.
+
+| Id | What is wrong in the copy | Who should notice (one of them is enough) | How |
+|---|---|---|---|
+| `PLANT-00` | Nothing | nobody: the suites pass | auto |
+| `PLANT-01` | Ţ with a cedilla stays in the text (`lib/text.ts`) | unit | auto |
+| `PLANT-02` | Sentences Whisper invents on silence are written (`lib/text.ts`) | unit | auto |
+| `PLANT-03` | Live words already shown are taken back (`lib/steady.ts`) | unit | auto |
+| `PLANT-04` | Lines are in the order they were finished, not spoken (`web/order.ts`) | unit, protocol, ui | auto |
+| `PLANT-05` | A sentence ends after half of the pause chosen in Settings (`lib/segmenter.ts`) | unit | auto |
+| `PLANT-06` | The first sound of each sentence is cut off (`lib/segmenter.ts`) | unit | auto |
+| `PLANT-07` | Stop in the middle of a sentence loses it (`lib/segmenter.ts`) | unit | auto |
+| `PLANT-08` | The pause slider does nothing (`lib/tuning.ts`) | unit | auto |
+| `PLANT-09` | Each change of mics leaves voice detectors in memory (`lib/session.ts`) | unit | auto |
+| `PLANT-10` | A mic keeps speech that another mic heard much better (`lib/crosstalk.ts`) | unit, scenarios | auto |
+| `PLANT-11` | A mic takes speech for its background noise (`lib/crosstalk.ts`) | unit, scenarios | auto |
+| `PLANT-12` | A sentence that two mics heard is written twice (`lib/session.ts`) | unit, scenarios | auto |
+| `PLANT-13` | The saved text names the wrong mic (`lib/session.ts`) | unit, protocol | auto |
+| `PLANT-14` | Closing the app loses the sentence being spoken (`lib/session.ts`) | unit, protocol | auto |
+| `PLANT-15` | After Clear the text goes on in the old file (`lib/session.ts`) | unit, protocol | auto |
+| `PLANT-16` | Mic 2 is saved into Mic 1's recording (`lib/session.ts`) | unit, protocol | auto |
+| `PLANT-17` | A saved recording says that it is empty (`lib/wav.ts`) | unit | auto |
+| `PLANT-18` | A file that cannot be written says nothing (`lib/session.ts`) | unit, protocol | auto |
+| `PLANT-19` | A profile cannot be changed without a new name (`lib/profiles.ts`) | unit | auto |
+| `PLANT-20` | A profile's limits are not checked (`lib/tuning.ts`) | unit | auto |
+| `PLANT-21` | Any website open in the browser can use the app (`server.ts`) | protocol | auto |
+| `PLANT-22` | The settings are forgotten when the app is closed (`server.ts`) | protocol | auto |
+| `PLANT-23` | The server ends before the last sentence is written (`server.ts`) | protocol | auto |
+| `PLANT-24` | A speech model that dies stays dead (`lib/transcriber.ts`) | unit, protocol | auto |
+| `PLANT-25` | After a long break in the connection the oldest sound is kept, not the newest (`web/backlog.ts`) | unit, ui | auto |
+| `PLANT-26` | Stop does not finish the sentence (`web/app.ts`) | ui, robot | auto |
+| `PLANT-27` | The Model menu gets an empty heading more each time (Denis, 9 November) (`web/app.ts`) | ui, robot | auto |
+| `PLANT-28` | The downloaded text has no times (`web/app.ts`) | ui, robot | auto |
+| `PLANT-29` | Clear empties the page, but the server goes on in the old file (`web/app.ts`) | ui, robot | auto |
+| `PLANT-30` | Words are read as HTML (`web/app.ts`) | ui, robot | auto |
+| `PLANT-31` | A muted mic that was unplugged is heard when it is back (`web/mics.ts`) | ui, robot | auto |
+| `PLANT-32` | Nobody is told that a mic was unplugged (`web/mics.ts`) | ui, robot | auto |
+| `PLANT-33` | The speaker's volume slider does nothing (`web/speaker.ts`) | ui | auto |
+| `PLANT-34` | The speaker unplugged: the sound goes on, on the laptop (`web/app.ts`) | ui | auto |
+| `PLANT-35` | The projector's number of sentences does nothing (`web/stage.ts`) | ui | auto |
+| `PLANT-36` | The keyboard reaches buttons under the projector (`web/stage.ts`) | ui | auto |
+| `PLANT-37` | The theme is forgotten (`web/theme.ts`) | ui | auto |
+| `PLANT-38` | A button has no name for a screen reader (`public/index.html`) | a11y | auto |
+| `PLANT-39` | The text above the transcript is 2 pixels lower (`public/style.css`) | pictures | auto |
+| `PLANT-40` | The desktop app asks Google for a spelling dictionary (`desktop/main.ts`) | private | auto |
+| `PLANT-NEW` | Small slips in the server's code, ten in each part (`PLANTED_NEW`, `PLANTED_SEED`) | unit, protocol; reported, never a failure | auto |
+
+### 7.11 Not worse than before (`test/quality.ts`)
+
+The other suites say whether something works. These say whether it still works **as well** as in the version approved last
+(the commit in `test/quality.json`): both hear the same 60 open recordings (FLEURS, read Romanian with checked texts), in
+turn on the same computer, so no stored number depends on which computer measured it. On every pull request (a job of
+`tests.yml`) and in the full tier.
+
+When it fails, the text got worse or slower with this change: find out why. The same code writes the same words every time,
+so one word more is a real difference. When that is the price of something better and the user agrees, or when a version got
+clearly better: commit the change, run `npm run quality:approve`, and commit `test/quality.json` in the same pull request,
+where everybody sees it. The approved commit does not move by itself, so small losses cannot add up unseen.
+
+Tried on 2026-12-24 with a version made worse on purpose: the first sound of each sentence cut off gave 10.9 % wrong words
+for 10.5 %, and 0.4 s more for each sentence gave 81 ms for a second of speech for 32 and 1.4 s after the last word for 0.7.
+
+| Id | What is measured | Pass when | How |
+|---|---|---|---|
+| `QUAL-01` | 60 sentences of different people, one after the other into one mic, ten times as fast as speech | at most 0.3 points more words wrong (4 words of 1,400) than in the approved version | auto |
+| `QUAL-02` | 40 of them said by two people on two mics that hear each other (bleed 10 dB down, Mic 2 60 ms late), every fourth begun before the other has finished | at most 0.3 points more words wrong; a word lost, or under the wrong mic, is wrong | auto |
+| `QUAL-03` | How long the model takes for a second of speech, and how long after its last word a sentence comes, at the speed of speech; the better of two rounds | at most a quarter longer than the approved version (and 2 ms, 0.1 s) | auto |
 
 ## 8. Checks not automated yet
 
@@ -1128,6 +1223,8 @@ Useful tools: `DEBUG=1` server logs (`[final #n mic m] … ms: text`, `dropped, 
 | Whatever a person does, in any order (the robot user) | the rules that must always hold: `UI-ROBOT-01`, on the real server `UI-ROBOT-03`, new presses in every full run and for an hour every night `UI-ROBOT-04`; the rules checked by faults planted on purpose: `UI-ROBOT-02` | the caption (`ROOM-16`) and calibration windows; full screen (the hidden test window has none); it judges only its rules, not whether a screen makes sense (that: §8.5) |
 | How every screen looks, in the four themes | `UI-PICT-01` against the last approved pictures, the comparison itself `UI-PICT-02`; whether a new look is good: whoever approves it (§8.1) | drawn on Linux only, with one fixed set of fonts; the installed app's window frame and menus; the projector on a real one |
 | Whether the app makes sense to somebody new | a tester session before a release (`/tester`, §8.5) | Claude, not a person: no real microphone, no hurry, and it reads everything |
+| Whether the tests notice a bug | 40 bugs planted one at a time, every week: `PLANT-*` (§7.10); in the rules of the robot, the accessibility and privacy checks, on every run: `UI-ROBOT-02`, `UI-A11Y-02`, `SMOKE-04/05` | the engines, the installer and the stress tier have none planted; what `PLANT-NEW` lists |
+| Whether the text stays as good and as fast from version to version | `QUAL-01…03` against the approved version (§7.11) | read speech, in quiet rooms, with the default model; other models only with the benchmark, by hand |
 | Whether a commit is safe to release | one page from every run: `npm run verdict`, *Safe or not, and why* in each GitHub run; `UNIT-VERDICT-01/02` | it says which parts did not run, but not that the stress tier (Mac, by hand) is still to do |
 | Privacy: nothing leaves the computer by itself | the desktop app `SMOKE-04`, the server `SMOKE-05`; the page's own files `UI-THEME-08` | the installed (packaged) app; the programs some engines start (whisper-server, Python) |
 | Two mics and more: crosstalk gate and duplicates | `UNIT-GATE-*`, `UNIT-SESS-*` (four mics: `UNIT-SESS-25…28`), `UNIT-WAIT-*` (a line waits for the other mic only when it could be a copy), `UNIT-TAIL-*` (a sentence's last word on the far mics, with three; another person's speech cut off a line's beginning and end), `SCN-01…08`, `SMOKE-02`; four people on four mics, in turn and two at once: the session (`UNIT-SESS-27/28`), the server (`PROT-MIC-07…10`, also five mics sent and a limit of two), the real model (`SCN-10`, and table mics: `SCN-11`), the page (`UI-MIC-05`), each judged by `seats()` (`UNIT-SEATS-01`); two people at once heard by a third mic (the mics that heard it more clearly count together): `UNIT-GATE-11`, `UNIT-SESS-35`, `SCN-11`; one person's voice on two mics told from two voices at once, however loud each is: `UNIT-VOICE-01…05`, `UNIT-GATE-12/13`, `UNIT-SESS-36/37`, in the real app `ROOM-22`; no auto gain with several mics: `UI-DEV-14`; a recording begun in the middle of speech, and the next one: `UNIT-SESS-38/39`; over hours: `STRESS-MEET-01/02/11`, `STRESS-MIC3-01`, `STRESS-MIC4-01/02`; the noise levels kept across mic changes (`UNIT-SESS-18`; with three and four mics: `UNIT-SESS-29`), by device when a mic in the middle is taken out and the others move up (`UNIT-SESS-32/33`, `PROT-MIC-11`, the page's lists and numbers: `UI-MIC-06`, `UNIT-DEVICES-01`), a mic added in mid-meeting with no level yet (`UNIT-GATE-08`, a quiet one: `UNIT-GATE-09`, one unmuted in mid-sentence: `UNIT-GATE-10`, `UNIT-SESS-30/31`), and reconnects (`UNIT-SESS-24`, by device: `UNIT-SESS-34`, `STRESS-CONN-03`) | `KNOWN-01`, real rooms (§9); the whole-sentence check (a sentence another mic heard more clearly, by more than half of *Mic separation*, is not transcribed) is tuned in simulated rooms only, and can also drop a short reply said softly while the other person talks; a one-word line is a copy only when it is word for word a piece of the other mic's line at the same moment (#46), so a leaked last word the model mishears ("până vine" for "vineri") is not caught, and a one-word reply the other person also says at that moment is dropped; a streaming model (ElevenLabs) has heard the glued speech before it can be cut off; one person heard almost equally by three or four mics (a person between table mics) is in no suite: played once by hand after #88, each sentence was written once, on the clearest mic (§13, 2026-12-20); the misheard end of a sentence on a neighbour's mic ("electrocente" for "cinci procente", "foarte bună" for "foarte bune": 2 lines of 188 in the four-mic hour of 2026-12-20, §14.5 #29; kept by decision D7); a person whose mic is out, heard about equally by the three mics left, written on one and again at the end of another person's line (#29) |
@@ -1381,6 +1478,8 @@ Add one row per run on `main` (§3 step 5), newest first. Feature-branch runs go
 | 2026-12-24 | `ROOM-12` failed once on GitHub ([#126](https://github.com/Denis-Feier/local-word-transcriptor/pull/126): "50 % alike, second copy 35 %"), a fault of the test: it compared three seconds in one piece, and one gap of 80 ms in the sound, tried on the recording alone, gives 57 % alike and a second copy of 70 % where 99 % and 14 % is right. Each second is now judged alone and the middle result counts. The test windows of the page suites no longer ask Google for a spelling dictionary either, as the app has not since step 1. |
 | 2026-12-24 | Failures on GitHub's computers with step 4, and what they were (`claude/project-thread-stj4uq`). (1) `UI-NET-01` lost Mic 1's sentence on Linux: the wrong-mic fault that [#126](https://github.com/Denis-Feier/local-word-transcriptor/pull/126) fixes (the restart replayed at 44 moments between 3.9 and 5.2 s, two people at once: main lost the sentence at 13 of them, #126 at none). The check also passed with two lines from one person; it now wants one from each. (2) `ROOM-04`/`ROOM-05` on the Mac, 2 times in 10: that computer now and then takes 20 s for one sentence, and the room stopped waiting for the last words after 30 s in all, so they counted as lost, or turned up in the next talk. It now gives up only when a minute passes in which no sentence is finished (`DesktopApp.quiet()`). (3) `UI-ROBOT-03` on the Mac ("the page has 1 lines and the saved .txt 2"): the last sentence reached the file just after the robot had looked at the page; it now looks at both until they agree, for up to a minute. And ("a recording on ordinary settings gave no line in 34 s"): its two people said their sentences once, from the moment the page asked for the mics, and that computer needed about 5 s to open them, so 1.7 s of speech were left. They now go on talking (`__fake.again`), and the robot gives a slow Start 15 s before it presses again. Repeated here with mics that open 5.5 s late: failed before, passes now, also at 8 s. (4) `UI-RUN` on Linux, a mic's menu gone before its item was pressed: a menu closes when the window gets another size, and a hidden window hears of its new size with its next frame, sometimes seconds later; the test now waits for it (`resize()` in `test/ui/run.ts`). (5) Open: `INST-RUN` on the Mac, once: the last release, just installed, was refused the microphone it had been given ("Microphone access was blocked"). It did not happen again in 22 installs on 7 other computers. When it does, the log now says what macOS has on record for the app and what its keeper of permissions (`tccd`) answered. |
 | 2026-12-24 | The end, or the beginning, of a sentence also on the other mic in the noisy meeting room (`claude/project-thread-jd8oz8`; `ROOM-06` failed in 2 of 4 runs on GitHub's Windows, on `a3a5122` and after, never on Linux). A temporary workflow brought back what the two mics sent there (20 runs of that room). Two causes, both in telling whose voice a sentence is (`CrosstalkGate.ownVoice()`, since [#124](https://github.com/Denis-Feier/local-word-transcriptor/pull/124)). (1) With noise suppression on, mic 2's audio arrives 0.22 to 0.27 s after mic 1's on Windows; the comparison allowed for 0.22 s, and beyond that what a mic overhears no longer fits what the other one heard, so it passed as its own person's. It now allows for 0.38 s (`LAG` in `lib/voices.ts`). (2) With the filter off, once in 8 runs, 0.7 s of overheard speech with one click in the noise: a loud frame shows in three after the smoothing, and in 18 frames the third highest is "the one 90 % are below"; in sentences of under a second the measure is now the frame under a click's. After both, the room passed 8 of 8 runs on Windows, with no overheard sentence over 0.86 (1 is the limit). Nothing else moved: in 48 recorded meetings of four people the same sentences are written, and the six debates of the row above give the same 590 lines (0 wrong, 2 on two mics, 159 of 168 short replies). `UNIT-VOICE-02` judged one draw of random syllables, in which two people can happen to have much the same rhythm; it judges ten. The server's log (`DEBUG=1`) now says for each sentence how far it stands out. New: `UNIT-VOICE-04/05`. |
+| 2026-12-24 | Not worse than before, and do the tests notice? (`claude/project-thread-stj4uq`; step 5, the last, of the QA plan chosen by the user on 2026-12-23: "All five steps, in order"). New suite `quality` (`QUAL-01…03`, §7.11; full tier, and a job of `tests.yml`): accuracy and speed against the approved version, both run in turn on the same computer. New suite `planted` (§7.10; `weekly.yml`): 40 bugs put into a copy of the app one at a time, and small slips at random. On GitHub, before the new checks: 35 of the 40 noticed, and 34 of 60 small slips. The five that nobody noticed have a check of their own now, each seen to fail with the bug and to pass without it, and all five are noticed when they are planted again: Stop does not finish the sentence (`PLANT-26`: `UI-1MIC-04`), Clear leaves the server in the old file (`PLANT-29`: `UI-TX-08`), words read as HTML (`PLANT-30`: `UI-TX-09`), a muted mic heard after it was unplugged (`PLANT-31`: `UI-MUTE-07`), the projector's number of sentences (`PLANT-35`: `UI-PROJ-08`). Of the slips, two mattered and have one too: the line that waits when Clear is pressed (`UNIT-SESS-42`), a live guess that comes after its final line (`UNIT-SESS-43`). New: `UNIT-PLANT-01/02`, `UNIT-QUAL-01`; `acorn` as a dev dependency, to find where a slip can be. |
+| 2026-12-25 | A mic's sound lost for a moment, and the other mic writes the words (`claude/project-thread-stj4uq`; `ROOM-06` failed on GitHub's Mac on main at `ec0b879`, passed there when run again and on the same app in [#130](https://github.com/Denis-Feier/local-word-transcriptor/pull/130)). That computer cannot keep up now and then: the first try had lost 1.3 s of sound and was said again, and in the second a bit of mic 1's sentence was also under mic 2 ("stands out 1.29", 7.8 dB behind). Replayed here, the same comes out each time: digital silence of 0.3 s or more on mic 1 while its person talks leaves what mic 2 overhears with nothing to be compared with, and `CrosstalkGate.ownVoice()` took it for a second person. `standsOut()` in `lib/voices.ts` now leaves those moments out. What sound the Mac lost in the second try is not known, so this is the likely cause, not a proven one; the room now says which mic lost how much, and when (`DesktopApp.lost()`). In 128 replayed talks (in turn, at once, an answer in between; 0.3 and 1 s lost, or a mic that sends nothing between words) 99 come out right, 81 before, and none got worse. Left: a second in which only the other mic heard the words is still written there. New: `UNIT-VOICE-06`, `UNIT-SESS-44`. |
 
 ## 14. Stress plan: long meetings (production readiness)
 

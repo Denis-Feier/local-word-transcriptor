@@ -34,7 +34,7 @@ export const ROOT_ARGS = process.platform === 'linux' && process.getuid?.() === 
  * the computer lost on the way from the mic, while the clock went on (4 ms of zeros or more).
  */
 export const OVERHEAR = `{
-  const room = window.__room = { chunks: 0, finals: [], unfinished: new Set(), silent: [0, 0, 0, 0] };
+  const room = window.__room = { chunks: 0, finals: [], unfinished: new Set(), silent: [0, 0, 0, 0], lost: [] };
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
       super(...args);
@@ -57,7 +57,13 @@ export const OVERHEAR = `{
           for (let i = mic * each, zeros = 0; i <= (mic + 1) * each; i++) {
             if (i < (mic + 1) * each && !samples[i]) zeros++;
             else {
-              if (zeros >= 64) room.silent[mic] += zeros / 16000;
+              if (zeros >= 64) {
+                room.silent[mic] += zeros / 16000;
+                const at = (room.chunks - 1) / 10 + (i - mic * each - zeros) / 16000;
+                const last = room.lost.findLast((x) => x.mic === mic);
+                if (last && at - last.to < 0.05) last.to = at + zeros / 16000;
+                else room.lost.push({ mic, from: at, to: at + zeros / 16000 });
+              }
               zeros = 0;
             }
           }
@@ -121,6 +127,8 @@ export class DesktopApp {
   missing = () => this.page.evaluate<number>('(performance.now() - __room.since) / 1000 - (__room.chunks - __room.from) / 10');
   /** How long each mic (from 0) sent nothing at all so far, in seconds: muted, not connected, or its sound lost on the way. */
   silent = () => this.page.evaluate<number[]>('[...__room.silent]');
+  /** Each piece of a mic's sound lost since the mark, in words: which mic (from 1), how long, and when after the mark. */
+  lost = (mark: { at: number }) => this.page.evaluate<string[]>(`__room.lost.filter((x) => x.from >= ${mark.at}).map((x) => \`mic\${x.mic + 1} \${(x.to - x.from).toFixed(2)} s at \${(x.from - ${mark.at}).toFixed(1)}\`)`);
   since = (mark: { lines: number }) => this.page.evaluate<HeardLine[]>(`__room.finals.slice(${mark.lines})`);
 
   /**

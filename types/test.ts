@@ -11,6 +11,8 @@ export interface StartServerOptions {
   maxFileBlocks?: number | null;
   /** Return once the model is ready (default), or as soon as the server listens, while its model still loads. */
   until?: 'ready' | 'listening';
+  /** The app's folder, when it is not this one: another version (test/quality.ts). */
+  root?: string;
 }
 
 /** startServer(): an isolated server.ts with its own settings and transcripts folders. */
